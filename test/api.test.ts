@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import { hashPassword, verifyPassword } from "../src/core/security";
 import worker from "../src/index";
+import { pruneExpiredAuthData } from "../src/adapters/auth";
 import { initializeSchema } from "./setup-db";
 
 declare module "cloudflare:test" {
@@ -137,8 +138,8 @@ describe("Prism Worker API and authentication", () => {
     expect(row?.count).toBe(1);
   });
 
-  it("rejects per-IP-limited requests before consuming global hash budget", async () => {
-    const ip = "ip-before-global-test";
+  it("rejects per-IP-limited requests before consuming account hash budget", async () => {
+    const ip = "ip-before-account-test";
     const now = Math.floor(Date.now() / 1000);
     await env.DB.prepare("INSERT OR REPLACE INTO auth_attempts(ip,window_start,count) VALUES(?,?,15)")
       .bind(ip, now).run();
@@ -152,16 +153,131 @@ describe("Prism Worker API and authentication", () => {
     expect(limiter.limit).not.toHaveBeenCalled();
   });
 
-  it("returns 429 when the global password-hash budget is exhausted", async () => {
+  it("fails closed when this account's password-hash budget is exhausted", async () => {
     const limiter = testLimiter(false);
     const response = await call("/v1/auth/login", {
       method: "POST",
-      headers: { "CF-Connecting-IP": "global-limit-test" },
+      headers: { "CF-Connecting-IP": "account-limit-test" },
       body: JSON.stringify({ email: "budget@example.org", password: "strong-passphrase-1" }),
     }, limiter);
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual({ error: "rate_limited" });
-    expect(limiter.limit).toHaveBeenCalledWith({ key: "password-hash-executions" });
+    const key = (limiter.limit as ReturnType<typeof vi.fn>).mock.calls[0][0].key as string;
+    expect(key).toMatch(/^account:[A-Za-z0-9_-]{43}$/);
+    expect(key).not.toContain("budget@example.org");
+  });
+
+  it("uses distinct opaque KDF limiter keys per normalized account", async () => {
+    const keys: string[] = [];
+    const limiter = { limit: vi.fn(async ({ key }: { key: string }) => { keys.push(key); return { success: true }; }) } as unknown as HashLimiter;
+    for (const email of ["first@example.org", "second@example.org"]) {
+      await call("/v1/auth/login", { method: "POST", headers: { "CF-Connecting-IP": `actor-${email}` }, body: JSON.stringify({ email, password: "strong-passphrase-1" }) }, limiter);
+    }
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it("does not let one account exhaust another account's KDF allowance", async () => {
+    const counts = new Map<string, number>();
+    const limiter = { limit: vi.fn(async ({ key }: { key: string }) => {
+      const count = counts.get(key) ?? 0;
+      counts.set(key, count + 1);
+      return { success: count < 1 };
+    }) } as unknown as HashLimiter;
+    const loginAs = (ip: string, email: string) => call("/v1/auth/login", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": ip },
+      body: JSON.stringify({ email, password: "strong-passphrase-1" }),
+    }, limiter);
+    expect((await loginAs("actor-a-1", "actor-a@example.org")).status).toBe(401);
+    expect((await loginAs("actor-a-2", "actor-a@example.org")).status).toBe(429);
+    expect((await loginAs("actor-b-1", "actor-b@example.org")).status).toBe(401);
+  });
+
+  it("normalizes account email before deriving the KDF limit key", async () => {
+    const keys: string[] = [];
+    const limiter = { limit: vi.fn(async ({ key }: { key: string }) => { keys.push(key); return { success: true }; }) } as unknown as HashLimiter;
+    for (const email of [" normalized@example.org ", "NORMALIZED@example.org"]) {
+      await call("/v1/auth/login", { method: "POST", headers: { "CF-Connecting-IP": `normalized-${keys.length}` }, body: JSON.stringify({ email, password: "strong-passphrase-1" }) }, limiter);
+    }
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it("fails closed on account limiter errors for registration and login", async () => {
+    for (const path of ["/v1/auth/register", "/v1/auth/login"]) {
+      const limiter = { limit: vi.fn(async () => { throw new Error("unavailable"); }) } as unknown as HashLimiter;
+      const response = await call(path, {
+        method: "POST",
+        headers: { "CF-Connecting-IP": `limiter-failure-${path}` },
+        body: JSON.stringify({ email: `limiter-${path.endsWith("register") ? "register" : "login"}@example.org`, password: "strong-passphrase-1" }),
+      }, limiter);
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error: "rate_limited" });
+      expect(limiter.limit).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("prunes expired sessions and stale authentication attempts", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare("INSERT INTO users(email,password_hash,created_at) VALUES(?,?,?)").bind("cleanup@example.org", "unused", now).run();
+    const user = await env.DB.prepare("SELECT id FROM users WHERE email=?").bind("cleanup@example.org").first<{ id: number }>();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind("expired-token", user!.id, now - 1),
+      env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind("active-token", user!.id, now + 60),
+      env.DB.prepare("INSERT INTO auth_attempts(ip,window_start,count) VALUES(?,?,1)").bind("stale-attempt", now - 900),
+      env.DB.prepare("INSERT INTO auth_attempts(ip,window_start,count) VALUES(?,?,1)").bind("fresh-attempt", now - 899),
+    ]);
+    expect(await pruneExpiredAuthData(env.DB, now)).toEqual({ sessions: 1, attempts: 1 });
+  });
+
+  it("runs cleanup on cron and emits one payload-free structured summary", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare("INSERT INTO users(email,password_hash,created_at) VALUES(?,?,?)").bind("cron-cleanup@example.org", "unused", now).run();
+    const user = await env.DB.prepare("SELECT id FROM users WHERE email=?").bind("cron-cleanup@example.org").first<{ id: number }>();
+    await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind("cron-expired-token", user!.id, now - 1).run();
+    await env.DB.prepare("INSERT INTO auth_attempts(ip,window_start,count) VALUES(?,?,1)").bind("cron-stale-ip", now - 900).run();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(null, { status: String(input).endsWith("/robots.txt") ? 404 : 503 })));
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const pending: Promise<unknown>[] = [];
+    try {
+      await worker.scheduled!({} as ScheduledController, { ...env, ARTICLE_BODY_RETENTION_DAYS: "30" }, {
+        waitUntil: (task: Promise<unknown>) => pending.push(task),
+      } as unknown as ExecutionContext);
+      await Promise.all(pending);
+      expect(await env.DB.prepare("SELECT token_hash FROM sessions WHERE token_hash='cron-expired-token'").first()).toBeNull();
+      expect(await env.DB.prepare("SELECT ip FROM auth_attempts WHERE ip='cron-stale-ip'").first()).toBeNull();
+      const record = JSON.parse(String(log.mock.calls[0][0])) as Record<string, unknown>;
+      expect(record).toMatchObject({ event: "scheduled_run", status: "ok", sessionsPruned: 1, authAttemptsPruned: 1 });
+      expect(Object.keys(record.categories as object)).toHaveLength(7);
+      expect(JSON.stringify(record)).not.toContain("cron-cleanup@example.org");
+      expect(JSON.stringify(record)).not.toContain("cron-expired-token");
+    } finally {
+      log.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("uses migration indexes for the hot category and private-record queries", async () => {
+    const plans = await Promise.all([
+      env.DB.prepare("EXPLAIN QUERY PLAN SELECT id FROM articles WHERE category=? AND (?='' OR instr(lower(title),lower(?))>0) ORDER BY fetched_at DESC,id DESC LIMIT 20").bind("정치", "", "").all<{ detail: string }>(),
+      env.DB.prepare("EXPLAIN QUERY PLAN SELECT id FROM articles WHERE ( ?='' OR instr(lower(title),lower(?))>0) ORDER BY fetched_at DESC,id DESC LIMIT 20").bind("", "").all<{ detail: string }>(),
+      env.DB.prepare("EXPLAIN QUERY PLAN SELECT id FROM comments WHERE article_id=? ORDER BY id DESC LIMIT 100").bind(1).all<{ detail: string }>(),
+      env.DB.prepare("EXPLAIN QUERY PLAN SELECT id FROM thoughts WHERE user_id=? ORDER BY id DESC LIMIT 100").bind(1).all<{ detail: string }>(),
+      env.DB.prepare("EXPLAIN QUERY PLAN SELECT cluster_key FROM issue_generation_issues WHERE generation_id=? ORDER BY updated_at DESC,issue_id DESC").bind("legacy").all<{ detail: string }>(),
+      env.DB.prepare("EXPLAIN QUERY PLAN DELETE FROM sessions WHERE expires_at<=?").bind(0).all<{ detail: string }>(),
+      env.DB.prepare("EXPLAIN QUERY PLAN SELECT token_hash FROM sessions WHERE user_id=?").bind(1).all<{ detail: string }>(),
+      env.DB.prepare("EXPLAIN QUERY PLAN DELETE FROM auth_attempts WHERE window_start<=?").bind(0).all<{ detail: string }>(),
+    ]);
+    const detail = plans.flatMap(plan => plan.results.map(row => row.detail)).join(" ");
+    expect(detail).toContain("idx_articles_category_fetched_id");
+    expect(detail).toContain("idx_articles_fetched_id");
+    expect(detail).toContain("idx_comments_article_id_id");
+    expect(detail).toContain("idx_thoughts_user_id_id");
+    expect(detail).toContain("idx_issue_generation_issues_generation_updated");
+    expect(detail).toContain("idx_sessions_expires_at");
+    expect(detail).toContain("idx_sessions_user_id");
+    expect(detail).toContain("idx_auth_attempts_window_start");
   });
 
   it("accepts exactly 8192 bytes and rejects 8193 bytes", async () => {

@@ -121,8 +121,10 @@ async function listArticles(request: Request, env: Env, url: URL): Promise<Respo
     return reply(request, env, 400, { error: "invalid_filter" });
   }
   const order = sort === "newest" ? "fetched_at DESC" : "id DESC";
-  const sql = `SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE (?='' OR category=?) AND (?='' OR instr(lower(title),lower(?))>0) ORDER BY ${order},id DESC LIMIT 20 OFFSET ?`;
-  const result = await env.DB.prepare(sql).bind(category, category, query, query, offset).all<Record<string, unknown>>();
+  const categoryFilter = category ? "category=? AND " : "";
+  const categoryBindings = category ? [category] : [];
+  const sql = `SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE ${categoryFilter}(?='' OR instr(lower(title),lower(?))>0) ORDER BY ${order},id DESC LIMIT 20 OFFSET ?`;
+  const result = await env.DB.prepare(sql).bind(...categoryBindings, query, query, offset).all<Record<string, unknown>>();
   return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 

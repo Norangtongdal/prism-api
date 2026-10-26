@@ -37,8 +37,16 @@ export async function limitAuth(db: D1Database, ip: string): Promise<boolean> {
   return (row?.count ?? 16) <= 15;
 }
 
+export async function pruneExpiredAuthData(db: D1Database, nowSeconds: number): Promise<{ sessions: number; attempts: number }> {
+  const [sessions, attempts] = await db.batch([
+    db.prepare("DELETE FROM sessions WHERE expires_at<=?").bind(nowSeconds),
+    db.prepare("DELETE FROM auth_attempts WHERE window_start<=?").bind(nowSeconds - 900),
+  ]);
+  return { sessions: sessions.meta.changes, attempts: attempts.meta.changes };
+}
+
 export async function register(env: Env, email: string, password: string): Promise<RegisterResult> {
-  if (!await allowPasswordHash(env)) return { kind: "rate_limited" };
+  if (!await allowPasswordHash(env, email)) return { kind: "rate_limited" };
   const passwordHash = await hashPassword(password, crypto.getRandomValues(new Uint8Array(16)));
   const result = await env.DB.prepare("INSERT OR IGNORE INTO users(email,password_hash,created_at) VALUES(?,?,?)")
     .bind(email, passwordHash, now())
@@ -50,7 +58,7 @@ export async function login(env: Env, email: string, password: string): Promise<
   const user = await env.DB.prepare("SELECT id,password_hash FROM users WHERE email=?")
     .bind(email)
     .first<{ id: number; password_hash: string }>();
-  if (!await allowPasswordHash(env)) return { kind: "rate_limited" };
+  if (!await allowPasswordHash(env, email)) return { kind: "rate_limited" };
   const valid = await verifyPassword(password, user?.password_hash ?? "missing");
   if (!user || !valid) return { kind: "invalid" };
   const token = encode(crypto.getRandomValues(new Uint8Array(32)));
@@ -79,9 +87,9 @@ export async function logout(env: Env, request: Request): Promise<void> {
   await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(tokenHash).run();
 }
 
-async function allowPasswordHash(env: Env): Promise<boolean> {
+async function allowPasswordHash(env: Env, email: string): Promise<boolean> {
   try {
-    return (await env.PASSWORD_HASH_LIMITER.limit({ key: "password-hash-executions" })).success;
+    return (await env.PASSWORD_HASH_LIMITER.limit({ key: `account:${await digest(email)}` })).success;
   } catch {
     return false;
   }
