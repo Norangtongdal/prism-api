@@ -1,6 +1,6 @@
 # Prism API — Cloudflare Worker + D1
 
-The API is a TypeScript Cloudflare Worker backed by D1. Product decision DEC-002 targets direct Naver News and Daum News page crawling, article-body storage, and OpenRouter article/issue summaries with a `$20/month` generation cap; this is phased work, not yet implemented. Current ingestion still uses Naver Search API and Kakao web search, and current storage is metadata-only. The source comparison endpoint groups recent articles by category, not verified opposing viewpoints.
+The API is a TypeScript Cloudflare Worker backed by D1. DEC-004 changes P1 to Daum-only direct news-page crawling (Naver is excluded because its news hosts disallow all paths in `robots.txt`), with article-body storage as the intended contract. This replacement is not implemented yet: the checked-in Worker still uses Naver Search API and Kakao web search and stores metadata only. The Kakao search path is planned to be replaced, not retained, because direct Daum page crawling no longer needs a search API key. P1 body persistence is blocked pending confirmation of publisher rights: the checked Daum article footer states `Copyright © 연합뉴스. 무단전재 -재배포, AI 학습 및 활용 금지`. Do not run or deploy a crawler until authorization for the intended D1 storage/use is confirmed. OpenRouter summaries remain a later phase, not implemented. The source comparison endpoint groups recent articles by category, not verified opposing viewpoints.
 
 ## Local development
 
@@ -8,7 +8,11 @@ Requirements: Node.js and npm. Install exact, lockfile-pinned dependencies with 
 
 ## Provider keys
 
-Provider keys are intentionally not configured in the deployed Worker. To enable ingestion, add each key later as a Cloudflare Worker secret (never a `vars` value): `npx wrangler secret put NAVER_CLIENT_ID`, `npx wrangler secret put NAVER_CLIENT_SECRET`, and `npx wrangler secret put KAKAO_REST_KEY`. For local testing use `.dev.vars` (ignored by Git) with the same names. Cron ingestion runs hourly at `0 * * * *`; a failed provider/category fetch leaves existing articles unchanged.
+The current checked-in adapter still expects `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`, and `KAKAO_REST_KEY`, but none are required by the decided Daum-only crawler. Do not configure new search keys for the target ingestion design. Existing hourly cron remains `0 * * * *`; the direct crawler and its key removal are not implemented while P1 rights authorization is pending.
+
+## Daum-only P1 target (blocked)
+
+Candidate section URLs verified readable on 2026-10-26 are `/breakingnews/politics`, `/economic`, `/society`, `/foreign`, `/digital`, `/culture`, `/life`, and `/sports` under `https://news.daum.net`. Their extracted results were identical, so distinct category semantics still need fixture/runtime verification. `news.daum.net/robots.txt` and `v.daum.net/robots.txt` returned HTTP 404; the intended runtime rule is 404=allow, while 5xx/timeout=deny and any returned `Disallow` must be honored. A checked article at `https://v.daum.net/v/20261026230935962` carries the copyright/AI-use notice above. P1 implementation is blocked until full-body storage and intended use are authorized.
 
 Provider title cleanup uses `entities` 8.1.0, a zero-runtime-dependency HTML5 decoder, to preserve Python `html.unescape` behavior for named and numeric references.
 
