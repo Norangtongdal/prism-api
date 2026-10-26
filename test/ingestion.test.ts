@@ -31,8 +31,8 @@ describe("Provider ingestion security and parity", () => {
   });
 
   it("returns an empty provider result when keys are absent", async () => {
-    expect(await search(env, "naver", "기술")).toEqual([]);
-    expect(await search(env, "daum", "기술")).toEqual([]);
+    expect(await search(env, "naver", "IT과학")).toEqual([]);
+    expect(await search(env, "daum", "IT과학")).toEqual([]);
   });
 
   it("aborts provider fetch at eight seconds", async () => {
@@ -46,7 +46,7 @@ describe("Provider ingestion security and parity", () => {
     vi.stubGlobal("fetch", fetchMock);
     vi.useFakeTimers();
     try {
-      const pending = search({ ...env, KAKAO_REST_KEY: "test-key" }, "daum", "기술")
+      const pending = search({ ...env, KAKAO_REST_KEY: "test-key" }, "daum", "IT과학")
         .then(() => null, error => error);
       await vi.advanceTimersByTimeAsync(7999);
       expect(signal?.aborted).toBe(false);
@@ -64,13 +64,13 @@ describe("Provider ingestion security and parity", () => {
   it("rejects redirects and provider bodies above 256 KiB", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 302 })));
     try {
-      await expect(search({ ...env, KAKAO_REST_KEY: "test-key" }, "daum", "기술")).rejects.toThrow();
+      await expect(search({ ...env, KAKAO_REST_KEY: "test-key" }, "daum", "IT과학")).rejects.toThrow();
     } finally {
       vi.unstubAllGlobals();
     }
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new Uint8Array(262145))));
     try {
-      await expect(search({ ...env, KAKAO_REST_KEY: "test-key" }, "daum", "기술")).rejects.toThrow("body_too_large");
+      await expect(search({ ...env, KAKAO_REST_KEY: "test-key" }, "daum", "IT과학")).rejects.toThrow("body_too_large");
     } finally {
       vi.unstubAllGlobals();
     }

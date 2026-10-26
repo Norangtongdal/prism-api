@@ -1,10 +1,10 @@
 # Prism API — Cloudflare Worker + D1
 
-The sole API implementation is a TypeScript Cloudflare Worker at `https://prism.bdev.io`, backed by D1. It stores provider article **titles, source names, links, and publication dates only**; it neither downloads article bodies nor synthesizes summaries. The source comparison endpoint groups recent articles by category, not verified opposing viewpoints. Naver news search and Kakao **web search** (`site:v.daum.net`) are separate sources; missing provider credentials yield an empty feed rather than fabricated news.
+The API is a TypeScript Cloudflare Worker backed by D1. Product decision DEC-002 targets direct Naver News and Daum News page crawling, article-body storage, and OpenRouter article/issue summaries with a `$20/month` generation cap; this is phased work, not yet implemented. Current ingestion still uses Naver Search API and Kakao web search, and current storage is metadata-only. The source comparison endpoint groups recent articles by category, not verified opposing viewpoints.
 
 ## Local development
 
-Requirements: Node.js and npm. Install exact, lockfile-pinned dependencies with `npm ci`, apply the local schema with `npx wrangler d1 migrations apply prism-api --local`, then run `npx wrangler dev --port 8787`. Visit `http://127.0.0.1:8787/health`. This uses Wrangler's local D1 state; production data is separate.
+Requirements: Node.js and npm. Install exact, lockfile-pinned dependencies with `npm ci`, apply the local schema and migrations (including `0002_eight_categories.sql`) with `npx wrangler d1 migrations apply prism-api --local`, then run `npx wrangler dev --port 8787`. Visit `http://127.0.0.1:8787/health`. This uses Wrangler's local D1 state; production data is separate. Do not apply remote migrations without explicit approval.
 
 ## Provider keys
 
@@ -34,7 +34,7 @@ Email/password accounts omit email ownership verification and recovery by produc
 
 ## Sample articles
 
-`seeds/sample_articles.sql` holds six approved, clearly fictional placeholder articles (provider `Prism 샘플`, titles prefixed `[샘플]`, URLs under `https://example.com/prism-sample/1`–`6`, categories 정치/경제/사회/기술×2/문화, `published_at` `2026-10-26T09:00:00+09:00`, `fetched_at` `1792972800`). They let internal testers see a non-empty feed while provider keys are unconfigured; they are not real news. The file contains only `INSERT OR IGNORE INTO articles` statements, so re-running it adds nothing because `articles.url` is `UNIQUE`; it never deletes or updates rows.
+`seeds/sample_articles.sql` holds six approved, clearly fictional placeholder articles (provider `Prism 샘플`, titles prefixed `[샘플]`, URLs under `https://example.com/prism-sample/1`–`6`, categories 정치/경제/사회/IT과학×2/문화, `published_at` `2026-10-26T09:00:00+09:00`, `fetched_at` `1792972800`). They let internal testers see a non-empty feed while provider keys are unconfigured; they are not real news. The file contains only `INSERT OR IGNORE INTO articles` statements, so re-running it adds nothing because `articles.url` is `UNIQUE`; it never deletes or updates rows. The shared category contract is 정치, 경제, 사회, 국제, IT과학, 문화, 생활, 스포츠.
 
 Apply locally after the migrations: `npx wrangler d1 execute prism-api --local --file seeds/sample_articles.sql`. Check with `npx wrangler d1 execute prism-api --local --command "SELECT id,title,category FROM articles WHERE provider='Prism 샘플'"`. Applying it to the remote (production) database is a separate, explicitly approved step and is not documented as a default. `test/sample-feed.test.ts` verifies the statement allowlist, the six feed rows, the app's `Article` fields, category/related/search behavior, idempotency, and that unrelated rows and user references stay unchanged.
 

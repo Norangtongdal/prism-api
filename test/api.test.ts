@@ -49,7 +49,7 @@ describe("Prism Worker API and authentication", () => {
     expect(health.status).toBe(200);
     expect(health.headers.get("Cache-Control")).toBe("no-store");
     expect(health.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(await (await call("/v1/categories")).json()).toEqual({ items: ["정치", "경제", "사회", "기술", "문화"] });
+    expect(await (await call("/v1/categories")).json()).toEqual({ items: ["정치", "경제", "사회", "국제", "IT과학", "문화", "생활", "스포츠"] });
   });
 
   it("restricts CORS and answers preflight", async () => {
