@@ -1,0 +1,76 @@
+import { generateSummary } from "./openrouter";
+import { utcMonth } from "../core/summaries";
+import type { Env } from "../types";
+
+const MONTHLY_CAP_MICROS = 20_000_000;
+const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
+const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
+const RESERVATION_LEASE_SECONDS = 120;
+const MAX_SUMMARIES_PER_RUN = 4;
+
+type Reservation = { month: string; amount: number; id: string };
+type Target = { id: number; body: string };
+type IssueTarget = { id: number; body: string };
+
+export async function reserveSummaryBudget(db: D1Database, month: string, nowSeconds: number): Promise<Reservation | null> {
+  await db.prepare("INSERT OR IGNORE INTO summary_budget(month) VALUES(?)").bind(month).run();
+  await db.prepare(`UPDATE summary_budget SET spent_micros=spent_micros+reserved_micros,reserved_micros=0,reserved_at=NULL,reservation_id=NULL
+    WHERE month=? AND reserved_micros>0 AND reserved_at<?`).bind(month, nowSeconds - RESERVATION_LEASE_SECONDS).run();
+  const id = crypto.randomUUID();
+  const row = await db.prepare(`UPDATE summary_budget SET reserved_micros=CASE WHEN ?-spent_micros>=? THEN ? ELSE ? END,reserved_at=?,reservation_id=?
+    WHERE month=? AND reserved_micros=0 AND spent_micros<=?-? RETURNING reserved_micros,reservation_id`)
+    .bind(MONTHLY_CAP_MICROS, CONSERVATIVE_RETRY_COST_MICROS, CONSERVATIVE_RETRY_COST_MICROS, CONSERVATIVE_ATTEMPT_COST_MICROS, nowSeconds, id, month, MONTHLY_CAP_MICROS, CONSERVATIVE_ATTEMPT_COST_MICROS).first<{ reserved_micros: number; reservation_id: string }>();
+  return row ? { month, amount: row.reserved_micros, id: row.reservation_id } : null;
+}
+
+export async function settleSummaryBudget(db: D1Database, reservation: Reservation, costMicros: number | null): Promise<void> {
+  const charge = costMicros === null ? reservation.amount : Math.max(0, costMicros);
+  await db.prepare(`UPDATE summary_budget SET reserved_micros=reserved_micros-?,reserved_at=NULL,reservation_id=NULL,spent_micros=spent_micros+?
+    WHERE month=? AND reserved_micros>=? AND reservation_id=?`)
+    .bind(reservation.amount, charge, reservation.month, reservation.amount, reservation.id).run();
+}
+
+async function articleTargets(db: D1Database): Promise<Target[]> {
+  const rows = await db.prepare(`SELECT id,substr(body,1,12000) body FROM articles WHERE body IS NOT NULL AND summary IS NULL
+    ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(MAX_SUMMARIES_PER_RUN).all<Target>();
+  return rows.results;
+}
+
+async function issueTargets(db: D1Database): Promise<IssueTarget[]> {
+  const rows = await db.prepare(`SELECT i.id,(SELECT group_concat(selected.content,char(10)) FROM (
+      SELECT a.title || ': ' || substr(a.body,1,3000) content FROM issue_articles ia
+      JOIN articles a ON a.id=ia.article_id WHERE ia.issue_id=i.id AND a.body IS NOT NULL ORDER BY a.id LIMIT 4
+    ) selected) body FROM issues i WHERE i.summary IS NULL
+    AND EXISTS(SELECT 1 FROM issue_articles ia JOIN articles a ON a.id=ia.article_id WHERE ia.issue_id=i.id AND a.body IS NOT NULL)
+    ORDER BY i.updated_at DESC LIMIT ?`)
+    .bind(MAX_SUMMARIES_PER_RUN).all<IssueTarget>();
+  return rows.results;
+}
+
+async function generateAndStore(env: Env, target: Target | IssueTarget, table: "articles" | "issues", month: string, nowSeconds: number): Promise<void> {
+  const reservation = await reserveSummaryBudget(env.DB, month, nowSeconds);
+  if (!reservation) return;
+  const kind = table === "articles" ? "article" : "issue";
+  let result: Awaited<ReturnType<typeof generateSummary>>;
+  try {
+    result = await generateSummary(env, target.body, kind, reservation.amount);
+  } catch {
+    await settleSummaryBudget(env.DB, reservation, null);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind, reason: "provider_failure" }));
+    return;
+  }
+  if (!result.ok) {
+    await settleSummaryBudget(env.DB, reservation, result.costMicros);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind, reason: result.kind }));
+    return;
+  }
+  await env.DB.prepare(`UPDATE ${table} SET summary=?,summary_model=? WHERE id=? AND summary IS NULL`)
+    .bind(result.result.summary, result.result.model, target.id).run();
+  await settleSummaryBudget(env.DB, reservation, result.costMicros);
+}
+
+export async function generatePendingSummaries(env: Env, nowSeconds: number): Promise<void> {
+  const month = utcMonth(nowSeconds);
+  for (const item of await articleTargets(env.DB)) await generateAndStore(env, item, "articles", month, nowSeconds);
+  for (const item of await issueTargets(env.DB)) await generateAndStore(env, item, "issues", month, nowSeconds);
+}

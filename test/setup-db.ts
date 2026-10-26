@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import articleBodyMigration from "../migrations/0003_article_bodies.sql?raw";
 import issueClustersMigration from "../migrations/0004_issue_clusters.sql?raw";
+import aiSummariesMigration from "../migrations/0005_ai_summaries.sql?raw";
 
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -13,4 +14,5 @@ export async function initializeSchema(db: D1Database): Promise<void> {
     CREATE TABLE auth_attempts (ip TEXT PRIMARY KEY,window_start INTEGER NOT NULL,count INTEGER NOT NULL);`);
   await db.batch(articleBodyMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(issueClustersMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(aiSummariesMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 }
