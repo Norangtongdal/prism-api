@@ -31,7 +31,7 @@ function sectionFixture(label: string, articleIds: number[] = []): string {
   return `<html><head><title>다음뉴스 | ${label}</title></head><body><ul class="list_newsheadline2">${routeItems}</ul></body></html>`;
 }
 
-function mockedCrawlerFetch(options: { deniedPath?: string; deniedArticlePath?: string; robotsStatus?: number; oversizeArticle?: boolean; allSections?: boolean } = {}) {
+function mockedCrawlerFetch(options: { deniedPath?: string; deniedArticlePath?: string; robotsStatus?: number; oversizeArticle?: boolean; allSections?: boolean; listingPaddingBytes?: number } = {}) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const routeLabels: Record<string, string> = {
     politics: "정치", economy: "경제", society: "사회", world: "국제", tech: "IT/과학", culture: "문화", life: "생활",
@@ -49,7 +49,7 @@ function mockedCrawlerFetch(options: { deniedPath?: string; deniedArticlePath?: 
       if (options.deniedArticlePath) return response(`User-agent: *\nDisallow: ${options.deniedArticlePath}\n`, 200);
       return response("", 404);
     }
-    if (url.startsWith("https://news.daum.net/news/")) {
+    if (url.startsWith("https://news.daum.net/") && !url.endsWith("/robots.txt")) {
       const route = url.split("/").at(-1) ?? "";
       const label = routeLabels[route] ?? route;
       if (options.allSections) {
@@ -57,7 +57,9 @@ function mockedCrawlerFetch(options: { deniedPath?: string; deniedArticlePath?: 
         const ids = Array.from({ length: 3 }, (_, index) => 20_261_027_010_000 + routeIndex * 10 + index);
         return response(sectionFixture(label, ids));
       }
-      return response(route === "politics" ? politicsHtml : sectionFixture(label));
+      const html = route === "politics" ? politicsHtml : sectionFixture(label);
+      const padding = " ".repeat(options.listingPaddingBytes ?? 0);
+      return response(html.replace("</html>", `${padding}</html>`));
     }
     if (url.startsWith("https://v.daum.net/v/")) {
       return options.oversizeArticle ? response(new Uint8Array(512 * 1024 + 1)) : response(articleHtml);
@@ -190,6 +192,19 @@ describe("Daum crawler fetch and body safeguards", () => {
     }
   });
 
+  it("accepts server-rendered lists larger than 256 KiB but within the explicit response bound", async () => {
+    const { fetchMock } = mockedCrawlerFetch({ listingPaddingBytes: 300 * 1024 });
+    const report = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const metrics = await ingestDaum({ ...env, ARTICLE_BODY_RETENTION_DAYS: "30" }, 1_800_000_004, report);
+      expect(metrics.categories["정치"].stored).toBe(1);
+      expect(report).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("stops all remaining crawler fetches when the total wall-clock budget expires", async () => {
     vi.useFakeTimers();
     const calls: string[] = [];
@@ -199,7 +214,7 @@ describe("Daum crawler fetch and body safeguards", () => {
       const url = String(input);
       calls.push(url);
       if (url.endsWith("/robots.txt")) return response("", 404);
-      if (url.startsWith("https://news.daum.net/news/")) {
+      if (url.startsWith("https://news.daum.net/") && !url.endsWith("/robots.txt")) {
         const base = 20261027000204330 + listIndex++ * 10;
         return response(sectionFixture(routeLabels[url.split("/").at(-1) ?? ""] ?? "", [base + 1, base + 2, base + 3]));
       }
@@ -213,7 +228,7 @@ describe("Daum crawler fetch and body safeguards", () => {
       await vi.advanceTimersByTimeAsync(25_000);
       await pending;
       expect(calls.filter(url => url.startsWith("https://v.daum.net/v/")).length).toBeLessThan(5);
-      expect(calls.some(url => url === "https://news.daum.net/news/society")).toBe(false);
+      expect(calls.some(url => url === "https://news.daum.net/society")).toBe(false);
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
@@ -260,11 +275,11 @@ describe("Daum crawler fetch and body safeguards", () => {
   });
 
   it("honors robots disallow before fetching the category path", async () => {
-    const { calls, fetchMock } = mockedCrawlerFetch({ deniedPath: "/news/politics" });
+    const { calls, fetchMock } = mockedCrawlerFetch({ deniedPath: "/politics" });
     vi.stubGlobal("fetch", fetchMock);
     try {
       await ingestDaum({ ...env, ARTICLE_BODY_RETENTION_DAYS: "30" }, 1_800_000_000);
-      expect(calls.some(call => call.url === "https://news.daum.net/news/politics")).toBe(false);
+      expect(calls.some(call => call.url === "https://news.daum.net/politics")).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -294,7 +309,7 @@ describe("Daum crawler fetch and body safeguards", () => {
     const redirectFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
       if (url.endsWith("/robots.txt")) return response("", 404);
-      if (url.endsWith("/news/politics")) return response("", 302);
+      if (url.endsWith("/politics")) return response("", 302);
       return response("", 404);
     });
     vi.stubGlobal("fetch", redirectFetch);
@@ -314,6 +329,22 @@ describe("Daum crawler fetch and body safeguards", () => {
       const result = await env.DB.prepare("SELECT body FROM articles WHERE url=?")
         .bind("https://v.daum.net/v/20261027000204331").first<{ body: string | null }>();
       expect(result).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("requests the current Daum section paths directly without following redirects", async () => {
+    const { calls, fetchMock } = mockedCrawlerFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await ingestDaum({ ...env, ARTICLE_BODY_RETENTION_DAYS: "30" }, 1_800_000_003);
+      const sectionCalls = calls.filter(call => call.url.startsWith("https://news.daum.net/") && !call.url.endsWith("/robots.txt"));
+      expect(sectionCalls.map(call => new URL(call.url).pathname)).toEqual([
+        "/politics", "/economy", "/society", "/world", "/tech", "/culture", "/life",
+      ]);
+      expect(sectionCalls.every(call => call.init?.redirect === "manual")).toBe(true);
+      expect(calls.some(call => call.url.includes("/news/"))).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }
