@@ -121,14 +121,14 @@ async function listArticles(request: Request, env: Env, url: URL): Promise<Respo
     return reply(request, env, 400, { error: "invalid_filter" });
   }
   const order = sort === "newest" ? "fetched_at DESC" : "id DESC";
-  const sql = `SELECT id,url,title,provider,category,published_at FROM articles WHERE (?='' OR category=?) AND (?='' OR instr(lower(title),lower(?))>0) ORDER BY ${order},id DESC LIMIT 20 OFFSET ?`;
-  const result = await env.DB.prepare(sql).bind(category, category, query, query, offset).all();
-  return reply(request, env, 200, { items: result.results });
+  const sql = `SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE (?='' OR category=?) AND (?='' OR instr(lower(title),lower(?))>0) ORDER BY ${order},id DESC LIMIT 20 OFFSET ?`;
+  const result = await env.DB.prepare(sql).bind(category, category, query, query, offset).all<Record<string, unknown>>();
+  return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
 async function listPerspectives(request: Request, env: Env, category: string, id: number): Promise<Response> {
-  const result = await env.DB.prepare("SELECT id,url,title,provider,category,published_at FROM articles WHERE category=? AND id!=? ORDER BY fetched_at DESC LIMIT 10").bind(category, id).all();
-  return reply(request, env, 200, { items: result.results });
+  const result = await env.DB.prepare("SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE category=? AND id!=? ORDER BY fetched_at DESC LIMIT 10").bind(category, id).all<Record<string, unknown>>();
+  return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
 async function recordRoute(request: Request, env: Env, user: number, table: "comments" | "thoughts", articleId?: number): Promise<Response> {
@@ -187,9 +187,9 @@ async function mutateSaved(request: Request, env: Env, user: number, rawId: stri
 }
 
 async function savedItems(request: Request, env: Env, user: number): Promise<Response> {
-  const sql = "SELECT a.id,a.url,a.title,a.provider,a.category,a.published_at FROM saved s JOIN articles a ON a.id=s.article_id WHERE s.user_id=? ORDER BY a.id DESC";
-  const result = await env.DB.prepare(sql).bind(user).all();
-  return reply(request, env, 200, { items: result.results });
+  const sql = "SELECT a.id,a.url,a.title,a.provider,a.category,a.published_at,a.summary,a.summary_model FROM saved s JOIN articles a ON a.id=s.article_id WHERE s.user_id=? ORDER BY a.id DESC";
+  const result = await env.DB.prepare(sql).bind(user).all<Record<string, unknown>>();
+  return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
 export async function handle(request: Request, env: Env): Promise<Response> {

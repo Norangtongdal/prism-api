@@ -94,7 +94,8 @@ describe("Prism sample article seed", () => {
     await applySeed();
     const id = await sampleId(0);
     const item = await get<Record<string, unknown>>(`/v1/articles/${id}`);
-    expect(Object.keys(item).sort()).toEqual(["category", "id", "provider", "published_at", "title", "url"]);
+    expect(Object.keys(item).sort()).toEqual(["ai_generated", "category", "id", "provider", "published_at", "summary", "summary_model", "title", "url"]);
+    expect(item).toMatchObject({ summary: null, ai_generated: false, summary_model: null });
     expect(item).toMatchObject({ id, url: APPROVED[0][0], title: APPROVED[0][2], category: APPROVED[0][1], provider: PROVIDER });
   });
 

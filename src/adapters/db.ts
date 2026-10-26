@@ -1,11 +1,12 @@
 import type { Article } from "../types";
 
-export const articleFields = "id,url,title,provider,category,published_at";
+export const articleFields = "id,url,title,provider,category,published_at,summary,summary_model";
 
 export async function article(db: D1Database, id: number): Promise<Article | null> {
-  return db.prepare(`SELECT ${articleFields} FROM articles WHERE id=?`)
+  const item = await db.prepare(`SELECT ${articleFields} FROM articles WHERE id=?`)
     .bind(id)
     .first<Article>();
+  return item ? { ...item, ai_generated: item.summary !== null } : null;
 }
 
 export async function records(

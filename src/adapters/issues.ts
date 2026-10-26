@@ -6,6 +6,9 @@ export type PublicIssue = {
   title: string;
   category: string;
   updated_at: number;
+  summary: string | null;
+  ai_generated: boolean;
+  summary_model: string | null;
   articles: Article[];
 };
 
@@ -45,11 +48,15 @@ type IssueRow = {
   provider: string;
   category: string;
   published_at: string;
+  issue_summary: string | null;
+  issue_model: string | null;
+  article_summary: string | null;
+  article_model: string | null;
 };
 
 export async function listIssues(db: D1Database): Promise<PublicIssue[]> {
-  const rows = await db.prepare(`SELECT i.id issue_id,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at,
-      a.id article_id,a.url,a.title,a.provider,a.category,a.published_at
+  const rows = await db.prepare(`SELECT i.id issue_id,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at,i.summary issue_summary,i.summary_model issue_model,
+      a.id article_id,a.url,a.title,a.provider,a.category,a.published_at,a.summary article_summary,a.summary_model article_model
     FROM issues i JOIN issue_articles ia ON ia.issue_id=i.id JOIN articles a ON a.id=ia.article_id
     ORDER BY i.updated_at DESC,i.id DESC,a.id ASC LIMIT 150`).all<IssueRow>();
   const issues = new Map<number, PublicIssue>();
@@ -61,6 +68,9 @@ export async function listIssues(db: D1Database): Promise<PublicIssue[]> {
         title: row.issue_title,
         category: row.issue_category,
         updated_at: row.issue_updated_at,
+        summary: row.issue_summary,
+        ai_generated: row.issue_summary !== null,
+        summary_model: row.issue_model,
         articles: [],
       };
       issues.set(issue.id, issue);
@@ -72,6 +82,9 @@ export async function listIssues(db: D1Database): Promise<PublicIssue[]> {
       provider: row.provider,
       category: row.category,
       published_at: row.published_at,
+      summary: row.article_summary,
+      ai_generated: row.article_summary !== null,
+      summary_model: row.article_model,
     });
   }
   return [...issues.values()];
