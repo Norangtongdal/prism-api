@@ -1,6 +1,7 @@
 import type { Env } from "../types";
 import { CATEGORIES } from "../types";
 import { article, records } from "../adapters/db";
+import { listIssues } from "../adapters/issues";
 import { limitAuth, login, logout, owner, register } from "../adapters/auth";
 import { charCount, emailPattern, validCategory } from "../core/validation";
 
@@ -60,7 +61,7 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
 }
 
 function methodPathAllowed(path: string, method: string): boolean {
-  if (["/health", "/v1/categories", "/v1/articles"].includes(path)) return method === "GET";
+  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues"].includes(path)) return method === "GET";
   if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout"].includes(path)) return method === "POST";
   if (path === "/v1/me/interests") return ["GET", "PUT"].includes(method);
   if (path === "/v1/me/saved") return method === "GET";
@@ -199,6 +200,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (!methodPathAllowed(path, method)) return reply(request, env, 404, { error: "not_found" });
   if (path === "/health") return reply(request, env, 200, { status: "ok" });
   if (path === "/v1/categories") return reply(request, env, 200, { items: CATEGORIES });
+  if (path === "/v1/issues") return reply(request, env, 200, { items: await listIssues(env.DB) });
   if (path === "/v1/auth/register" || path === "/v1/auth/login") return authRoute(request, env, path);
   if (path === "/v1/articles") return articleRoute(request, env, url, ["v1", "articles"]);
   if (path.startsWith("/v1/articles/")) return articleRoute(request, env, url, path.split("/").filter(Boolean));
