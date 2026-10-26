@@ -1,8 +1,10 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
+/// <reference types="vite/client" />
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import worker from "../src/index";
+import categoryMigration from "../migrations/0002_eight_categories.sql?raw";
 import { initializeSchema } from "./setup-db";
 
 declare module "cloudflare:test" {
@@ -34,7 +36,7 @@ async function signup(email: string): Promise<string> {
 async function seedArticle(key: string): Promise<number> {
   const url = `https://news.naver.com/${key}`;
   await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at) VALUES(?,?,?,?,?,?)")
-    .bind(url, key, "naver", "기술", "today", 1).run();
+    .bind(url, key, "naver", "IT과학", "today", 1).run();
   const row = await env.DB.prepare("SELECT id FROM articles WHERE url=?").bind(url).first<{ id: number }>();
   return row!.id;
 }
@@ -66,9 +68,9 @@ describe("Prism Worker data contracts", () => {
     const interests = await call("/v1/me/interests", {
       method: "PUT",
       headers,
-      body: JSON.stringify({ items: ["기술", "기술"] }),
+      body: JSON.stringify({ items: ["IT과학", "IT과학"] }),
     });
-    expect(await interests.json()).toEqual({ items: ["기술"] });
+    expect(await interests.json()).toEqual({ items: ["IT과학"] });
     expect((await call(`/v1/me/saved/${articleId}`, { method: "POST", headers })).status).toBe(200);
     expect((await (await call("/v1/me/saved", { headers })).json() as { items: unknown[] }).items).toHaveLength(1);
     expect((await call(`/v1/articles/${articleId}/comments`, {
@@ -83,7 +85,7 @@ describe("Prism Worker data contracts", () => {
 
   it("keeps feed pages at 20 and enforces offset and query bounds", async () => {
     const inserts = Array.from({ length: 21 }, (_, index) => env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at) VALUES(?,?,?,?,?,?)")
-      .bind(`https://news.naver.com/page-${index}`, `Page ${index}`, "naver", "기술", "today", index));
+      .bind(`https://news.naver.com/page-${index}`, `Page ${index}`, "naver", "IT과학", "today", index));
     await env.DB.batch(inserts);
     const page = await call("/v1/articles");
     expect((await page.json() as { items: unknown[] }).items).toHaveLength(20);
@@ -118,5 +120,28 @@ describe("Prism Worker data contracts", () => {
 
   it("enforces D1 foreign keys", async () => {
     await expect(env.DB.prepare("INSERT INTO saved(user_id,article_id) VALUES(99999,99999)").run()).rejects.toThrow();
+  });
+
+  it("migrates legacy article and interest categories without duplicate interests", async () => {
+    await env.DB.prepare("INSERT INTO users(email,password_hash,created_at) VALUES(?,?,?)")
+      .bind("category-migration@example.org", "x", 1).run();
+    const user = (await env.DB.prepare("SELECT id FROM users WHERE email=?")
+      .bind("category-migration@example.org").first<{ id: number }>())!;
+    await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at) VALUES(?,?,?,?,?,?)")
+      .bind("https://news.naver.com/category-migration", "migration", "naver", "기술", "today", 1).run();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO interests(user_id,category) VALUES(?,?)").bind(user.id, "기술"),
+      env.DB.prepare("INSERT INTO interests(user_id,category) VALUES(?,?)").bind(user.id, "IT과학"),
+    ]);
+
+    await env.DB.batch(categoryMigration.split(";").map(sql => sql.trim()).filter(Boolean)
+      .map(sql => env.DB.prepare(sql)));
+
+    const article = await env.DB.prepare("SELECT category FROM articles WHERE url=?")
+      .bind("https://news.naver.com/category-migration").first<{ category: string }>();
+    const interests = await env.DB.prepare("SELECT category FROM interests WHERE user_id=? ORDER BY category")
+      .bind(user.id).all<{ category: string }>();
+    expect(article?.category).toBe("IT과학");
+    expect(interests.results).toEqual([{ category: "IT과학" }]);
   });
 });
