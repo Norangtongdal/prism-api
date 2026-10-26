@@ -2,14 +2,46 @@ import { handle, reply } from "./entry/router";
 import { configuredRetentionDays, ingestDaum, pruneExpiredBodies } from "./adapters/daum-crawler";
 import { rebuildIssueClusters } from "./adapters/issues";
 import { generatePendingSummaries } from "./adapters/summaries";
+import { pruneExpiredAuthData } from "./adapters/auth";
 import type { Env } from "./types";
 
 async function scheduledIngestion(env: Env): Promise<void> {
   const nowSeconds = Math.floor(Date.now() / 1000);
-  await pruneExpiredBodies(env.DB, nowSeconds, configuredRetentionDays(env.ARTICLE_BODY_RETENTION_DAYS));
-  await ingestDaum(env, nowSeconds);
-  await rebuildIssueClusters(env.DB, nowSeconds);
-  await generatePendingSummaries(env, nowSeconds);
+  const metrics: Record<string, unknown> = {
+    event: "scheduled_run",
+    status: "running",
+    bodyRowsPruned: 0,
+    sessionsPruned: 0,
+    authAttemptsPruned: 0,
+    categories: {},
+    failuresByType: {},
+    clusters: 0,
+    summaries: { generated: 0, skipped: 0 },
+    budget: { spentMicros: 0, capMicros: 20_000_000 },
+  };
+  try {
+    metrics.bodyRowsPruned = await pruneExpiredBodies(env.DB, nowSeconds, configuredRetentionDays(env.ARTICLE_BODY_RETENTION_DAYS));
+    const prunedAuth = await pruneExpiredAuthData(env.DB, nowSeconds);
+    metrics.sessionsPruned = prunedAuth.sessions;
+    metrics.authAttemptsPruned = prunedAuth.attempts;
+    await ingestDaum(env, nowSeconds, crawl => {
+      metrics.categories = crawl.categories;
+      metrics.failuresByType = crawl.failures;
+    });
+    metrics.clusters = await rebuildIssueClusters(env.DB, nowSeconds);
+    const summaries = await generatePendingSummaries(env, nowSeconds);
+    metrics.summaries = { generated: summaries.generated, skipped: summaries.skipped };
+    metrics.budget = { spentMicros: summaries.spentMicros, capMicros: summaries.capMicros };
+    metrics.status = "ok";
+  } catch (error) {
+    metrics.status = "failed";
+    const failures = metrics.failuresByType as Record<string, number>;
+    const errorType = error instanceof Error ? error.name : "unknown";
+    failures[errorType] = (failures[errorType] ?? 0) + 1;
+    throw error;
+  } finally {
+    console.info(JSON.stringify(metrics));
+  }
 }
 
 export default {
@@ -25,7 +57,7 @@ export default {
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(scheduledIngestion(env).catch(error => {
       const errorType = error instanceof Error ? error.name : "unknown";
-      console.error(JSON.stringify({ event: "scheduled_ingestion_failed", error: errorType }));
+      console.error(JSON.stringify({ event: "scheduled_run_rejected", errorType }));
       throw error;
     }));
   },

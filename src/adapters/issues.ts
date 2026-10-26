@@ -15,7 +15,7 @@ export type PublicIssue = {
   articles: Article[];
 };
 
-export async function rebuildIssueClusters(db: D1Database, nowSeconds: number): Promise<void> {
+export async function rebuildIssueClusters(db: D1Database, nowSeconds: number): Promise<number> {
   const rows = await db.prepare(`SELECT id,category,title,published_at,body FROM articles
     WHERE body IS NOT NULL ORDER BY strftime('%s',published_at) DESC,id DESC LIMIT ?`)
     .bind(MAX_CLUSTER_INPUTS).all<ClusterInput>();
@@ -51,6 +51,7 @@ export async function rebuildIssueClusters(db: D1Database, nowSeconds: number): 
     const errorType = error instanceof Error ? error.name : "unknown";
     console.warn(JSON.stringify({ event: "issue_generation_cleanup_failed", error: errorType }));
   }
+  return clusters.length;
 }
 
 async function runChunks(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {

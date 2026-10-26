@@ -49,9 +49,9 @@ async function issueTargets(db: D1Database): Promise<IssueTarget[]> {
   return rows.results;
 }
 
-async function generateAndStore(env: Env, target: Target | IssueTarget, table: "articles" | "issues", month: string, nowSeconds: number): Promise<void> {
+async function generateAndStore(env: Env, target: Target | IssueTarget, table: "articles" | "issues", month: string, nowSeconds: number): Promise<"generated" | "skipped" | "budget_cap"> {
   const reservation = await reserveSummaryBudget(env.DB, month, nowSeconds);
-  if (!reservation) return;
+  if (!reservation) return "budget_cap";
   const kind = table === "articles" ? "article" : "issue";
   let result: Awaited<ReturnType<typeof generateSummary>>;
   try {
@@ -59,12 +59,12 @@ async function generateAndStore(env: Env, target: Target | IssueTarget, table: "
   } catch {
     await settleSummaryBudget(env.DB, reservation, null);
     console.warn(JSON.stringify({ event: "summary_generation_skipped", kind, reason: "provider_failure" }));
-    return;
+    return "skipped";
   }
   if (!result.ok) {
     await settleSummaryBudget(env.DB, reservation, result.costMicros);
     console.warn(JSON.stringify({ event: "summary_generation_skipped", kind, reason: result.kind }));
-    return;
+    return "skipped";
   }
   if (table === "articles") {
     await env.DB.prepare("UPDATE articles SET summary=?,summary_model=? WHERE id=? AND summary IS NULL")
@@ -76,10 +76,25 @@ async function generateAndStore(env: Env, target: Target | IssueTarget, table: "
       .bind(result.result.summary, result.result.model, issue.generation_id, issue.id).run();
   }
   await settleSummaryBudget(env.DB, reservation, result.costMicros);
+  return "generated";
 }
 
-export async function generatePendingSummaries(env: Env, nowSeconds: number): Promise<void> {
+export type SummaryMetrics = { generated: number; skipped: number; spentMicros: number; capMicros: number };
+
+export async function generatePendingSummaries(env: Env, nowSeconds: number): Promise<SummaryMetrics> {
   const month = utcMonth(nowSeconds);
-  for (const item of await articleTargets(env.DB)) await generateAndStore(env, item, "articles", month, nowSeconds);
-  for (const item of await issueTargets(env.DB)) await generateAndStore(env, item, "issues", month, nowSeconds);
+  const metrics: SummaryMetrics = { generated: 0, skipped: 0, spentMicros: 0, capMicros: MONTHLY_CAP_MICROS };
+  for (const item of await articleTargets(env.DB)) {
+    const result = await generateAndStore(env, item, "articles", month, nowSeconds);
+    if (result === "generated") metrics.generated += 1;
+    else metrics.skipped += 1;
+  }
+  for (const item of await issueTargets(env.DB)) {
+    const result = await generateAndStore(env, item, "issues", month, nowSeconds);
+    if (result === "generated") metrics.generated += 1;
+    else metrics.skipped += 1;
+  }
+  const budget = await env.DB.prepare("SELECT spent_micros FROM summary_budget WHERE month=?").bind(month).first<{ spent_micros: number }>();
+  metrics.spentMicros = budget?.spent_micros ?? 0;
+  return metrics;
 }

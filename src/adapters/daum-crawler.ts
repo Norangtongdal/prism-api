@@ -176,19 +176,31 @@ export function configuredRetentionDays(value: string): number {
   return days;
 }
 
-export async function pruneExpiredBodies(db: D1Database, nowSeconds: number, retentionDays: number): Promise<void> {
+export async function pruneExpiredBodies(db: D1Database, nowSeconds: number, retentionDays: number): Promise<number> {
   if (!Number.isSafeInteger(nowSeconds) || !Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > MAX_BODY_DAYS) {
     throw new Error("invalid_body_retention_policy");
   }
   const cutoff = nowSeconds - retentionDays * 24 * 60 * 60;
-  await db.prepare("UPDATE articles SET body=NULL,body_fetched_at=NULL WHERE body IS NOT NULL AND (body_fetched_at IS NULL OR body_fetched_at<?)")
+  const result = await db.prepare("UPDATE articles SET body=NULL,body_fetched_at=NULL WHERE body IS NOT NULL AND (body_fetched_at IS NULL OR body_fetched_at<?)")
     .bind(cutoff).run();
+  return result.meta.changes;
 }
 
-export async function ingestDaum(env: Env, nowSeconds = Math.floor(Date.now() / 1000)): Promise<void> {
+export type IngestionMetrics = {
+  categories: Record<string, { attempted: number; stored: number }>;
+  failures: Record<string, number>;
+};
+
+export async function ingestDaum(env: Env, nowSeconds = Math.floor(Date.now() / 1000), reportMetrics: (metrics: IngestionMetrics) => void = () => {}): Promise<IngestionMetrics> {
+  const metrics: IngestionMetrics = { categories: Object.fromEntries(SECTIONS.map(({ category }) => [category, { attempted: 0, stored: 0 }])), failures: {} };
+  const fail = (type: string) => { metrics.failures[type] = (metrics.failures[type] ?? 0) + 1; };
   const budget: CrawlBudget = { deadline: Date.now() + MAX_CRAWL_WALL_MS };
   const [newsRobots, articleRobots] = await Promise.all([fetchRobots(NEWS_ORIGIN, budget), fetchRobots(ARTICLE_ORIGIN, budget)]);
-  if (!newsRobots.crawlAllowed || !articleRobots.crawlAllowed) return;
+  if (!newsRobots.crawlAllowed || !articleRobots.crawlAllowed) {
+    fail("robots_unavailable");
+    reportMetrics(metrics);
+    return metrics;
+  }
 
   const statements: D1PreparedStatement[] = [];
   const seen = new Set<string>();
@@ -198,7 +210,7 @@ export async function ingestDaum(env: Env, nowSeconds = Math.floor(Date.now() / 
     if (!allowed(newsRobots, sectionUrl)) continue;
     try {
       const listing = await responseText(sectionUrl.href, MAX_LIST_BYTES, budget);
-      if (listing.status !== 200 || listing.text === null) continue;
+      if (listing.status !== 200 || listing.text === null) { fail("list_http_status"); continue; }
       const candidates = parseDaumList(listing.text, section.category, section.label);
       let attempted = 0;
       for (const candidate of candidates) {
@@ -207,25 +219,38 @@ export async function ingestDaum(env: Env, nowSeconds = Math.floor(Date.now() / 
         const url = articleUrlAllowed(candidate.url, articleRobots);
         if (!url || seen.has(url.href)) continue;
         attempted += 1;
+        metrics.categories[section.category].attempted += 1;
         seen.add(url.href);
         try {
           const item = await fetchCandidate(candidate, articleRobots, budget);
-          if (!item) continue;
+          if (!item) { fail("article_unavailable"); continue; }
           statements.push(env.DB.prepare(`INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at)
             VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title,provider=excluded.provider,
             category=excluded.category,published_at=excluded.published_at,fetched_at=excluded.fetched_at,
             body=excluded.body,body_fetched_at=excluded.body_fetched_at`)
             .bind(item.url, item.title, item.provider, item.category, item.publishedAt, nowSeconds, item.body, nowSeconds));
+          metrics.categories[section.category].stored += 1;
         } catch (error) {
           const errorType = error instanceof Error ? error.name : "unknown";
-          console.warn(JSON.stringify({ event: "daum_article_failed", category: section.category, error: errorType }));
+          fail(errorType);
         }
       }
     } catch (error) {
       const errorType = error instanceof Error ? error.name : "unknown";
-      console.warn(JSON.stringify({ event: "daum_ingestion_failed", category: section.category, error: errorType }));
+      fail(errorType);
       if (Date.now() >= budget.deadline) break;
     }
   }
-  if (statements.length) await env.DB.batch(statements);
+  if (statements.length) {
+    try {
+      await env.DB.batch(statements);
+    } catch (error) {
+      for (const counts of Object.values(metrics.categories)) counts.stored = 0;
+      fail(error instanceof Error ? error.name : "unknown");
+      reportMetrics(metrics);
+      throw error;
+    }
+  }
+  reportMetrics(metrics);
+  return metrics;
 }
