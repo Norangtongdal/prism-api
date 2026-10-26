@@ -23,7 +23,6 @@ export const MAX_CLUSTER_INPUTS = 150;
 export const MAX_TEXT_CHARS = 20_000;
 export const MAX_TOKENS_PER_FIELD = 256;
 export const MAX_TOKEN_SCANS_PER_FIELD = 1_024;
-export const MAX_TITLE_POSTINGS = 32;
 export const MAX_PAIR_EXPANSIONS = 25_000;
 export const MAX_PAIR_COMPARISONS = 2_048;
 
@@ -74,9 +73,11 @@ export function clusterArticles(
     unique.set(article.id, { article, timestamp });
   }
 
-  const ordered = [...unique.values()]
-    .sort((a, b) => a.timestamp - b.timestamp || a.article.id - b.article.id)
+  const selected = [...unique.values()]
+    .sort((a, b) => b.timestamp - a.timestamp || b.article.id - a.article.id)
     .slice(0, MAX_CLUSTER_INPUTS)
+    .sort((a, b) => a.timestamp - b.timestamp || a.article.id - b.article.id);
+  const ordered = selected
     .map(entry => ({ ...entry, titleTokens: tokens(entry.article.title), bodyTokens: tokens(entry.article.body) }))
     .filter(entry => entry.titleTokens.size > 0 && entry.bodyTokens.size > 0);
   const parents = ordered.map((_, index) => index);
@@ -90,10 +91,16 @@ export function clusterArticles(
   }
   const pairCounts = new Map<string, { left: number; right: number; shared: number }>();
   let expansions = 0;
-  for (const indices of postings.values()) {
-    if (indices.length > MAX_TITLE_POSTINGS) continue;
+  const orderedPostings = [...postings.entries()].sort((a, b) => a[1].length - b[1].length || a[0].localeCompare(b[0]));
+  let expansionCapReached = false;
+  for (const [, indices] of orderedPostings) {
     for (let leftIndex = 0; leftIndex < indices.length; leftIndex += 1) {
       for (let rightIndex = leftIndex + 1; rightIndex < indices.length; rightIndex += 1) {
+        if (expansions >= MAX_PAIR_EXPANSIONS) {
+          expansionCapReached = true;
+          break;
+        }
+        expansions += 1;
         const left = indices[leftIndex];
         const right = indices[rightIndex];
         if (ordered[right].timestamp - ordered[left].timestamp > windowSeconds) continue;
@@ -101,12 +108,10 @@ export function clusterArticles(
         const pair = pairCounts.get(key);
         if (pair) pair.shared += 1;
         else pairCounts.set(key, { left, right, shared: 1 });
-        expansions += 1;
-        if (expansions >= MAX_PAIR_EXPANSIONS) break;
       }
-      if (expansions >= MAX_PAIR_EXPANSIONS) break;
+      if (expansionCapReached) break;
     }
-    if (expansions >= MAX_PAIR_EXPANSIONS) break;
+    if (expansionCapReached) break;
   }
   const candidatePairs = [...pairCounts.values()]
     .filter(pair => pair.shared >= 2)

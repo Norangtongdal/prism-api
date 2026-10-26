@@ -6,8 +6,13 @@ import type { Env } from "../src/types";
 import { ingestDaum, MAX_EXTERNAL_FETCHES_PER_CRON, pruneExpiredBodies, robotsAllowsPath, UNMAPPED_CATEGORIES } from "../src/adapters/daum-crawler";
 import { parseDaumArticle, parseDaumList, plainText } from "../src/core/daum-html";
 import { safeLink } from "../src/core/validation";
+import worker from "../src/index";
 import politicsHtml from "./fixtures/daum-politics.html?raw";
 import articleHtml from "./fixtures/daum-article.html?raw";
+import nestedListHtml from "./fixtures/daum-nested-list.html?raw";
+import nestedUlListHtml from "./fixtures/daum-nested-ul-list.html?raw";
+import brokenListHtml from "./fixtures/daum-broken-list.html?raw";
+import maliciousArticleHtml from "./fixtures/daum-malicious-article.html?raw";
 import { initializeSchema } from "./setup-db";
 
 declare module "cloudflare:test" {
@@ -78,6 +83,18 @@ describe("Daum source fixture parsing", () => {
       .toThrow("category_page_mismatch");
   });
 
+  it("parses nested content and quoted or unquoted attribute variants, rejecting unsupported markup", () => {
+    expect(parseDaumList(nestedListHtml, "경제", "경제")).toEqual([{
+      url: "https://v.daum.net/v/20261027000204332", title: "중첩된 제목 & 값", publisher: "언론사", category: "경제",
+    }]);
+    expect(parseDaumList(nestedUlListHtml, "경제", "경제")[0].title).toBe("Nested list outer article");
+    expect(() => parseDaumList(brokenListHtml, "경제", "경제")).toThrow("list_structure_unsupported");
+    expect(() => parseDaumList("<title>다음뉴스 | 경제</title><ul class=list_newsheadline2><li>unrecognized markup</li></ul>", "경제", "경제"))
+      .toThrow("list_structure_unsupported");
+    const unquoted = `<title>다음뉴스 | 경제</title><ul class=list_newsheadline2><a href=https://v.daum.net/v/123 class=item_newsheadline2><strong class=tit_txt>변형 속성</strong></a></ul>`;
+    expect(parseDaumList(unquoted, "경제", "경제")[0].title).toBe("변형 속성");
+  });
+
   it("extracts only plain article paragraphs, bounded title and source metadata", () => {
     expect(parseDaumArticle(articleHtml, "연합뉴스")).toEqual({
       title: "연구용 테스트 기사 & 제목",
@@ -86,6 +103,17 @@ describe("Daum source fixture parsing", () => {
       body: "첫 번째 본문 문장 & 설명입니다.\n\n두 번째 본문 문장입니다.",
     });
     expect(plainText("<script>ignore me</script><p>A &amp; B</p>", 20)).toBe("A & B");
+    const malicious = parseDaumArticle(maliciousArticleHtml, "언론사");
+    expect(malicious.title).toBe("악성 스크립트 & 안전한 제목");
+    expect(malicious.body).toBe("안전한 본문입니다.\n\n두 번째 문장입니다.");
+    expect(JSON.stringify(malicious)).not.toMatch(/DO_NOT_KEEP_SCRIPT|LEAK_ME|onerror/u);
+  });
+
+  it("rejects impossible calendar dates and times in source metadata", () => {
+    for (const invalid of ["20260230000204", "20261301000204", "20261027250204", "20261027006004"]) {
+      expect(() => parseDaumArticle(articleHtml.replace("20261027000204", invalid), "연합뉴스"))
+        .toThrow("invalid_article_metadata");
+    }
   });
 
   it("accepts only fixed Daum HTTPS hosts and article path shape", () => {
@@ -103,6 +131,18 @@ describe("Daum source fixture parsing", () => {
     expect(robotsAllowsPath(robots, "/news/open/story")).toBe(true);
     expect(robotsAllowsPath(robots, "/public")).toBe(true);
     expect(robotsAllowsPath("User-agent: *\nDisallow: /news/*/private$", "/news/a/private")).toBe(false);
+  });
+
+  it("merges consecutive user-agent lines, switches groups after rules, and merges equal-specificity groups", () => {
+    const consecutive = `User-agent: OtherBot\nUser-agent: PrismNewsResearchCrawler\nDisallow: /shared\n\nUser-agent: *\nAllow: /`;
+    expect(robotsAllowsPath(consecutive, "/shared/private")).toBe(false);
+
+    const switched = `User-agent: PrismNewsResearchCrawler\nDisallow: /blocked\nUser-agent: OtherBot\nDisallow: /\nUser-agent: PrismNewsResearchCrawler\nAllow: /open`;
+    expect(robotsAllowsPath(switched, "/blocked/story")).toBe(false);
+    expect(robotsAllowsPath(switched, "/open/story")).toBe(true);
+
+    const equal = `User-agent: PrismNewsResearchCrawler\nDisallow: /same\nUser-agent: PrismNewsResearchCrawler\nAllow: /same`;
+    expect(robotsAllowsPath(equal, "/same/path")).toBe(true);
   });
 });
 
@@ -146,6 +186,58 @@ describe("Daum crawler fetch and body safeguards", () => {
         .bind(1_800_000_002).first<{ count: number }>();
       expect(count?.count).toBe(21);
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("stops all remaining crawler fetches when the total wall-clock budget expires", async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    const routeLabels: Record<string, string> = { politics: "정치", economy: "경제", society: "사회", world: "국제", tech: "IT/과학", culture: "문화", life: "생활" };
+    let listIndex = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith("/robots.txt")) return response("", 404);
+      if (url.startsWith("https://news.daum.net/news/")) {
+        const base = 20261027000204330 + listIndex++ * 10;
+        return response(sectionFixture(routeLabels[url.split("/").at(-1) ?? ""] ?? "", [base + 1, base + 2, base + 3]));
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const pending = ingestDaum({ ...env, ARTICLE_BODY_RETENTION_DAYS: "30" });
+      await vi.advanceTimersByTimeAsync(25_000);
+      await pending;
+      expect(calls.filter(url => url.startsWith("https://v.daum.net/v/")).length).toBeLessThan(5);
+      expect(calls.some(url => url === "https://news.daum.net/news/society")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("prunes retention in scheduled execution even when robots deny crawling", async () => {
+    const oldFetched = 1_700_000_000;
+    const nowSeconds = oldFetched + 31 * 24 * 60 * 60;
+    await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?)")
+      .bind("https://v.daum.net/v/scheduled-retention", "old", "Daum", "정치", "2026-01-01T00:00:00Z", oldFetched, "expired body", oldFetched).run();
+    const fetchMock = vi.fn(async () => response("denied", 503));
+    vi.stubGlobal("fetch", fetchMock);
+    const scheduledPromises: Promise<unknown>[] = [];
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(nowSeconds * 1000));
+    try {
+      worker.scheduled!( {} as ScheduledController, { ...env, ARTICLE_BODY_RETENTION_DAYS: "30" }, { waitUntil: (promise: Promise<unknown>) => scheduledPromises.push(promise) } as unknown as ExecutionContext);
+      await Promise.all(scheduledPromises);
+      const article = await env.DB.prepare("SELECT body FROM articles WHERE url=?").bind("https://v.daum.net/v/scheduled-retention").first<{ body: string | null }>();
+      expect(article?.body).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });

@@ -1,5 +1,8 @@
 import { clusterArticles, ISSUE_WINDOW_SECONDS, MAX_CLUSTER_INPUTS, type ClusterInput, type IssueCluster } from "../core/issue-clustering";
+import { assignIssueIds } from "../core/issue-identities";
 import type { Article } from "../types";
+
+const MAX_D1_BATCH_STATEMENTS = 90;
 
 export type PublicIssue = {
   id: number;
@@ -14,30 +17,65 @@ export type PublicIssue = {
 
 export async function rebuildIssueClusters(db: D1Database, nowSeconds: number): Promise<void> {
   const rows = await db.prepare(`SELECT id,category,title,published_at,body FROM articles
-    WHERE body IS NOT NULL ORDER BY body_fetched_at DESC,id DESC LIMIT ?`)
+    WHERE body IS NOT NULL ORDER BY strftime('%s',published_at) DESC,id DESC LIMIT ?`)
     .bind(MAX_CLUSTER_INPUTS).all<ClusterInput>();
   const clusters = clusterArticles(rows.results, nowSeconds, ISSUE_WINDOW_SECONDS);
-  const statements = [db.prepare("DELETE FROM issue_articles")];
-  for (const cluster of clusters) statements.push(upsertIssue(db, cluster, nowSeconds));
-  for (const cluster of clusters) {
-    for (const articleId of cluster.articleIds) statements.push(linkArticle(db, cluster.clusterKey, articleId));
+  const previous = await db.prepare(`SELECT i.cluster_key,i.issue_id FROM issue_generation_state state
+    JOIN issue_generation_issues i ON i.generation_id=state.generation_id WHERE state.singleton=1`)
+    .all<{ cluster_key: string; issue_id: number }>();
+  const issueIds = assignIssueIds(clusters.map(cluster => ({ clusterKey: cluster.clusterKey })), previous.results);
+  const generationId = crypto.randomUUID();
+  await db.prepare("INSERT INTO issue_generations(generation_id,created_at) VALUES(?,?)").bind(generationId, nowSeconds).run();
+  try {
+    const issueStatements = clusters.map(cluster => stagedIssue(db, generationId, cluster, nowSeconds, issueIds.get(cluster.clusterKey)!));
+    await runChunks(db, issueStatements);
+    const linkStatements = clusters.flatMap(cluster => cluster.articleIds.map(articleId => stagedArticle(db, generationId, cluster.clusterKey, articleId)));
+    await runChunks(db, linkStatements);
+  } catch (error) {
+    try {
+      await db.prepare(`DELETE FROM issue_generations WHERE generation_id=?
+        AND NOT EXISTS(SELECT 1 FROM issue_generation_state WHERE generation_id=?)`).bind(generationId, generationId).run();
+    } catch (cleanupError) {
+      const errorType = cleanupError instanceof Error ? cleanupError.name : "unknown";
+      console.warn(JSON.stringify({ event: "issue_generation_rollback_cleanup_failed", error: errorType }));
+    }
+    throw error;
   }
-  statements.push(db.prepare("DELETE FROM issues WHERE NOT EXISTS (SELECT 1 FROM issue_articles WHERE issue_id=issues.id)"));
-  await db.batch(statements);
+  await db.prepare(`INSERT INTO issue_generation_state(singleton,generation_id) VALUES(1,?)
+    ON CONFLICT(singleton) DO UPDATE SET generation_id=excluded.generation_id`).bind(generationId).run();
+  try {
+    await db.prepare(`DELETE FROM issue_generations WHERE generation_id!=?
+      AND NOT EXISTS(SELECT 1 FROM issue_generation_state WHERE issue_generation_state.generation_id=issue_generations.generation_id)`)
+      .bind(generationId).run();
+  } catch (error) {
+    const errorType = error instanceof Error ? error.name : "unknown";
+    console.warn(JSON.stringify({ event: "issue_generation_cleanup_failed", error: errorType }));
+  }
 }
 
-function upsertIssue(db: D1Database, cluster: IssueCluster, nowSeconds: number): D1PreparedStatement {
-  return db.prepare(`INSERT INTO issues(cluster_key,title,category,created_at,updated_at) VALUES(?,?,?,?,?)
-    ON CONFLICT(cluster_key) DO UPDATE SET title=excluded.title,category=excluded.category,updated_at=excluded.updated_at`)
-    .bind(cluster.clusterKey, cluster.title, cluster.category, cluster.createdAt, nowSeconds);
+async function runChunks(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
+  for (let offset = 0; offset < statements.length; offset += MAX_D1_BATCH_STATEMENTS) {
+    await db.batch(statements.slice(offset, offset + MAX_D1_BATCH_STATEMENTS));
+  }
 }
 
-function linkArticle(db: D1Database, clusterKey: string, articleId: number): D1PreparedStatement {
-  return db.prepare(`INSERT OR REPLACE INTO issue_articles(issue_id,article_id)
-    SELECT id,? FROM issues WHERE cluster_key=?`).bind(articleId, clusterKey);
+function stagedIssue(db: D1Database, generationId: string, cluster: IssueCluster, nowSeconds: number, issueId: number): D1PreparedStatement {
+  return db.prepare(`INSERT INTO issue_generation_issues(generation_id,issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model)
+    SELECT ?,?,?,?,?,?,?,old.summary,old.summary_model
+    FROM issue_generation_state state LEFT JOIN issue_generation_issues old
+      ON old.generation_id=state.generation_id AND old.cluster_key=? WHERE state.singleton=1
+    UNION ALL SELECT ?,?,?,?,?,?,?,NULL,NULL WHERE NOT EXISTS(SELECT 1 FROM issue_generation_state WHERE singleton=1)`)
+    .bind(generationId, issueId, cluster.clusterKey, cluster.title, cluster.category, cluster.createdAt, nowSeconds, cluster.clusterKey,
+      generationId, issueId, cluster.clusterKey, cluster.title, cluster.category, cluster.createdAt, nowSeconds);
+}
+
+function stagedArticle(db: D1Database, generationId: string, clusterKey: string, articleId: number): D1PreparedStatement {
+  return db.prepare("INSERT INTO issue_generation_articles(generation_id,cluster_key,article_id) VALUES(?,?,?)")
+    .bind(generationId, clusterKey, articleId);
 }
 
 type IssueRow = {
+  generation_id: string;
   issue_id: number;
   issue_title: string;
   issue_category: string;
@@ -55,10 +93,12 @@ type IssueRow = {
 };
 
 export async function listIssues(db: D1Database): Promise<PublicIssue[]> {
-  const rows = await db.prepare(`SELECT i.id issue_id,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at,i.summary issue_summary,i.summary_model issue_model,
+  const rows = await db.prepare(`SELECT i.generation_id,i.issue_id,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at,i.summary issue_summary,i.summary_model issue_model,
       a.id article_id,a.url,a.title,a.provider,a.category,a.published_at,a.summary article_summary,a.summary_model article_model
-    FROM issues i JOIN issue_articles ia ON ia.issue_id=i.id JOIN articles a ON a.id=ia.article_id
-    ORDER BY i.updated_at DESC,i.id DESC,a.id ASC LIMIT 150`).all<IssueRow>();
+    FROM issue_generation_state state JOIN issue_generation_issues i ON i.generation_id=state.generation_id
+    JOIN issue_generation_articles ia ON ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key
+    JOIN articles a ON a.id=ia.article_id
+    WHERE state.singleton=1 ORDER BY i.updated_at DESC,i.issue_id DESC,a.id ASC LIMIT 150`).all<IssueRow>();
   const issues = new Map<number, PublicIssue>();
   for (const row of rows.results) {
     let issue = issues.get(row.issue_id);
