@@ -1,0 +1,122 @@
+/// <reference types="@cloudflare/vitest-plugin/types" />
+import { env } from "cloudflare:test";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { Env } from "../src/types";
+import worker from "../src/index";
+import { initializeSchema } from "./setup-db";
+
+declare module "cloudflare:test" {
+  interface ProvidedEnv extends Env {}
+}
+
+type HashLimiter = Env["PASSWORD_HASH_LIMITER"];
+function allowHashes(): HashLimiter {
+  return { limit: vi.fn(async () => ({ success: true })) } as unknown as HashLimiter;
+}
+
+async function call(path: string, init?: RequestInit): Promise<Response> {
+  return worker.fetch!(new Request(`https://example.com${path}`, init), {
+    ...env,
+    PASSWORD_HASH_LIMITER: allowHashes(),
+  });
+}
+
+async function signup(email: string): Promise<string> {
+  const response = await call("/v1/auth/register", {
+    method: "POST",
+    headers: { "CF-Connecting-IP": email },
+    body: JSON.stringify({ email, password: "strong-passphrase-1" }),
+  });
+  expect(response.status).toBe(200);
+  return (await response.json() as { token: string }).token;
+}
+
+async function seedArticle(key: string): Promise<number> {
+  const url = `https://news.naver.com/${key}`;
+  await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at) VALUES(?,?,?,?,?,?)")
+    .bind(url, key, "naver", "기술", "today", 1).run();
+  const row = await env.DB.prepare("SELECT id FROM articles WHERE url=?").bind(url).first<{ id: number }>();
+  return row!.id;
+}
+
+beforeAll(() => initializeSchema(env.DB));
+
+describe("Prism Worker data contracts", () => {
+  it("replaces interests atomically and preserves the old set after failure", async () => {
+    const token = await signup("interest-atomic@example.org");
+    const headers = { Authorization: `Bearer ${token}` };
+    await call("/v1/me/interests", { method: "PUT", headers, body: JSON.stringify({ items: ["문화"] }) });
+    await env.DB.exec("CREATE TRIGGER fail_interest_insert BEFORE INSERT ON interests WHEN NEW.category='경제' BEGIN SELECT RAISE(ABORT,'test_failure'); END;");
+    const failed = await call("/v1/me/interests", {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ items: ["정치", "경제"] }),
+    });
+    expect(failed.status).toBe(500);
+    await env.DB.exec("DROP TRIGGER fail_interest_insert;");
+    const existing = await call("/v1/me/interests", { headers });
+    expect(await existing.json()).toEqual({ items: ["문화"] });
+  });
+
+  it("deduplicates interests and supports saved articles, thoughts and comments", async () => {
+    const token = await signup("data-contract@example.org");
+    const headers = { Authorization: `Bearer ${token}` };
+    const articleId = await seedArticle("data-contract");
+    await seedArticle("data-contract-related");
+    const interests = await call("/v1/me/interests", {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ items: ["기술", "기술"] }),
+    });
+    expect(await interests.json()).toEqual({ items: ["기술"] });
+    expect((await call(`/v1/me/saved/${articleId}`, { method: "POST", headers })).status).toBe(200);
+    expect((await (await call("/v1/me/saved", { headers })).json() as { items: unknown[] }).items).toHaveLength(1);
+    expect((await call(`/v1/articles/${articleId}/comments`, {
+      method: "POST", headers, body: JSON.stringify({ body: "comment" }),
+    })).status).toBe(200);
+    expect((await call("/v1/me/thoughts", {
+      method: "POST", headers, body: JSON.stringify({ body: "thought", article_id: articleId }),
+    })).status).toBe(200);
+    expect((await call(`/v1/me/saved/${articleId}`, { method: "DELETE", headers })).status).toBe(200);
+    expect((await call(`/v1/articles/${articleId}/perspectives`)).status).toBe(200);
+  });
+
+  it("keeps feed pages at 20 and enforces offset and query bounds", async () => {
+    const inserts = Array.from({ length: 21 }, (_, index) => env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at) VALUES(?,?,?,?,?,?)")
+      .bind(`https://news.naver.com/page-${index}`, `Page ${index}`, "naver", "기술", "today", index));
+    await env.DB.batch(inserts);
+    const page = await call("/v1/articles");
+    expect((await page.json() as { items: unknown[] }).items).toHaveLength(20);
+    expect((await call("/v1/articles?offset=-1")).status).toBe(400);
+    expect((await call("/v1/articles?offset=1000")).status).toBe(200);
+    expect((await call("/v1/articles?offset=1001")).status).toBe(400);
+    expect((await call(`/v1/articles?q=${"q".repeat(80)}`)).status).toBe(200);
+    expect((await call(`/v1/articles?q=${"q".repeat(81)}`)).status).toBe(400);
+  });
+
+  it("returns only the latest 100 comments and thoughts", async () => {
+    const email = "records-cap@example.org";
+    const token = await signup(email);
+    const user = await env.DB.prepare("SELECT id FROM users WHERE email=?").bind(email).first<{ id: number }>();
+    const articleId = await seedArticle("records-cap");
+    await env.DB.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<101)
+      INSERT INTO comments(user_id,article_id,body,created_at) SELECT ?,?, 'comment-'||n,n FROM seq`)
+      .bind(user!.id, articleId).run();
+    await env.DB.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<101)
+      INSERT INTO thoughts(user_id,article_id,body,created_at) SELECT ?,?, 'thought-'||n,n FROM seq`)
+      .bind(user!.id, articleId).run();
+    const headers = { Authorization: `Bearer ${token}` };
+    const comments = await call(`/v1/articles/${articleId}/comments`, { headers });
+    const thoughts = await call("/v1/me/thoughts", { headers });
+    const commentItems = (await comments.json() as { items: Array<{ body: string }> }).items;
+    const thoughtItems = (await thoughts.json() as { items: Array<{ body: string }> }).items;
+    expect(commentItems).toHaveLength(100);
+    expect(commentItems[0].body).toBe("comment-101");
+    expect(thoughtItems).toHaveLength(100);
+    expect(thoughtItems[0].body).toBe("thought-101");
+  });
+
+  it("enforces D1 foreign keys", async () => {
+    await expect(env.DB.prepare("INSERT INTO saved(user_id,article_id) VALUES(99999,99999)").run()).rejects.toThrow();
+  });
+});

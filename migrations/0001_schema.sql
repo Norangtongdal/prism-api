@@ -1,0 +1,8 @@
+CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL);
+CREATE TABLE articles (id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, provider TEXT NOT NULL, category TEXT NOT NULL, published_at TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+CREATE TABLE interests (user_id INTEGER NOT NULL REFERENCES users(id), category TEXT NOT NULL, PRIMARY KEY(user_id,category));
+CREATE TABLE saved (user_id INTEGER NOT NULL REFERENCES users(id), article_id INTEGER NOT NULL REFERENCES articles(id), PRIMARY KEY(user_id,article_id));
+CREATE TABLE comments (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), article_id INTEGER NOT NULL REFERENCES articles(id), body TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE thoughts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), article_id INTEGER REFERENCES articles(id), body TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE auth_attempts (ip TEXT PRIMARY KEY, window_start INTEGER NOT NULL, count INTEGER NOT NULL);
