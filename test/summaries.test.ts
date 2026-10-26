@@ -21,10 +21,10 @@ describe("summary generation and public fields", () => {
     const bodyText = "private article body must not leave D1";
     const articleRow = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
       .bind("https://v.daum.net/v/999", "기사 제목", "Daum", "정치", "2026-10-27T12:00:00Z", now, bodyText, now).first<{ id: number }>();
-    await env.DB.prepare("INSERT INTO issues(cluster_key,title,category,created_at,updated_at) VALUES(?,?,?,?,?)")
-      .bind("summary-issue", "요약 이슈", "정치", now, now).run();
-    await env.DB.prepare("INSERT INTO issue_articles(issue_id,article_id) SELECT id,? FROM issues WHERE cluster_key=?")
-      .bind(articleRow!.id, "summary-issue").run();
+    await env.DB.prepare(`INSERT INTO issue_generation_issues(generation_id,issue_id,cluster_key,title,category,created_at,updated_at)
+      VALUES('legacy',999,'summary-issue','요약 이슈','정치',?,?)`).bind(now, now).run();
+    await env.DB.prepare("INSERT INTO issue_generation_articles(generation_id,cluster_key,article_id) VALUES('legacy','summary-issue',?)")
+      .bind(articleRow!.id).run();
     const calls = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       expect(JSON.parse(String(init?.body)).provider.max_price.request).toBe(0.02);
       return mockedSummary();
@@ -106,10 +106,11 @@ describe("summary generation and public fields", () => {
   it("adds AI metadata to issue cards without exposing any source body", async () => {
     const articleId = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
       .bind("https://v.daum.net/v/1201", "issue card", "Daum", "정치", "2026-10-27T12:00:00Z", now, "private article body", now).first<{ id: number }>();
-    await env.DB.prepare("INSERT INTO issues(cluster_key,title,category,created_at,updated_at,summary,summary_model) VALUES(?,?,?,?,?,?,?)")
-      .bind("summary-test", "issue card", "정치", now, now, "이슈 요약", "test/cheap").run();
-    await env.DB.prepare("INSERT INTO issue_articles(issue_id,article_id) SELECT id,? FROM issues WHERE cluster_key=?")
-      .bind(articleId!.id, "summary-test").run();
+    await env.DB.prepare(`INSERT INTO issue_generation_issues(generation_id,issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model)
+      VALUES('legacy',1201,'summary-test','issue card','정치',?,?,?,?)`)
+      .bind(now, now, "이슈 요약", "test/cheap").run();
+    await env.DB.prepare("INSERT INTO issue_generation_articles(generation_id,cluster_key,article_id) VALUES('legacy','summary-test',?)")
+      .bind(articleId!.id).run();
     const response = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
     const payload = await response.json() as { items: Array<{ summary: string; ai_generated: boolean; summary_model: string; articles: Array<Record<string, unknown>> }> };
     expect(payload.items.some(item => item.summary === "이슈 요약" && item.ai_generated && item.summary_model === "test/cheap")).toBe(true);

@@ -6,6 +6,7 @@ const BOT_UA = "PrismNewsResearchCrawler/1.0 (+https://prism.bdev.io/)";
 const NEWS_ORIGIN = "https://news.daum.net";
 const ARTICLE_ORIGIN = "https://v.daum.net";
 const REQUEST_TIMEOUT_MS = 8_000;
+export const MAX_CRAWL_WALL_MS = 25_000;
 const MAX_ROBOTS_BYTES = 64 * 1024;
 const MAX_LIST_BYTES = 256 * 1024;
 const MAX_ARTICLE_BYTES = 512 * 1024;
@@ -28,22 +29,28 @@ export const MAX_EXTERNAL_FETCHES_PER_CRON = 2 + SECTIONS.length * (1 + MAX_ARTI
 type Rule = { allow: boolean; pattern: string };
 type RobotsPolicy = { crawlAllowed: boolean; text: string };
 type FetchResult = { status: number; text: string | null };
+type CrawlBudget = { deadline: number };
 
 function matchingGroups(text: string): Array<{ agents: string[]; rules: Rule[] }> {
   const groups: Array<{ agents: string[]; rules: Rule[] }> = [];
   let current: { agents: string[]; rules: Rule[] } | null = null;
+  let rulesStarted = false;
   for (const line of text.split(/\r?\n/u).map(value => value.split("#", 1)[0].trim()).filter(Boolean)) {
     const agent = line.match(/^user-agent\s*:\s*(.+)$/i)?.[1]?.trim();
     if (agent) {
-      if (!current || current.rules.length > 0) {
+      if (!current || rulesStarted) {
         current = { agents: [], rules: [] };
         groups.push(current);
+        rulesStarted = false;
       }
       current.agents.push(agent.toLowerCase());
       continue;
     }
     const rule = line.match(/^(allow|disallow)\s*:\s*(.*)$/i);
-    if (rule && current && rule[2].trim()) current.rules.push({ allow: rule[1].toLowerCase() === "allow", pattern: rule[2].trim() });
+    if (rule && current) {
+      rulesStarted = true;
+      if (rule[2].trim()) current.rules.push({ allow: rule[1].toLowerCase() === "allow", pattern: rule[2].trim() });
+    }
   }
   return groups;
 }
@@ -70,9 +77,11 @@ export function robotsAllowsPath(text: string, path: string): boolean {
   return best.some(rule => rule.allow);
 }
 
-async function responseText(url: string, maxBytes: number): Promise<FetchResult> {
+async function responseText(url: string, maxBytes: number, budget: CrawlBudget): Promise<FetchResult> {
+  const remaining = budget.deadline - Date.now();
+  if (remaining <= 0) throw new Error("crawl_budget_exhausted");
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), Math.min(REQUEST_TIMEOUT_MS, remaining));
   try {
     const response = await fetch(url, {
       headers: { "User-Agent": BOT_UA, Accept: "text/html,text/plain;q=0.9" },
@@ -115,9 +124,9 @@ async function responseText(url: string, maxBytes: number): Promise<FetchResult>
   }
 }
 
-async function fetchRobots(origin: string): Promise<RobotsPolicy> {
+async function fetchRobots(origin: string, budget: CrawlBudget): Promise<RobotsPolicy> {
   try {
-    const response = await responseText(`${origin}/robots.txt`, MAX_ROBOTS_BYTES);
+    const response = await responseText(`${origin}/robots.txt`, MAX_ROBOTS_BYTES, budget);
     if (response.status === 404) return { crawlAllowed: true, text: "" };
     if (response.status !== 200 || response.text === null) return { crawlAllowed: false, text: "" };
     return { crawlAllowed: true, text: response.text };
@@ -145,10 +154,10 @@ function publisherLabel(publisher: string): string {
   return publisher ? `Daum · ${publisher}`.slice(0, 160) : "Daum";
 }
 
-async function fetchCandidate(candidate: DaumCandidate, robots: RobotsPolicy): Promise<{ url: string; title: string; provider: string; category: Category; publishedAt: string; body: string } | null> {
+async function fetchCandidate(candidate: DaumCandidate, robots: RobotsPolicy, budget: CrawlBudget): Promise<{ url: string; title: string; provider: string; category: Category; publishedAt: string; body: string } | null> {
   const url = articleUrlAllowed(candidate.url, robots);
   if (!url) return null;
-  const response = await responseText(url.href, MAX_ARTICLE_BYTES);
+  const response = await responseText(url.href, MAX_ARTICLE_BYTES, budget);
   if (response.status !== 200 || !response.text) return null;
   const article = parseDaumArticle(response.text, candidate.publisher);
   return {
@@ -177,29 +186,30 @@ export async function pruneExpiredBodies(db: D1Database, nowSeconds: number, ret
 }
 
 export async function ingestDaum(env: Env, nowSeconds = Math.floor(Date.now() / 1000)): Promise<void> {
-  const retentionDays = configuredRetentionDays(env.ARTICLE_BODY_RETENTION_DAYS);
-  await pruneExpiredBodies(env.DB, nowSeconds, retentionDays);
-  const [newsRobots, articleRobots] = await Promise.all([fetchRobots(NEWS_ORIGIN), fetchRobots(ARTICLE_ORIGIN)]);
+  const budget: CrawlBudget = { deadline: Date.now() + MAX_CRAWL_WALL_MS };
+  const [newsRobots, articleRobots] = await Promise.all([fetchRobots(NEWS_ORIGIN, budget), fetchRobots(ARTICLE_ORIGIN, budget)]);
   if (!newsRobots.crawlAllowed || !articleRobots.crawlAllowed) return;
 
   const statements: D1PreparedStatement[] = [];
   const seen = new Set<string>();
   for (const section of SECTIONS) {
+    if (Date.now() >= budget.deadline) break;
     const sectionUrl = new URL(section.route, NEWS_ORIGIN);
     if (!allowed(newsRobots, sectionUrl)) continue;
     try {
-      const listing = await responseText(sectionUrl.href, MAX_LIST_BYTES);
+      const listing = await responseText(sectionUrl.href, MAX_LIST_BYTES, budget);
       if (listing.status !== 200 || listing.text === null) continue;
       const candidates = parseDaumList(listing.text, section.category, section.label);
       let attempted = 0;
       for (const candidate of candidates) {
+        if (Date.now() >= budget.deadline) break;
         if (attempted >= MAX_ARTICLES_PER_SECTION) break;
         const url = articleUrlAllowed(candidate.url, articleRobots);
         if (!url || seen.has(url.href)) continue;
         attempted += 1;
         seen.add(url.href);
         try {
-          const item = await fetchCandidate(candidate, articleRobots);
+          const item = await fetchCandidate(candidate, articleRobots, budget);
           if (!item) continue;
           statements.push(env.DB.prepare(`INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at)
             VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title,provider=excluded.provider,
@@ -214,6 +224,7 @@ export async function ingestDaum(env: Env, nowSeconds = Math.floor(Date.now() / 
     } catch (error) {
       const errorType = error instanceof Error ? error.name : "unknown";
       console.warn(JSON.stringify({ event: "daum_ingestion_failed", category: section.category, error: errorType }));
+      if (Date.now() >= budget.deadline) break;
     }
   }
   if (statements.length) await env.DB.batch(statements);

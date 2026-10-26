@@ -4,7 +4,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { Env } from "../src/types";
 import worker from "../src/index";
 import { rebuildIssueClusters } from "../src/adapters/issues";
-import { clusterArticles, MAX_CLUSTER_INPUTS, MAX_PAIR_COMPARISONS, MAX_TEXT_CHARS, MAX_TOKEN_SCANS_PER_FIELD } from "../src/core/issue-clustering";
+import { assignIssueIds } from "../src/core/issue-identities";
+import { clusterArticles, ISSUE_WINDOW_SECONDS, MAX_CLUSTER_INPUTS, MAX_PAIR_COMPARISONS, MAX_PAIR_EXPANSIONS, MAX_TEXT_CHARS, MAX_TOKEN_SCANS_PER_FIELD } from "../src/core/issue-clustering";
 import { issueArticles } from "./fixtures/issue-articles";
 import { initializeSchema } from "./setup-db";
 
@@ -44,6 +45,56 @@ describe("deterministic issue clustering", () => {
     expect(clusterArticles(repeated, now)).toEqual([]);
   });
 
+  it("processes popular token postings instead of dropping them at a posting-size threshold", () => {
+    const popular = Array.from({ length: 40 }, (_, index) => ({
+      id: 10_000 + index,
+      category: "정치" as const,
+      title: "정부 기후 정책 공동 발표",
+      published_at: "2026-10-27T10:00:00+09:00",
+      body: "정부 기후 정책 공동 발표 지원 방안",
+    }));
+    expect(clusterArticles(popular, now)).toMatchObject([{ articleIds: popular.map(article => article.id) }]);
+    expect(MAX_PAIR_EXPANSIONS).toBe(25_000);
+  });
+
+  it("selects the newest bounded inputs and applies inclusive time-window boundaries", () => {
+    const staleRanked = Array.from({ length: MAX_CLUSTER_INPUTS }, (_, index) => ({
+      id: index + 1,
+      category: "정치" as const,
+      title: `별개 기사 번호 ${index + 1}`,
+      published_at: new Date((now - 1000 - index) * 1000).toISOString(),
+      body: `전용본문${index + 1} 고유사건${index + 1} 독립기록${index + 1}`,
+    }));
+    const newestPair = [
+      { id: 50_001, category: "경제" as const, title: "경계 사건 공동 발표", published_at: new Date((now - 1) * 1000).toISOString(), body: "경계 사건 정부 발표 공동 대응" },
+      { id: 50_002, category: "사회" as const, title: "경계 사건 공동 발표", published_at: new Date(now * 1000).toISOString(), body: "경계 사건 정부 발표 공동 대응" },
+    ];
+    const selected = clusterArticles([...staleRanked, ...newestPair], now);
+    expect(selected).toMatchObject([{ articleIds: [50_001, 50_002] }]);
+    const boundaryPair = [
+      { ...newestPair[0], id: 50_003, published_at: new Date((now - ISSUE_WINDOW_SECONDS) * 1000).toISOString() },
+      newestPair[1],
+      { ...newestPair[0], id: 50_006, published_at: new Date((now - ISSUE_WINDOW_SECONDS - 1) * 1000).toISOString() },
+    ];
+    expect(clusterArticles(boundaryPair, now)).toMatchObject([{ articleIds: [50_002, 50_003] }]);
+    const futureBoundary = [
+      { ...newestPair[0], id: 50_004, published_at: new Date((now + 300) * 1000).toISOString() },
+      { ...newestPair[0], id: 50_005, published_at: new Date((now + 301) * 1000).toISOString() },
+    ];
+    expect(clusterArticles([newestPair[1], ...futureBoundary], now).flatMap(issue => issue.articleIds)).toContain(50_004);
+    expect(clusterArticles([newestPair[1], ...futureBoundary], now).flatMap(issue => issue.articleIds)).not.toContain(50_005);
+  });
+
+  it("preserves continuing issue ids and allocates collision-free ids to new cluster keys", () => {
+    const ids = assignIssueIds(
+      [{ clusterKey: "10" }, { clusterKey: "100" }],
+      [{ cluster_key: "10", issue_id: 100 }, { cluster_key: "200", issue_id: 200 }],
+    );
+    expect(ids.get("10")).toBe(100);
+    expect(ids.get("100")).toBe(201);
+    expect(new Set(ids.values()).size).toBe(2);
+  });
+
   it("persists clusters and serves only metadata on the additive issue endpoint", async () => {
     const clustered = issueArticles.slice(0, 3);
     await env.DB.batch(clustered.map(item => env.DB.prepare("INSERT INTO articles(id,url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?,?)")
@@ -64,5 +115,44 @@ describe("deterministic issue clustering", () => {
     const rebuilt = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
     const repeated = await rebuilt.json() as typeof payload;
     expect(repeated.items[0].id).toBe(stableId);
+  });
+
+  it("keeps the prior public generation after a failed maximum-size rebuild", async () => {
+    const beforeResponse = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
+    const before = await beforeResponse.text();
+    const maxInput = Array.from({ length: MAX_CLUSTER_INPUTS }, (_, index) => {
+      const id = 30_000 + index;
+      return env.DB.prepare("INSERT INTO articles(id,url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(id, `https://v.daum.net/v/${id}`, "최대 입력 원자 스왑 사건", "Daum", "정치", "2026-10-27T10:00:00+09:00", now, "원자 스왑 정부 정책 공동 발표", now);
+    });
+    await env.DB.batch(maxInput);
+    try {
+      await env.DB.prepare(`CREATE TRIGGER fail_staged_issue_article BEFORE INSERT ON issue_generation_articles
+        WHEN NEW.generation_id!='legacy' BEGIN SELECT RAISE(ABORT,'forced staging failure'); END`).run();
+      await expect(rebuildIssueClusters(env.DB, now + 120)).rejects.toThrow();
+      const afterResponse = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
+      expect(await afterResponse.text()).toBe(before);
+      const staged = await env.DB.prepare("SELECT COUNT(*) count FROM issue_generations WHERE generation_id!='legacy' AND generation_id NOT IN (SELECT generation_id FROM issue_generation_state)")
+        .first<{ count: number }>();
+      expect(staged?.count).toBe(0);
+      await env.DB.prepare("DROP TRIGGER fail_staged_issue_article").run();
+
+      await env.DB.prepare(`CREATE TRIGGER fail_issue_generation_flip BEFORE UPDATE ON issue_generation_state
+        BEGIN SELECT RAISE(ABORT,'forced pointer failure'); END`).run();
+      await expect(rebuildIssueClusters(env.DB, now + 180)).rejects.toThrow();
+      const afterFlipFailure = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
+      expect(await afterFlipFailure.text()).toBe(before);
+      await env.DB.prepare("DROP TRIGGER fail_issue_generation_flip").run();
+
+      await rebuildIssueClusters(env.DB, now + 240);
+      const completed = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
+      const payload = await completed.json() as { items: Array<{ articles: unknown[] }> };
+      expect(payload.items).toHaveLength(1);
+      expect(payload.items[0].articles).toHaveLength(MAX_CLUSTER_INPUTS);
+    } finally {
+      await env.DB.prepare("DROP TRIGGER IF EXISTS fail_staged_issue_article").run();
+      await env.DB.prepare("DROP TRIGGER IF EXISTS fail_issue_generation_flip").run();
+      await env.DB.prepare("DELETE FROM articles WHERE id BETWEEN 30000 AND 30149").run();
+    }
   });
 });

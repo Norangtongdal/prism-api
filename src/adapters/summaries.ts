@@ -10,7 +10,7 @@ const MAX_SUMMARIES_PER_RUN = 4;
 
 type Reservation = { month: string; amount: number; id: string };
 type Target = { id: number; body: string };
-type IssueTarget = { id: number; body: string };
+type IssueTarget = { id: number; generation_id: string; body: string };
 
 export async function reserveSummaryBudget(db: D1Database, month: string, nowSeconds: number): Promise<Reservation | null> {
   await db.prepare("INSERT OR IGNORE INTO summary_budget(month) VALUES(?)").bind(month).run();
@@ -37,11 +37,13 @@ async function articleTargets(db: D1Database): Promise<Target[]> {
 }
 
 async function issueTargets(db: D1Database): Promise<IssueTarget[]> {
-  const rows = await db.prepare(`SELECT i.id,(SELECT group_concat(selected.content,char(10)) FROM (
-      SELECT a.title || ': ' || substr(a.body,1,3000) content FROM issue_articles ia
-      JOIN articles a ON a.id=ia.article_id WHERE ia.issue_id=i.id AND a.body IS NOT NULL ORDER BY a.id LIMIT 4
-    ) selected) body FROM issues i WHERE i.summary IS NULL
-    AND EXISTS(SELECT 1 FROM issue_articles ia JOIN articles a ON a.id=ia.article_id WHERE ia.issue_id=i.id AND a.body IS NOT NULL)
+  const rows = await db.prepare(`SELECT i.issue_id id,i.generation_id,(SELECT group_concat(selected.content,char(10)) FROM (
+      SELECT a.title || ': ' || substr(a.body,1,3000) content FROM issue_generation_articles ia
+      JOIN articles a ON a.id=ia.article_id WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL ORDER BY a.id LIMIT 4
+    ) selected) body FROM issue_generation_state state JOIN issue_generation_issues i ON i.generation_id=state.generation_id
+    WHERE state.singleton=1 AND i.summary IS NULL
+    AND EXISTS(SELECT 1 FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
+      WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL)
     ORDER BY i.updated_at DESC LIMIT ?`)
     .bind(MAX_SUMMARIES_PER_RUN).all<IssueTarget>();
   return rows.results;
@@ -64,8 +66,15 @@ async function generateAndStore(env: Env, target: Target | IssueTarget, table: "
     console.warn(JSON.stringify({ event: "summary_generation_skipped", kind, reason: result.kind }));
     return;
   }
-  await env.DB.prepare(`UPDATE ${table} SET summary=?,summary_model=? WHERE id=? AND summary IS NULL`)
-    .bind(result.result.summary, result.result.model, target.id).run();
+  if (table === "articles") {
+    await env.DB.prepare("UPDATE articles SET summary=?,summary_model=? WHERE id=? AND summary IS NULL")
+      .bind(result.result.summary, result.result.model, target.id).run();
+  } else {
+    const issue = target as IssueTarget;
+    await env.DB.prepare(`UPDATE issue_generation_issues SET summary=?,summary_model=?
+      WHERE generation_id=? AND issue_id=? AND summary IS NULL`)
+      .bind(result.result.summary, result.result.model, issue.generation_id, issue.id).run();
+  }
   await settleSummaryBudget(env.DB, reservation, result.costMicros);
 }
 

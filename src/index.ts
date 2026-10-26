@@ -1,11 +1,12 @@
 import { handle, reply } from "./entry/router";
-import { ingestDaum } from "./adapters/daum-crawler";
+import { configuredRetentionDays, ingestDaum, pruneExpiredBodies } from "./adapters/daum-crawler";
 import { rebuildIssueClusters } from "./adapters/issues";
 import { generatePendingSummaries } from "./adapters/summaries";
 import type { Env } from "./types";
 
 async function scheduledIngestion(env: Env): Promise<void> {
   const nowSeconds = Math.floor(Date.now() / 1000);
+  await pruneExpiredBodies(env.DB, nowSeconds, configuredRetentionDays(env.ARTICLE_BODY_RETENTION_DAYS));
   await ingestDaum(env, nowSeconds);
   await rebuildIssueClusters(env.DB, nowSeconds);
   await generatePendingSummaries(env, nowSeconds);
