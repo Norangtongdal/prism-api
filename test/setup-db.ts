@@ -1,3 +1,6 @@
+/// <reference types="vite/client" />
+import articleBodyMigration from "../migrations/0003_article_bodies.sql?raw";
+
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
     CREATE TABLE sessions (token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),expires_at INTEGER NOT NULL);
@@ -7,4 +10,5 @@ export async function initializeSchema(db: D1Database): Promise<void> {
     CREATE TABLE comments (id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),article_id INTEGER NOT NULL REFERENCES articles(id),body TEXT NOT NULL,created_at INTEGER NOT NULL);
     CREATE TABLE thoughts (id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),article_id INTEGER REFERENCES articles(id),body TEXT NOT NULL,created_at INTEGER NOT NULL);
     CREATE TABLE auth_attempts (ip TEXT PRIMARY KEY,window_start INTEGER NOT NULL,count INTEGER NOT NULL);`);
+  await db.batch(articleBodyMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 }
