@@ -83,6 +83,25 @@ describe("Prism Worker data contracts", () => {
     expect((await call(`/v1/articles/${articleId}/perspectives`)).status).toBe(200);
   });
 
+  it("never exposes stored article bodies in public list, detail, or perspectives responses", async () => {
+    await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?)")
+      .bind("https://v.daum.net/v/public-body-check", "public body guard", "Daum · 연합뉴스", "정치", "2026-10-27T00:02:04+09:00", 9_999_999_999, "private research body", 9_999_999_999).run();
+    const row = await env.DB.prepare("SELECT id FROM articles WHERE url=?")
+      .bind("https://v.daum.net/v/public-body-check").first<{ id: number }>();
+    const responses = await Promise.all([
+      call("/v1/articles?category=%EC%A0%95%EC%B9%98"),
+      call(`/v1/articles/${row!.id}`),
+      call(`/v1/articles/${row!.id}/perspectives`),
+    ]);
+    for (const response of responses) {
+      expect(response.status).toBe(200);
+      const payload = await response.json();
+      expect(JSON.stringify(payload)).not.toContain("private research body");
+      const items = "items" in (payload as object) ? (payload as { items: Array<Record<string, unknown>> }).items : [payload as Record<string, unknown>];
+      for (const item of items) expect(item).not.toHaveProperty("body");
+    }
+  });
+
   it("keeps feed pages at 20 and enforces offset and query bounds", async () => {
     const inserts = Array.from({ length: 21 }, (_, index) => env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at) VALUES(?,?,?,?,?,?)")
       .bind(`https://news.naver.com/page-${index}`, `Page ${index}`, "naver", "IT과학", "today", index));
