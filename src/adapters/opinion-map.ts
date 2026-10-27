@@ -9,6 +9,8 @@ type AnalysisRow = { analyzed_at: number; public_comment_count: number; result: 
 type HeaderRow = { title: string; category: string; updated_at: number; source_count: number };
 type Stored = OpinionMapDraft & { groups: OpinionMapGroup[] };
 const PAGE_SIZE = 2;
+const SHORTAGE_COMMENT_PAGE_SIZE = 20;
+const MAX_ANALYSIS_INPUT_BYTES = 48_000;
 
 async function publicComments(db: D1Database, issueId: number, viewerId: number | null): Promise<CommentRow[]> {
   const blocked = viewerId === null ? "" : "AND c.user_id NOT IN (SELECT blocked_id FROM user_blocks WHERE blocker_id=?)";
@@ -17,13 +19,9 @@ async function publicComments(db: D1Database, issueId: number, viewerId: number 
 }
 
 async function header(db: D1Database, issueId: number): Promise<HeaderRow | null> {
-  const issue = await db.prepare(`SELECT i.title,i.category,i.updated_at,COUNT(ia.article_id) source_count
+  return db.prepare(`SELECT i.title,i.category,i.updated_at,COUNT(ia.article_id) source_count
     FROM issues i LEFT JOIN issue_articles ia ON ia.issue_id=i.id WHERE i.id=? GROUP BY i.id`)
     .bind(issueId).first<HeaderRow>();
-  if (!issue) return null;
-  const categories = await db.prepare(`SELECT DISTINCT a.category FROM issue_articles ia JOIN articles a ON a.id=ia.article_id
-    WHERE ia.issue_id=? ORDER BY a.category`).bind(issueId).all<{ category: string }>();
-  return { ...issue, category: categories.results.map(row => row.category).join(" · ") || issue.category };
 }
 
 async function cached(db: D1Database, issueId: number): Promise<AnalysisRow | null> {
@@ -41,7 +39,7 @@ function stored(result: string): Stored | null {
 
 async function generate(env: Env, issueId: number, comments: CommentRow[], existing: AnalysisRow | null, now: number): Promise<AnalysisRow | null> {
   const input = JSON.stringify({ issue_id: issueId, comments: comments.map(({ id, body }) => ({ id, body })) });
-  if (new TextEncoder().encode(input).length > 12_000) return existing;
+  if (new TextEncoder().encode(input).length > MAX_ANALYSIS_INPUT_BYTES) return existing;
   const reservation = await reserveSummaryBudget(env.DB, utcMonth(now), now);
   if (!reservation) return existing;
   const result = await generateOpinionMapAI(env, input, comments.map(comment => comment.id), reservation.amount);
@@ -72,8 +70,8 @@ export async function opinionMap(env: Env, issueId: number, viewerId: number | n
   if (!issueHeader) return null;
   if (comments.length < MIN_PUBLIC_COMMENTS) return {
     state: "insufficient", header: issueHeader, public_comment_count: comments.length, analyzed_at: previous?.analyzed_at ?? null,
-    groups: [], comments: comments.slice(commentOffset, commentOffset + 10).map(comment => ({ id: comment.id, body: comment.body, mine: comment.user_id === viewerId, created_at: comment.created_at })),
-    has_more_comments: commentOffset + 10 < comments.length, cached: false,
+    groups: [], comments: comments.slice(commentOffset, commentOffset + SHORTAGE_COMMENT_PAGE_SIZE).map(comment => ({ id: comment.id, body: comment.body, mine: comment.user_id === viewerId, created_at: comment.created_at })),
+    has_more_comments: commentOffset + SHORTAGE_COMMENT_PAGE_SIZE < comments.length, cached: false,
   };
   const now = Math.floor(Date.now() / 1000);
   const shouldUpdate = !previous || shouldRegenerate(previous.public_comment_count, allComments.length, previous.analyzed_at, now);

@@ -6,6 +6,7 @@ const API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const REQUEST_TIMEOUT_MS = 25_000;
 const MAX_TOKENS = 256;
 const MAX_RESPONSE_BYTES = 64 * 1024;
+const OPINION_MAP_MAX_INPUT_BYTES = 48_000;
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
 const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
 
@@ -17,7 +18,7 @@ export type CommentAIOutput = { flagged: boolean; rewrite?: string } | { rewrite
 export type CommentAIResult = { ok: true; output: CommentAIOutput; costMicros: number } | { ok: false; kind: ProviderFailure; costMicros: number | null };
 
 function requestBody(model: string, models: string[], input: string, kind: "article" | "issue" | CommentAITask | "opinion_map", maxRequestUsd: number): string {
-  const content = limitUtf8(input, SUMMARY_MAX_INPUT_BYTES);
+  const content = limitUtf8(input, kind === "opinion_map" ? OPINION_MAP_MAX_INPUT_BYTES : SUMMARY_MAX_INPUT_BYTES);
   const isComment = kind.startsWith("comment_");
   const task = kind === "comment_check" ? "Check whether the comment contains insulting, hateful, or harassing language. Return a boolean and a respectful rewrite only if flagged."
     : kind === "comment_rewrite" ? "Rewrite the comment in respectful, non-attacking Korean while preserving its meaning."

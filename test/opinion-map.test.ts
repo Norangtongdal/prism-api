@@ -77,7 +77,9 @@ describe("Opinion Map", () => {
     const fetch = vi.spyOn(globalThis, "fetch");
     const low = await call(`/v1/articles/${articleId}/opinion-map`);
     expect(low.status).toBe(200);
-    expect(await low.json()).toMatchObject({ state: "insufficient", public_comment_count: 14, groups: [] });
+    expect(await low.json()).toMatchObject({ state: "insufficient", public_comment_count: 14, groups: [], comments: expect.arrayContaining([expect.objectContaining({ id: expect.any(Number) })]) });
+    const shortage = await call(`/v1/articles/${articleId}/opinion-map?comments_offset=0`);
+    expect((await shortage.json() as { comments: unknown[] }).comments).toHaveLength(14);
     expect(fetch).not.toHaveBeenCalled();
     await addComments(issueId, userId, 1);
     const allIds = await addComments(issueId, userId, 0);
@@ -90,6 +92,10 @@ describe("Opinion Map", () => {
     expect(data.groups.every(group => group.count >= 3)).toBe(true);
     expect(data.groups.reduce((sum, group) => sum + group.percent, 0)).toBe(100);
     expect(mock).toHaveBeenCalledTimes(1);
+    const commonPage = await call(`/v1/articles/${articleId}/opinion-map/intersection?group_a=${encodeURIComponent("대기질·건강")}&group_b=${encodeURIComponent("도로 혼잡")}&page=1`);
+    expect(await commonPage.json()).toMatchObject({ page: 1, pages: 2, none: false, common_points: ["주민의 건강과 이동을 함께 고려해야 해요.", "시행 전 충분한 근거가 필요해요."] });
+    const noCommon = await call(`/v1/articles/${articleId}/opinion-map/intersection?group_a=${encodeURIComponent("대기질·건강")}&group_b=${encodeURIComponent("기타")}`);
+    expect(await noCommon.json()).toMatchObject({ page: 1, pages: 1, none: true, common_points: [] });
     const diverse = await call(`/v1/articles/${articleId}/comments?sort=diverse&tone_filter=false`);
     const ordered = (await diverse.json() as { items: Array<{ cluster: string | null }> }).items;
     expect(ordered.every(item => item.cluster !== null)).toBe(true);
@@ -142,6 +148,8 @@ describe("Opinion Map", () => {
     expect(JSON.parse(report!.note)).toMatchObject({ kind: "opinion_map_correction", current_group: "대기질·건강", requested_group: "도로 혼잡" });
     expect(report?.block_user).toBe(0);
     expect(cached.groups[0].name).toBe("대기질·건강");
+    const afterReport = await call(`/v1/articles/${articleId}/opinion-map`);
+    expect((await afterReport.json() as { groups: Array<{ name: string }> }).groups[0].name).toBe("대기질·건강");
     fetch.mockRestore();
     vi.useRealTimers();
   });
