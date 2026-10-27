@@ -1,0 +1,110 @@
+export type OpinionMapDraftGroup = {
+  name: string;
+  comment_ids: number[];
+  core_claim: string;
+  reasons: string[];
+};
+
+export type OpinionMapPair = {
+  group_a: string;
+  group_b: string;
+  common_points: string[];
+  divergence: string;
+};
+
+export type OpinionMapDraft = { groups: OpinionMapDraftGroup[]; intersections: OpinionMapPair[] };
+export type OpinionMapGroup = OpinionMapDraftGroup & { id: string };
+export type OpinionMapAnalysis = { groups: OpinionMapGroup[]; intersections: OpinionMapPair[] };
+export const MIN_PUBLIC_COMMENTS = 15;
+export const MIN_GROUP_COMMENTS = 3;
+
+export function shouldRegenerate(previousCount: number, currentCount: number, analyzedAt: number, now: number): boolean {
+  const increase = currentCount - previousCount;
+  return increase > 0 && (increase >= Math.ceil(previousCount * 0.2) || increase >= 5) && now - analyzedAt >= 3600;
+}
+
+function shortName(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const name = value.trim();
+  const size = Array.from(name).length;
+  return size >= 2 && size <= 7 && /^[가-힣0-9·\s]+$/u.test(name);
+}
+
+function text(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.trim().length > 0 && Array.from(value).length <= max;
+}
+
+export function validateAndNormalizeDraft(value: unknown, commentIds: number[]): OpinionMapAnalysis | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (Object.keys(raw).sort().join(",") !== "groups,intersections" || !Array.isArray(raw.groups) || !Array.isArray(raw.intersections)) return null;
+  if (raw.groups.length < 2 || raw.groups.length > 6) return null;
+  const allowed = new Set(commentIds);
+  const seen = new Set<number>();
+  const groups: OpinionMapDraftGroup[] = [];
+  for (const candidate of raw.groups) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+    const group = candidate as Record<string, unknown>;
+    if (Object.keys(group).sort().join(",") !== "comment_ids,core_claim,name,reasons") return null;
+    if (!shortName(group.name) || !text(group.core_claim, 160) || !Array.isArray(group.reasons) || group.reasons.length < 1 || group.reasons.length > 4) return null;
+    if (!group.reasons.every(reason => text(reason, 120)) || !Array.isArray(group.comment_ids) || group.comment_ids.length < 1) return null;
+    const ids = group.comment_ids as unknown[];
+    if (!ids.every(id => Number.isSafeInteger(id) && allowed.has(id as number) && !seen.has(id as number))) return null;
+    ids.forEach(id => seen.add(id as number));
+    groups.push({ name: (group.name as string).trim(), core_claim: (group.core_claim as string).trim(), reasons: (group.reasons as string[]).map(reason => reason.trim()), comment_ids: ids as number[] });
+  }
+  if (seen.size !== allowed.size) return null;
+  const expectedPairs = new Set<string>();
+  for (let a = 0; a < groups.length; a += 1) for (let b = a + 1; b < groups.length; b += 1) expectedPairs.add(pairKey(groups[a].name, groups[b].name));
+  const pairs: OpinionMapPair[] = [];
+  for (const candidate of raw.intersections) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+    const pair = candidate as Record<string, unknown>;
+    if (Object.keys(pair).sort().join(",") !== "common_points,divergence,group_a,group_b") return null;
+    if (typeof pair.group_a !== "string" || typeof pair.group_b !== "string" || pair.group_a === pair.group_b) return null;
+    const key = pairKey(pair.group_a, pair.group_b);
+    if (!expectedPairs.has(key) || pairs.some(item => pairKey(item.group_a, item.group_b) === key)) return null;
+    if (!Array.isArray(pair.common_points) || pair.common_points.length > 8 || !pair.common_points.every(point => text(point, 100)) || !text(pair.divergence, 240)) return null;
+    pairs.push({ group_a: pair.group_a, group_b: pair.group_b, common_points: (pair.common_points as string[]).map(point => point.trim()), divergence: (pair.divergence as string).trim() });
+  }
+  if (pairs.length !== expectedPairs.size) return null;
+  if (new Set(groups.map(group => group.name)).size !== groups.length) return null;
+  const validGroups = groups.filter(group => group.name !== "기타" && group.comment_ids.length >= MIN_GROUP_COMMENTS);
+  if (validGroups.length < 2) return null;
+  const groupedIds = new Set(validGroups.flatMap(group => group.comment_ids));
+  const leftovers = commentIds.filter(id => !groupedIds.has(id));
+  const remainderGroup = groups.find(group => group.name === "기타");
+  if (leftovers.length > 0) {
+    if (!remainderGroup) return null;
+    remainderGroup.comment_ids = leftovers;
+  }
+  let other = groups.find(group => group.name === "기타");
+  if (other && other.comment_ids.length < MIN_GROUP_COMMENTS) {
+    return null;
+  }
+  const normalized = [...validGroups, ...(other && other.comment_ids.length > 0 ? [other] : [])];
+  if (normalized.length > 6) return null;
+  const normalizedPairs = pairs.filter(pair => normalized.some(group => group.name === pair.group_a) && normalized.some(group => group.name === pair.group_b));
+  return { groups: normalized.map((group, index) => ({ ...group, id: `g${index + 1}` } as OpinionMapGroup)), intersections: normalizedPairs };
+}
+
+export function pairKey(a: string, b: string): string {
+  return [a, b].sort().join("\u0000");
+}
+
+export function interleaveByGroup<T extends { id: number; created_at: number }>(items: T[], groupByComment: Map<number, string>): T[] {
+  const buckets = new Map<string, T[]>();
+  for (const item of [...items].sort((a, b) => b.created_at - a.created_at)) {
+    const key = groupByComment.get(item.id) ?? "__unassigned";
+    buckets.set(key, [...(buckets.get(key) ?? []), item]);
+  }
+  const keys = [...buckets.keys()];
+  const result: T[] = [];
+  while (keys.some(key => (buckets.get(key)?.length ?? 0) > 0)) {
+    for (const key of keys) {
+      const next = buckets.get(key)?.shift();
+      if (next) result.push(next);
+    }
+  }
+  return result;
+}
