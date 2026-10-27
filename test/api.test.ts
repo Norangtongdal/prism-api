@@ -354,4 +354,24 @@ describe("Prism Worker API and authentication", () => {
     expect((await call("/v1/articles", { method: "POST" })).status).toBe(404);
     expect((await call("/missing")).status).toBe(404);
   });
+
+
+describe("Search articles", () => {
+  it("returns matching articles for q and empty for no match", async () => {
+    const unique = `search-hit-${Date.now()}`;
+    await env.DB.prepare(`INSERT INTO articles (id,url,title,provider,category,published_at,fetched_at) VALUES (?,?,?,?,?,?,?)`)
+      .bind(900001, `https://example.com/${unique}`, `${unique} article`, "Test", "환경", "2026-10-27T10:00:00Z", Math.floor(Date.now()/1000)).run();
+    const hit = await call(`/v1/articles?q=${encodeURIComponent(unique)}`);
+    expect(hit.status).toBe(200);
+    const hitBody = await hit.json() as { items: { title: string }[] };
+    expect(hitBody.items.length).toBeGreaterThan(0);
+    expect(hitBody.items[0].title).toContain(unique);
+
+    const empty = await call(`/v1/articles?q=${encodeURIComponent("no-such-term-xyz-999")}`);
+    expect(empty.status).toBe(200);
+    const emptyBody = await empty.json() as { items: unknown[] };
+    expect(emptyBody.items).toHaveLength(0);
+  });
+});
+
 });
