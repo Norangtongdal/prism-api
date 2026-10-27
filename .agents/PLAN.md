@@ -2,7 +2,7 @@
 project: prism-api
 created: 2026-10-27
 updated: 2026-10-27
-current_phase: 1
+current_phase: 2
 ---
 
 # Plan
@@ -18,7 +18,8 @@ current_phase: 1
 ## Phases
 
 1. **완료 — category contract**: worker types/validation/API, crawler mapping, migration, fixtures, tests, docs 동기화; local D1만 적용.
-2. **대기 — 원격 migration**: 별도 사용자 승인 및 data/foreign-key preflight 뒤에만 적용.
+2. **진행 — redesign home cursor/count contract**: account-owned last-home-view timestamp, 전체 이슈 서버 count, auth/isolation tests 및 local-only migration; sibling app은 성공한 feed load 뒤 cursor 갱신, guest는 device-local timestamp, recommendation reason은 interest/category 일치 시만 표시.
+3. **대기 — 원격 migration/deploy**: 별도 사용자 승인 및 data/foreign-key preflight 뒤에만 적용.
 
 ## Milestones
 

@@ -2,11 +2,33 @@
 project: prism-api
 created: 2026-10-27
 updated: 2026-10-27
-decision_count: 1
-decisions: [DEC-001]
+decision_count: 2
+decisions: [DEC-002, DEC-001]
 ---
 
 # Decisions
+
+## DEC-002 — Phase 2 홈 account cursor 및 전체 이슈 집계
+
+- **Date**: 2026-10-27
+- **Status**: Active
+
+### Context
+
+Prism redesign Phase 2는 마지막 홈 조회 이후 업데이트된 이슈 수를 회원 계정 간 공유하고 게스트에겐 기기별 기준을 제공해야 한다. 기존 `/v1/issues`는 metadata 목록이지만 계정별 last-home-view 저장/집계 계약은 없다.
+
+### Decision
+
+사용자 결정 원문: “계정별 마지막 홈 조회 이후 (권장)”; “전체 이슈, 서버 집계 (권장)”; “피드 로드 성공 후 (권장)”; “관심 분야 일치 시만 (권장)”. API/D1은 계정별 last-home-view timestamp를 저장하고 전체 이슈에서 그 이후 갱신된 개수를 서버 집계할 계약을 제공한다. 앱은 피드 로드 성공 후 timestamp를 갱신한다. 게스트 시간은 device-local이며 API 계약 범위 밖이다. 추천 이유는 관심 분야와 issue category가 일치할 때만 제공한다. Migration은 local D1에서만 검증하며 원격 적용/배포는 별도 승인 전 금지한다.
+
+### Consequences
+
+API route는 인증 사용자의 ownership을 강제하고 total count 집계는 현재 목록 page cap에 종속되지 않아야 한다. Migration과 route tests는 cursor 최초 생성, 재방문, 다른 사용자 격리, 미인증 거부, 전체 집계를 다뤄야 한다.
+
+### Alternatives
+
+- 클라이언트가 최대 150개 issue 목록으로 count: 전체 이슈 서버 집계 요구를 만족하지 못하므로 제외.
+- GET 요청만으로 cursor를 즉시 갱신: 피드 로드 실패 전에 기준시각을 이동할 수 있어 앱의 성공 후 갱신 순서를 따른다.
 
 ## DEC-001 — 앱과 공유하는 최종 Figma 8개 category contract
 
