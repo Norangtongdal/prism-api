@@ -1,7 +1,7 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-27
+updated: 2026-10-28
 decision_count: 3
 decisions: [DEC-003, DEC-002, DEC-001]
 ---
@@ -63,14 +63,14 @@ Migration `0008_figma_categories.sql` is local-testable but may be blocked when 
 
 ### Decision
 
-`comments`에 `issue_id` 컬럼을 nullable로 추가하고 `/v1/issues/:id/comments` 엔드포인트를 추가한다. 기존 article comments는 issue_id NULL로 보존되며 `/v1/articles/:id/comments`는 그대로 동작한다. 스레드는 parent_id(depth 1), 반응/신고/차단 테이블은 신규.
+`comments`에 `issue_id` 컬럼을 nullable로 추가하고 `/v1/issues/:id/comments` 엔드포인트를 추가한다. 신규 migration `0011_comments_issue_backfill.sql`은 `issue_articles` 소유 관계가 있는 기존 article comments의 issue_id를 채운다. 소유 이슈가 없는 article comment는 기존 article 경로에서 계속 읽고 쓸 수 있게 보존한다. 스레드는 parent_id(depth 1), 반응/신고/차단 테이블은 신규.
 
 ### Consequences
 
-- 기존 article comments 데이터는 issue_id NULL로 남음; issue-level 조회 시 issue_id 매칭만 반환.
-- `/v1/articles/:id/comments`는 article_id 기준으로 계속 동작 (하위 호환).
+- 매핑된 과거 댓글은 issue-level 목록으로 이동하며 원래 article_id와 URL contract는 보존한다.
+- 미매핑 article comments는 `issue_id`가 NULL로 남고 기존 article endpoint가 legacy 저장 경로를 유지한다.
+- Migration은 로컬 D1 및 테스트에서만 적용한다. 원격 적용과 배포는 이 결정으로 승인되지 않는다.
 
 ### Alternatives
 
 - 별도 issue_comments 테이블: 기존 데이터 단절, 선택하지 않음.
-

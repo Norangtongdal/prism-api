@@ -1,0 +1,140 @@
+/// <reference types="@cloudflare/vitest-plugin/types" />
+/// <reference types="vite/client" />
+import { env } from "cloudflare:test";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { Env } from "../src/types";
+import worker from "../src/index";
+import { aiRewriteOpenRouter } from "../src/adapters/comments";
+import backfill from "../migrations/0011_comments_issue_backfill.sql?raw";
+import { initializeSchema } from "./setup-db";
+
+declare module "cloudflare:test" {
+  interface ProvidedEnv extends Env {}
+}
+
+async function call(path: string, init: RequestInit = {}): Promise<Response> {
+  return worker.fetch!(new Request(`https://example.com${path}`, init), env);
+}
+
+async function signup(email: string): Promise<{ token: string; id: number }> {
+  const response = await call("/v1/auth/register", {
+    method: "POST",
+    headers: { "CF-Connecting-IP": email },
+    body: JSON.stringify({ email, password: "strong-passphrase-1" }),
+  });
+  expect(response.status).toBe(200);
+  const { token } = await response.json() as { token: string };
+  const user = await env.DB.prepare("SELECT id FROM users WHERE email=?").bind(email).first<{ id: number }>();
+  return { token, id: user!.id };
+}
+
+async function issue(): Promise<{ issueId: number; articleId: number }> {
+  await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at) VALUES(?,?,?,?,?,?)")
+    .bind(`https://example.com/comment-${crypto.randomUUID()}`, "Comments issue", "test", "사회", "today", 1).run();
+  const article = await env.DB.prepare("SELECT id FROM articles ORDER BY id DESC LIMIT 1").first<{ id: number }>();
+  await env.DB.prepare("INSERT INTO issues(cluster_key,title,category,created_at,updated_at) VALUES(?,?,?,?,?)")
+    .bind(`comments-${crypto.randomUUID()}`, "Comments issue", "사회", 1, 1).run();
+  const issueRow = await env.DB.prepare("SELECT id FROM issues ORDER BY id DESC LIMIT 1").first<{ id: number }>();
+  await env.DB.prepare("INSERT INTO issue_articles(issue_id,article_id) VALUES(?,?)").bind(issueRow!.id, article!.id).run();
+  return { issueId: issueRow!.id, articleId: article!.id };
+}
+
+const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+beforeAll(() => initializeSchema(env.DB));
+
+describe("issue comments", () => {
+  it("returns 404 for another author's edit/delete and keeps a deleted parent when replies exist", async () => {
+    const author = await signup("comment-author@example.org");
+    const other = await signup("comment-other@example.org");
+    const { issueId } = await issue();
+    const created = await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "parent" }),
+    });
+    const parent = await created.json() as { id: number };
+    expect(created.status).toBe(201);
+    expect((await call(`/v1/comments/${parent.id}`, {
+      method: "PATCH", headers: auth(other.token), body: JSON.stringify({ body: "not mine" }),
+    })).status).toBe(404);
+    expect((await call(`/v1/comments/${parent.id}`, { method: "DELETE", headers: auth(other.token) })).status).toBe(404);
+    expect((await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(other.token), body: JSON.stringify({ body: "reply", parent_id: parent.id }),
+    })).status).toBe(201);
+    expect((await call(`/v1/comments/${parent.id}`, { method: "DELETE", headers: auth(author.token) })).status).toBe(200);
+    const listing = await call(`/v1/issues/${issueId}/comments`);
+    const item = (await listing.json() as { items: Array<{ id: number; deleted: boolean; reply_count: number }> }).items[0];
+    expect(item).toMatchObject({ id: parent.id, deleted: true, reply_count: 1 });
+  });
+
+  it("excludes comments and replies by blocked users for the viewer", async () => {
+    const author = await signup("blocked-author@example.org");
+    const viewer = await signup("blocked-viewer@example.org");
+    const { issueId } = await issue();
+    const post = await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "hidden" }),
+    });
+    const comment = await post.json() as { id: number };
+    expect((await call(`/v1/users/${author.id}/block`, { method: "POST", headers: auth(viewer.token) })).status).toBe(200);
+    const response = await call(`/v1/issues/${issueId}/comments`, { headers: auth(viewer.token) });
+    expect((await response.json() as { items: unknown[] }).items).toEqual([]);
+    expect(comment.id).toBeGreaterThan(0);
+  });
+
+  it("validates report reasons and optional note length", async () => {
+    const author = await signup("report-author@example.org");
+    const reporter = await signup("reporter@example.org");
+    const { issueId } = await issue();
+    const post = await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "report me" }),
+    });
+    const comment = await post.json() as { id: number };
+    expect((await call(`/v1/comments/${comment.id}/report`, {
+      method: "POST", headers: auth(reporter.token), body: JSON.stringify({ reason: "invented" }),
+    })).status).toBe(400);
+    expect((await call(`/v1/comments/${comment.id}/report`, {
+      method: "POST", headers: auth(reporter.token), body: JSON.stringify({ reason: "기타", note: "x".repeat(501) }),
+    })).status).toBe(400);
+    expect((await call(`/v1/comments/${comment.id}/report`, {
+      method: "POST", headers: auth(reporter.token), body: JSON.stringify({ reason: "기타", note: "확인 요청" }),
+    })).status).toBe(200);
+  });
+
+  it("toggles one unique lightbulb reaction per user", async () => {
+    const author = await signup("reaction-author@example.org");
+    const viewer = await signup("reaction-viewer@example.org");
+    const { issueId } = await issue();
+    const post = await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "react" }),
+    });
+    const comment = await post.json() as { id: number };
+    const path = `/v1/comments/${comment.id}/reactions`;
+    expect(await (await call(path, { method: "POST", headers: auth(viewer.token) })).json()).toEqual({ reacted: true, count: 1 });
+    expect(await (await call(path, { method: "POST", headers: auth(viewer.token) })).json()).toEqual({ reacted: false, count: 0 });
+    const rows = await env.DB.prepare("SELECT COUNT(*) AS n FROM comment_reactions WHERE comment_id=? AND user_id=?")
+      .bind(comment.id, viewer.id).first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+  });
+
+  it("backfills existing article comments to the mapped issue", async () => {
+    const author = await signup("backfill@example.org");
+    const { issueId, articleId } = await issue();
+    await env.DB.prepare("INSERT INTO comments(user_id,article_id,body,created_at) VALUES(?,?,?,?)")
+      .bind(author.id, articleId, "legacy", 1).run();
+    await env.DB.prepare(backfill.replace(/^--.*$/gmu, "").trim()).run();
+    const row = await env.DB.prepare("SELECT issue_id FROM comments WHERE body='legacy'").first<{ issue_id: number }>();
+    expect(row?.issue_id).toBe(issueId);
+  });
+
+  it("uses rule-based rewrite fallback at the shared monthly cap without calling OpenRouter", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const month = new Date(now * 1000).toISOString().slice(0, 7);
+    await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros) VALUES(?,?,0)")
+      .bind(month, 20_000_000).run();
+    const provider = vi.spyOn(globalThis, "fetch");
+    const result = await aiRewriteOpenRouter(env, "찬성하는 사람들은 바보 같아요.");
+    expect(result.fallback).toBe(true);
+    expect(result.toned).toContain("어리석은");
+    expect(provider).not.toHaveBeenCalled();
+    provider.mockRestore();
+  });
+});
