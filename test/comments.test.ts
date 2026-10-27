@@ -125,6 +125,21 @@ describe("issue comments", () => {
     expect(row?.issue_id).toBe(issueId);
   });
 
+  it("hides flagged comments and returns a toned body when the viewer enables tone filtering", async () => {
+    const author = await signup("tone-author@example.org");
+    const viewer = await signup("tone-viewer@example.org");
+    const { issueId } = await issue();
+    const post = await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "바보 같은 의견" }),
+    });
+    expect(post.status).toBe(201);
+    const hiddenResponse = await call(`/v1/issues/${issueId}/comments?tone_filter=true`, { headers: auth(viewer.token) });
+    const hidden = (await hiddenResponse.json() as { items: Array<{ body: string; tone_flagged: boolean; toned_body: string }> }).items[0];
+    expect(hidden).toMatchObject({ body: "", tone_flagged: true, toned_body: "어리석은 같은 의견" });
+    const visibleResponse = await call(`/v1/issues/${issueId}/comments?tone_filter=false`, { headers: auth(viewer.token) });
+    expect((await visibleResponse.json() as { items: Array<{ body: string }> }).items[0].body).toBe("바보 같은 의견");
+  });
+
   it("uses rule-based rewrite fallback at the shared monthly cap without calling OpenRouter", async () => {
     const now = Math.floor(Date.now() / 1000);
     const month = new Date(now * 1000).toISOString().slice(0, 7);

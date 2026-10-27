@@ -67,6 +67,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home"].includes(path)) return method === "GET";
   if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout"].includes(path)) return method === "POST";
   if (path === "/v1/me/home-view") return method === "POST";
+  if (path === "/v1/me/blocks") return method === "GET";
   if (path === "/v1/me/interests") return ["GET", "PUT"].includes(method);
   if (path === "/v1/me/saved") return method === "GET";
   if (path === "/v1/me/thoughts") return ["GET", "POST"].includes(method);
@@ -125,16 +126,20 @@ async function articleCommentsRoute(request: Request, env: Env, url: URL, articl
   }
 
   const sort = url.searchParams.get("sort") ?? "latest";
+  const toneFilter = url.searchParams.get("tone_filter") ?? "false";
+  if (toneFilter !== "true" && toneFilter !== "false") return reply(request, env, 400, { error: "invalid_filter" });
   const user = request.headers.has("Authorization") ? await authenticate(request, env) : null;
   if (request.headers.has("Authorization") && user === null) return reply(request, env, 401, { error: "login_required" });
 
   if (request.method === "GET") {
     if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
     const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse");
-    const withReplies = await Promise.all(items.map(async (c) => ({
-      ...c,
-      replies: (await getReplies(env.DB, c.id, user)).slice(0, 2),
-    })));
+    const withReplies = await Promise.all(items.map(async (comment) => {
+      const root = await applyToneFilter(env, comment, toneFilter === "true");
+      const replies = await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
+        .map(reply => applyToneFilter(env, reply, toneFilter === "true")));
+      return { ...root, replies };
+    }));
     return reply(request, env, 200, { items: withReplies });
   }
 
@@ -155,6 +160,13 @@ async function articleCommentsRoute(request: Request, env: Env, url: URL, articl
   }
 
   return reply(request, env, 404, { error: "not_found" });
+}
+
+async function applyToneFilter<T extends { body: string; deleted: boolean; toned_body?: string | null; toned?: boolean }>(env: Env, comment: T, enabled: boolean): Promise<T & { tone_flagged: boolean }> {
+  if (!enabled || comment.deleted || !comment.body) return { ...comment, tone_flagged: false };
+  const result = await aiToneCheckCached(env, comment.body);
+  if (!result.flagged) return { ...comment, tone_flagged: false };
+  return { ...comment, body: "", toned_body: result.toned, toned: true, tone_flagged: true };
 }
 
 async function articleRoute(request: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
@@ -215,6 +227,10 @@ async function privateRoute(request: Request, env: Env, url: URL, parts: string[
   }
   if (url.pathname === "/v1/me/interests") return interestsRoute(request, env, user);
   if (url.pathname === "/v1/me/home-view") return homeViewRoute(request, env, user);
+  if (url.pathname === "/v1/me/blocks") {
+    const result = await env.DB.prepare("SELECT COUNT(*) AS count FROM user_blocks WHERE blocker_id=?").bind(user).first<{ count: number }>();
+    return reply(request, env, 200, { count: result?.count ?? 0 });
+  }
   if (url.pathname === "/v1/me/saved") return savedItems(request, env, user);
   if (parts[2] === "saved" && parts[3]) return mutateSaved(request, env, user, parts[3]);
   if (url.pathname === "/v1/me/thoughts") return recordRoute(request, env, user, "thoughts");
@@ -257,12 +273,19 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
   const issueId = Number(parts[2]);
   if (!Number.isSafeInteger(issueId)) return reply(request, env, 404, { error: "not_found" });
   const sort = url.searchParams.get("sort") ?? "latest";
+  const toneFilter = url.searchParams.get("tone_filter") ?? "false";
+  if (toneFilter !== "true" && toneFilter !== "false") return reply(request, env, 400, { error: "invalid_filter" });
   const user = request.headers.has("Authorization") ? await authenticate(request, env) : null;
   if (request.headers.has("Authorization") && user === null) return reply(request, env, 401, { error: "login_required" });
   if (request.method === "GET") {
     if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
     const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse");
-    const withReplies = await Promise.all(items.map(async c => ({ ...c, replies: (await getReplies(env.DB, c.id, user)).slice(0, 2) })));
+    const withReplies = await Promise.all(items.map(async comment => {
+      const root = await applyToneFilter(env, comment, toneFilter === "true");
+      const replies = await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
+        .map(reply => applyToneFilter(env, reply, toneFilter === "true")));
+      return { ...root, replies };
+    }));
     return reply(request, env, 200, { items: withReplies });
   }
   if (request.method === "POST") {
