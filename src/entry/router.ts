@@ -3,7 +3,8 @@ import { CATEGORIES } from "../types";
 import { article, records } from "../adapters/db";
 import { listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
-import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, blockUser, createComment, deleteComment, editComment, getReplies, listComments, m07Phrases, nextPhrases, profileStats, reportComment, toggleReaction, validReason } from "../adapters/comments";
+import { blockUser, createComment, deleteComment, editComment, getReplies, listComments, profileStats, reportComment, toggleReaction, validReason } from "../adapters/comments";
+import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, m07Phrases, nextPhrases } from "../adapters/comments_ai";
 import { limitAuth, login, logout, owner, register } from "../adapters/auth";
 import { charCount, emailPattern, validCategory } from "../core/validation";
 
