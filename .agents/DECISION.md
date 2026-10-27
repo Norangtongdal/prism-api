@@ -2,8 +2,8 @@
 project: prism-api
 created: 2026-10-27
 updated: 2026-10-27
-decision_count: 2
-decisions: [DEC-002, DEC-001]
+decision_count: 3
+decisions: [DEC-003, DEC-002, DEC-001]
 ---
 
 # Decisions
@@ -51,3 +51,26 @@ Migration `0008_figma_categories.sql` is local-testable but may be blocked when 
 
 - Retain legacy unified taxonomy: conflicts with user-approved final Figma contract.
 - Map `환경` or `교육` to unrelated Daum routes: unsupported by observed source semantics and excluded.
+
+## DEC-003 — Phase 5 댓글 issue_id 추가 (article comments 보존)
+
+- **Date**: 2026-10-27
+- **Status**: Active
+
+### Context
+
+기존 comments 테이블은 article_id 기준. Figma 댓글은 이슈 탭과 공유되는 issue_id 기준. 기존 `/v1/articles/:id/comments` 호환을 유지하면서 issue-level 스레드를 지원해야 한다.
+
+### Decision
+
+`comments`에 `issue_id` 컬럼을 nullable로 추가하고 `/v1/issues/:id/comments` 엔드포인트를 추가한다. 기존 article comments는 issue_id NULL로 보존되며 `/v1/articles/:id/comments`는 그대로 동작한다. 스레드는 parent_id(depth 1), 반응/신고/차단 테이블은 신규.
+
+### Consequences
+
+- 기존 article comments 데이터는 issue_id NULL로 남음; issue-level 조회 시 issue_id 매칭만 반환.
+- `/v1/articles/:id/comments`는 article_id 기준으로 계속 동작 (하위 호환).
+
+### Alternatives
+
+- 별도 issue_comments 테이블: 기존 데이터 단절, 선택하지 않음.
+
