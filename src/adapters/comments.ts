@@ -113,11 +113,11 @@ export async function createComment(
   parentId: number | null,
   body: string,
   articleId: number,
-): Promise<Comment> {
+): Promise<Comment | null> {
   const now = Math.floor(Date.now() / 1000);
   if (parentId !== null) {
     const parent = await db.prepare("SELECT issue_id,parent_id FROM comments WHERE id=?").bind(parentId).first<{ issue_id: number | null; parent_id: number | null }>();
-    if (!parent || parent.issue_id !== issueId || parent.parent_id !== null) throw new Error("invalid_parent");
+    if (!parent || parent.issue_id !== issueId || parent.parent_id !== null) return null;
   }
   await db.prepare(`INSERT INTO comments(user_id,article_id,issue_id,parent_id,body,created_at) VALUES(?,?,?,?,?,?)`)
     .bind(userId, articleId, issueId, parentId, body, now).run();
@@ -170,12 +170,13 @@ export async function reportComment(db: D1Database, userId: number, commentId: n
   return true;
 }
 
-export async function blockUser(db: D1Database, userId: number, targetId: number): Promise<void> {
-  if (userId === targetId) return;
+export async function blockUser(db: D1Database, userId: number, targetId: number): Promise<boolean> {
+  if (userId === targetId) return false;
   const target = await db.prepare("SELECT 1 FROM users WHERE id=?").bind(targetId).first();
-  if (!target) throw new Error("user_not_found");
+  if (!target) return false;
   await db.prepare("INSERT OR IGNORE INTO user_blocks(blocker_id,blocked_id,created_at) VALUES(?,?,?)")
     .bind(userId, targetId, Math.floor(Date.now() / 1000)).run();
+  return true;
 }
 
 export async function profileStats(db: D1Database, userId: number, issueId: number): Promise<{ nickname: string; commentCount: number; reactionCount: number; issueCommentCount: number; lastActive: number }> {
