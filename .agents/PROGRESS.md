@@ -6,6 +6,27 @@ updated: 2026-10-27
 
 # Progress
 
+## 2026-10-27 — Figma category production migration and Worker release
+
+### Completed
+
+- Production D1 migration status before release showed only `0008_figma_categories.sql` pending. A fresh export was stored outside the repository at `/private/var/folders/dc/jl2vnvjx7wg294hnm6lfxj7c0000gn/T/opencode/prism-api-production-pre-0008-20261027.sql` (1,732,634 bytes; SHA-256 `b84c6399b65fbf848ef6589e1c8a8e311b6dc600ef3eca4afb97efaefe89a761`); restored into SQLite with `PRAGMA integrity_check = ok`.
+- Rehearsed migration `0008_figma_categories.sql` against that snapshot twice unchanged. Both runs completed; integrity check stayed `ok`, foreign-key check returned no rows. Rehearsal table counts before→after: articles 288→260, issues 0→0, interests 2→2, saved/comments/thoughts/issue_articles all 0→0. It removed 28 `생활` articles; 45 `IT과학` articles became `과학·기술`. No saved/comment/thought references existed for retired-category articles.
+- User-approved remote migration applied successfully. Wrangler then reported no pending migrations; legacy category counts in articles/issues/interests and post-migration FK orphan counts were all 0. Production table counts matched the rehearsal.
+- Deployed Worker from committed `develop` as version `51e775bb-2410-4c3a-a962-d18fae14cb91`. Live smoke: `/health` 200, `/v1/categories` 200 with all eight Figma values, `/v1/issues` 200, unauthenticated `/v1/me/interests` 401 `login_required`; headers included `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+
+### Blockers
+
+- No API migration/deployment blocker. The separate Prism app 0.1.3 iOS archive and App Store Connect upload remain in the app release record.
+
+### Notes
+
+- Wrangler 4.152.0 used the configured production database `prism-api`; no source change or secret modification was required for this deployment.
+
+### Next
+
+- Continue applying future migrations only after current-state probes, a verified backup, an exact-data rehearsal and explicit approval for production writes.
+
 ## 2026-10-27 — Phase 2 홈 계약 준비
 
 ### Completed
