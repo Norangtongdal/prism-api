@@ -2,6 +2,7 @@ import type { Env } from "../types";
 import { CATEGORIES } from "../types";
 import { article, records } from "../adapters/db";
 import { listIssues } from "../adapters/issues";
+import { advanceHomeView, homeFeed } from "../adapters/home";
 import { limitAuth, login, logout, owner, register } from "../adapters/auth";
 import { charCount, emailPattern, validCategory } from "../core/validation";
 
@@ -61,8 +62,9 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
 }
 
 function methodPathAllowed(path: string, method: string): boolean {
-  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues"].includes(path)) return method === "GET";
+  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home"].includes(path)) return method === "GET";
   if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout"].includes(path)) return method === "POST";
+  if (path === "/v1/me/home-view") return method === "POST";
   if (path === "/v1/me/interests") return ["GET", "PUT"].includes(method);
   if (path === "/v1/me/saved") return method === "GET";
   if (path === "/v1/me/thoughts") return ["GET", "POST"].includes(method);
@@ -157,10 +159,43 @@ async function privateRoute(request: Request, env: Env, url: URL, parts: string[
     return reply(request, env, 200, { status: "ok" });
   }
   if (url.pathname === "/v1/me/interests") return interestsRoute(request, env, user);
+  if (url.pathname === "/v1/me/home-view") return homeViewRoute(request, env, user);
   if (url.pathname === "/v1/me/saved") return savedItems(request, env, user);
   if (parts[2] === "saved" && parts[3]) return mutateSaved(request, env, user, parts[3]);
   if (url.pathname === "/v1/me/thoughts") return recordRoute(request, env, user, "thoughts");
   return reply(request, env, 404, { error: "not_found" });
+}
+
+async function homeRoute(request: Request, env: Env, url: URL): Promise<Response> {
+  const hasAuthorization = request.headers.has("Authorization");
+  const user = hasAuthorization ? await authenticate(request, env) : null;
+  if (hasAuthorization && user === null) return reply(request, env, 401, { error: "login_required" });
+  const category = url.searchParams.get("category") ?? "";
+  const sort = url.searchParams.get("sort") ?? "recommended";
+  const rawOffset = url.searchParams.get("offset") ?? "0";
+  const rawSince = url.searchParams.get("since");
+  const offset = /^\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const guestSince = rawSince === null ? null : /^\d+$/.test(rawSince) ? Number(rawSince) : Number.NaN;
+  if ((category && !validCategory(category)) || !["recommended", "newest"].includes(sort)
+    || !Number.isSafeInteger(offset) || offset < 0 || offset > 1000
+    || (rawSince !== null && (!Number.isSafeInteger(guestSince) || guestSince! < 0 || guestSince! > nowSeconds))
+    || (user !== null && rawSince !== null)) {
+    return reply(request, env, 400, { error: "invalid_filter" });
+  }
+  const result = await homeFeed(env.DB, user, guestSince, category, sort as "recommended" | "newest", offset, nowSeconds);
+  return reply(request, env, 200, result);
+}
+
+async function homeViewRoute(request: Request, env: Env, user: number): Promise<Response> {
+  const data = await body(request);
+  const snapshotAt = data?.snapshot_at;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(snapshotAt) || Number(snapshotAt) < 0 || Number(snapshotAt) > nowSeconds) {
+    return reply(request, env, 400, { error: "invalid_input" });
+  }
+  const lastHomeViewAt = await advanceHomeView(env.DB, user, Number(snapshotAt));
+  return reply(request, env, 200, { last_home_view_at: lastHomeViewAt });
 }
 
 async function interestsRoute(request: Request, env: Env, user: number): Promise<Response> {
@@ -203,6 +238,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (path === "/health") return reply(request, env, 200, { status: "ok" });
   if (path === "/v1/categories") return reply(request, env, 200, { items: CATEGORIES });
   if (path === "/v1/issues") return reply(request, env, 200, { items: await listIssues(env.DB) });
+  if (path === "/v1/home") return homeRoute(request, env, url);
   if (path === "/v1/auth/register" || path === "/v1/auth/login") return authRoute(request, env, path);
   if (path === "/v1/articles") return articleRoute(request, env, url, ["v1", "articles"]);
   if (path.startsWith("/v1/articles/")) return articleRoute(request, env, url, path.split("/").filter(Boolean));
