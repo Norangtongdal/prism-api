@@ -4,7 +4,7 @@ import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import worker from "../src/index";
-import { aiRewriteOpenRouter } from "../src/adapters/comments";
+import { aiRewriteOpenRouter } from "../src/adapters/comments_ai";
 import backfill from "../migrations/0011_comments_issue_backfill.sql?raw";
 import { initializeSchema } from "./setup-db";
 
