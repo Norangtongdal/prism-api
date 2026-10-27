@@ -88,3 +88,6 @@ updated: 2026-10-27
 ### Next
 
 - Wait for app Phase 1 login-flow contract clarification before additional auth integration; do not apply migration remotely.
+## Phase 5 Comments
+
+- 5a/5b/5c 구현 완료. issue-level comments, reactions, report, block, AI fallback.
