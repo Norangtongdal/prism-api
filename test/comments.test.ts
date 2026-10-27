@@ -80,6 +80,22 @@ describe("issue comments", () => {
     expect(comment.id).toBeGreaterThan(0);
   });
 
+  it("returns profile stats without comment bodies and counts lightbulbs received", async () => {
+    const author = await signup("profile-author@example.org");
+    const viewer = await signup("profile-viewer@example.org");
+    const { issueId, articleId } = await issue();
+    const post = await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "profile count" }),
+    });
+    const comment = await post.json() as { id: number };
+    await call(`/v1/comments/${comment.id}/reactions`, { method: "POST", headers: auth(viewer.token) });
+    const response = await call(`/v1/users/${author.id}/profile-stats?article_id=${articleId}`, { headers: auth(viewer.token) });
+    const stats = await response.json() as Record<string, unknown>;
+    expect(stats).toMatchObject({ commentCount: 1, reactionCount: 1, issueCommentCount: 1 });
+    expect(stats).not.toHaveProperty("items");
+    expect(JSON.stringify(stats)).not.toContain("profile count");
+  });
+
   it("validates report reasons and optional note length", async () => {
     const author = await signup("report-author@example.org");
     const reporter = await signup("reporter@example.org");

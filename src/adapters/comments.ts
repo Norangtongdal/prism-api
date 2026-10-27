@@ -181,7 +181,7 @@ export async function blockUser(db: D1Database, userId: number, targetId: number
 export async function profileStats(db: D1Database, userId: number, issueId: number): Promise<{ nickname: string; commentCount: number; reactionCount: number; issueCommentCount: number; lastActive: number }> {
   const user = await db.prepare("SELECT email,created_at FROM users WHERE id=?").bind(userId).first<{ email: string; created_at: number }>();
   const commentCount = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND deleted_at IS NULL").bind(userId).first<{ n: number }>();
-  const reactionCount = await db.prepare("SELECT COUNT(*) AS n FROM comment_reactions WHERE user_id=?").bind(userId).first<{ n: number }>();
+  const reactionCount = await db.prepare("SELECT COUNT(*) AS n FROM comment_reactions r JOIN comments c ON c.id=r.comment_id WHERE c.user_id=?").bind(userId).first<{ n: number }>();
   const issueCommentCount = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND issue_id=? AND deleted_at IS NULL").bind(userId, issueId).first<{ n: number }>();
   const last = await db.prepare("SELECT created_at FROM comments WHERE user_id=? ORDER BY created_at DESC LIMIT 1").bind(userId).first<{ created_at: number }>();
   return {
