@@ -34,7 +34,7 @@ function sectionFixture(label: string, articleIds: number[] = []): string {
 function mockedCrawlerFetch(options: { deniedPath?: string; deniedArticlePath?: string; robotsStatus?: number; oversizeArticle?: boolean; allSections?: boolean; listingPaddingBytes?: number } = {}) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const routeLabels: Record<string, string> = {
-    politics: "정치", economy: "경제", society: "사회", world: "국제", tech: "IT/과학", culture: "문화", life: "생활",
+    politics: "정치", society: "사회", economy: "경제", world: "국제", tech: "과학·기술", culture: "문화",
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input);
@@ -149,8 +149,8 @@ describe("Daum source fixture parsing", () => {
 });
 
 describe("Daum crawler fetch and body safeguards", () => {
-  it("marks sports explicitly unmapped", () => {
-    expect(UNMAPPED_CATEGORIES).toEqual(["스포츠"]);
+  it("keeps Figma categories without a reliable Daum source explicitly unmapped", () => {
+    expect(UNMAPPED_CATEGORIES).toEqual(["환경", "교육"]);
   });
 
   it("uses only allowed fixtures, stores body with metadata, and stays below 30 fetch subrequests", async () => {
@@ -178,7 +178,7 @@ describe("Daum crawler fetch and body safeguards", () => {
     }
   });
 
-  it("bounds the maximum scheduled fetch fan-out to robots + seven lists + 21 articles", async () => {
+  it("bounds the maximum scheduled fetch fan-out to robots + six mapped lists + 18 articles", async () => {
     const { calls, fetchMock } = mockedCrawlerFetch({ allSections: true });
     vi.stubGlobal("fetch", fetchMock);
     try {
@@ -186,7 +186,7 @@ describe("Daum crawler fetch and body safeguards", () => {
       expect(calls).toHaveLength(MAX_EXTERNAL_FETCHES_PER_CRON);
       const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM articles WHERE provider='Daum · 연합뉴스' AND body_fetched_at=?")
         .bind(1_800_000_002).first<{ count: number }>();
-      expect(count?.count).toBe(21);
+      expect(count?.count).toBe(18);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -208,7 +208,7 @@ describe("Daum crawler fetch and body safeguards", () => {
   it("stops all remaining crawler fetches when the total wall-clock budget expires", async () => {
     vi.useFakeTimers();
     const calls: string[] = [];
-    const routeLabels: Record<string, string> = { politics: "정치", economy: "경제", society: "사회", world: "국제", tech: "IT/과학", culture: "문화", life: "생활" };
+    const routeLabels: Record<string, string> = { politics: "정치", society: "사회", economy: "경제", world: "국제", tech: "과학·기술", culture: "문화" };
     let listIndex = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
@@ -228,7 +228,7 @@ describe("Daum crawler fetch and body safeguards", () => {
       await vi.advanceTimersByTimeAsync(25_000);
       await pending;
       expect(calls.filter(url => url.startsWith("https://v.daum.net/v/")).length).toBeLessThan(5);
-      expect(calls.some(url => url === "https://news.daum.net/society")).toBe(false);
+      expect(calls.some(url => url === "https://news.daum.net/economy")).toBe(false);
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
@@ -341,7 +341,7 @@ describe("Daum crawler fetch and body safeguards", () => {
       await ingestDaum({ ...env, ARTICLE_BODY_RETENTION_DAYS: "30" }, 1_800_000_003);
       const sectionCalls = calls.filter(call => call.url.startsWith("https://news.daum.net/") && !call.url.endsWith("/robots.txt"));
       expect(sectionCalls.map(call => new URL(call.url).pathname)).toEqual([
-        "/politics", "/economy", "/society", "/world", "/tech", "/culture", "/life",
+        "/politics", "/society", "/economy", "/world", "/tech", "/culture",
       ]);
       expect(sectionCalls.every(call => call.init?.redirect === "manual")).toBe(true);
       expect(calls.some(call => call.url.includes("/news/"))).toBe(false);

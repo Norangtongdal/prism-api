@@ -18,8 +18,8 @@ const APPROVED: ReadonlyArray<readonly [string, string, string]> = [
   ["https://example.com/prism-sample/1", "정치", "[샘플] 가상의 시의회, 회의록 공개 방식 논의"],
   ["https://example.com/prism-sample/2", "경제", "[샘플] 가상의 지역 상권, 배달 수수료 의견 수렴"],
   ["https://example.com/prism-sample/3", "사회", "[샘플] 가상의 학교, 등굣길 안전 캠페인 진행"],
-  ["https://example.com/prism-sample/4", "IT과학", "[샘플] 가상의 스타트업, 접근성 개선 앱 시범 운영"],
-  ["https://example.com/prism-sample/5", "IT과학", "[샘플] 가상의 연구팀, 개인정보 보호 가이드 초안 공유"],
+  ["https://example.com/prism-sample/4", "과학·기술", "[샘플] 가상의 스타트업, 접근성 개선 앱 시범 운영"],
+  ["https://example.com/prism-sample/5", "과학·기술", "[샘플] 가상의 연구팀, 개인정보 보호 가이드 초안 공유"],
   ["https://example.com/prism-sample/6", "문화", "[샘플] 가상의 도서관, 주말 독서 모임 개설"],
 ];
 
@@ -101,7 +101,7 @@ describe("Prism sample article seed", () => {
 
   it("filters two IT-science items and relates them to each other", async () => {
     await applySeed();
-    const science = await feed(`?category=${encodeURIComponent("IT과학")}`);
+    const science = await feed(`?category=${encodeURIComponent("과학·기술")}`);
     expect(science.filter(item => item.provider === PROVIDER).map(item => item.url).sort()).toEqual([APPROVED[3][0], APPROVED[4][0]]);
     const related = await get<{ items: Article[] }>(`/v1/articles/${await sampleId(3)}/perspectives`);
     expect(related.items.map(item => item.url)).toEqual([APPROVED[4][0]]);
