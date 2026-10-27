@@ -3,6 +3,7 @@ import { CATEGORIES } from "../types";
 import { article, records } from "../adapters/db";
 import { listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
+import { blockUser, createComment, deleteComment, editComment, getReplies, listComments, profileStats, reportComment, toggleReaction, aiToneCheckCached, m07Phrases, nextPhrases, suggestionQuestions, tonedRewrite, validReason } from "../adapters/comments";
 import { limitAuth, login, logout, owner, register } from "../adapters/auth";
 import { charCount, emailPattern, validCategory } from "../core/validation";
 
@@ -71,6 +72,15 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (/^\/v1\/articles\/\d+$/.test(path)) return method === "GET";
   if (/^\/v1\/articles\/\d+\/perspectives$/.test(path)) return method === "GET";
   if (/^\/v1\/articles\/\d+\/comments$/.test(path)) return ["GET", "POST"].includes(method);
+  if (/^\/v1\/issues\/\d+\/comments$/.test(path)) return ["GET", "POST"].includes(method);
+  if (/^\/v1\/comments\/\d+$/.test(path)) return ["PATCH", "DELETE"].includes(method);
+  if (/^\/v1\/comments\/\d+\/reactions$/.test(path)) return method === "POST";
+  if (/^\/v1\/comments\/\d+\/report$/.test(path)) return method === "POST";
+  if (/^\/v1\/users\/\d+\/block$/.test(path)) return method === "POST";
+  if (/^\/v1\/users\/\d+\/profile-stats$/.test(path)) return method === "GET";
+  if (path === "/v1/ai/tone-check") return method === "POST";
+  if (path === "/v1/ai/toned-rewrite") return method === "POST";
+  if (path === "/v1/ai/suggestions") return method === "POST";
   if (/^\/v1\/me\/saved\/\d+$/.test(path)) return ["POST", "DELETE"].includes(method);
   return false;
 }
@@ -198,6 +208,101 @@ async function homeViewRoute(request: Request, env: Env, user: number): Promise<
   return reply(request, env, 200, { last_home_view_at: lastHomeViewAt });
 }
 
+async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
+  const issueId = Number(parts[2]);
+  if (!Number.isSafeInteger(issueId)) return reply(request, env, 404, { error: "not_found" });
+  const sort = url.searchParams.get("sort") ?? "latest";
+  const user = request.headers.has("Authorization") ? await authenticate(request, env) : null;
+  if (request.headers.has("Authorization") && user === null) return reply(request, env, 401, { error: "login_required" });
+  if (request.method === "GET") {
+    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse");
+    const withReplies = await Promise.all(items.map(async c => ({ ...c, replies: (await getReplies(env.DB, c.id, user)).slice(0, 2) })));
+    return reply(request, env, 200, { items: withReplies });
+  }
+  if (request.method === "POST") {
+    if (user === null) return reply(request, env, 401, { error: "login_required" });
+    const data = await body(request);
+    const text = typeof data?.body === "string" ? data.body.trim() : "";
+    const parentId = data?.parent_id === null || data?.parent_id === undefined ? null : Number(data.parent_id);
+    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (parentId !== null && (!Number.isSafeInteger(parentId) || parentId <= 0)) return reply(request, env, 400, { error: "invalid_input" });
+    const comment = await createComment(env.DB, user, issueId, parentId, text);
+    return reply(request, env, 201, comment);
+  }
+  return reply(request, env, 404, { error: "not_found" });
+}
+
+async function commentRoute(request: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
+  const id = Number(parts[2]);
+  if (!Number.isSafeInteger(id)) return reply(request, env, 404, { error: "not_found" });
+  const user = await authenticate(request, env);
+  if (!user) return reply(request, env, 401, { error: "login_required" });
+  if (parts[3] === "reactions") {
+    const result = await toggleReaction(env.DB, user, id);
+    return reply(request, env, 200, result);
+  }
+  if (parts[3] === "report") {
+    const data = await body(request);
+    const reason = typeof data?.reason === "string" ? data.reason : "";
+    const note = typeof data?.note === "string" ? data.note : null;
+    const blockUser = data?.block_user === true;
+    if (!validReason(reason)) return reply(request, env, 400, { error: "invalid_input" });
+    const ok = await reportComment(env.DB, user, id, reason, note, blockUser);
+    if (!ok) return reply(request, env, 404, { error: "not_found" });
+    return reply(request, env, 200, { status: "ok" });
+  }
+  if (request.method === "PATCH") {
+    const data = await body(request);
+    const text = typeof data?.body === "string" ? data.body.trim() : "";
+    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    const result = await editComment(env.DB, user, id, text);
+    if (!result) return reply(request, env, 404, { error: "not_found" });
+    return reply(request, env, 200, result);
+  }
+  if (request.method === "DELETE") {
+    const ok = await deleteComment(env.DB, user, id);
+    if (!ok) return reply(request, env, 404, { error: "not_found" });
+    return reply(request, env, 200, { status: "ok" });
+  }
+  return reply(request, env, 404, { error: "not_found" });
+}
+
+async function userRoute(request: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
+  const id = Number(parts[2]);
+  if (!Number.isSafeInteger(id)) return reply(request, env, 404, { error: "not_found" });
+  const user = await authenticate(request, env);
+  if (!user) return reply(request, env, 401, { error: "login_required" });
+  if (parts[3] === "block") {
+    if (id === user) return reply(request, env, 400, { error: "invalid_input" });
+    await blockUser(env.DB, user, id);
+    return reply(request, env, 200, { status: "ok" });
+  }
+  if (parts[3] === "profile-stats") {
+    const issueId = Number(url.searchParams.get("issue_id") ?? "0");
+    const stats = await profileStats(env.DB, id, Number.isSafeInteger(issueId) ? issueId : 0);
+    return reply(request, env, 200, stats);
+  }
+  return reply(request, env, 404, { error: "not_found" });
+}
+
+async function aiRoute(request: Request, env: Env, path: string): Promise<Response> {
+  const user = await authenticate(request, env);
+  if (!user) return reply(request, env, 401, { error: "login_required" });
+  const data = await body(request);
+  if (path === "/v1/ai/tone-check") {
+    const text = typeof data?.body === "string" ? data.body : "";
+    const result = await aiToneCheckCached(env.DB, text);
+    return reply(request, env, 200, result);
+  }
+  if (path === "/v1/ai/toned-rewrite") {
+    return reply(request, env, 200, { result: tonedRewrite(typeof data?.body === "string" ? data.body : "") });
+  }
+  if (path === "/v1/ai/suggestions") {
+    return reply(request, env, 200, { questions: suggestionQuestions(), phrases: nextPhrases(), m07: m07Phrases() });
+  }
+  return reply(request, env, 404, { error: "not_found" });
+}
+
 async function interestsRoute(request: Request, env: Env, user: number): Promise<Response> {
   if (request.method === "PUT") {
     const data = await body(request);
@@ -242,6 +347,10 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (path === "/v1/auth/register" || path === "/v1/auth/login") return authRoute(request, env, path);
   if (path === "/v1/articles") return articleRoute(request, env, url, ["v1", "articles"]);
   if (path.startsWith("/v1/articles/")) return articleRoute(request, env, url, path.split("/").filter(Boolean));
+  if (/^\/v1\/issues\/\d+\/comments$/.test(path)) return issueCommentsRoute(request, env, url, path.split("/").filter(Boolean));
+  if (/^\/v1\/comments\/\d+/.test(path)) return commentRoute(request, env, url, path.split("/").filter(Boolean));
+  if (/^\/v1\/users\/\d+\/(block|profile-stats)$/.test(path)) return userRoute(request, env, url, path.split("/").filter(Boolean));
+  if (path.startsWith("/v1/ai/")) return aiRoute(request, env, path);
   return privateRoute(request, env, url, path.split("/").filter(Boolean));
 }
 
