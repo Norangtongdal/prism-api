@@ -44,6 +44,28 @@ const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 beforeAll(() => initializeSchema(env.DB));
 
 describe("issue comments", () => {
+  it("returns edited timestamps on root and reply list responses", async () => {
+    const author = await signup("edited-root@example.org");
+    const replyAuthor = await signup("edited-reply@example.org");
+    const { issueId } = await issue();
+    const post = await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "root" }),
+    });
+    const root = await post.json() as { id: number };
+    const replyPost = await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(replyAuthor.token), body: JSON.stringify({ body: "reply", parent_id: root.id }),
+    });
+    const reply = await replyPost.json() as { id: number };
+    await call(`/v1/comments/${root.id}`, { method: "PATCH", headers: auth(author.token), body: JSON.stringify({ body: "edited root" }) });
+    await call(`/v1/comments/${reply.id}`, { method: "PATCH", headers: auth(replyAuthor.token), body: JSON.stringify({ body: "edited reply" }) });
+    const roots = await call(`/v1/issues/${issueId}/comments?tone_filter=false`);
+    const rootItem = (await roots.json() as { items: Array<{ id: number; edited_at: number | null; replies: Array<{ id: number; edited_at: number | null }> }> }).items[0];
+    expect(rootItem.edited_at).toBeGreaterThan(0);
+    expect(rootItem.replies[0].edited_at).toBeGreaterThan(0);
+    const replies = await call(`/v1/comments/${root.id}/replies`);
+    expect((await replies.json() as { items: Array<{ edited_at: number | null }> }).items[0].edited_at).toBeGreaterThan(0);
+  });
+
   it("returns 404 for another author's edit/delete and keeps a deleted parent when replies exist", async () => {
     const author = await signup("comment-author@example.org");
     const other = await signup("comment-other@example.org");
@@ -51,11 +73,17 @@ describe("issue comments", () => {
     const created = await call(`/v1/issues/${issueId}/comments`, {
       method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "parent" }),
     });
-    const parent = await created.json() as { id: number };
+    const parent = await created.json() as { id: number; edited_at: number | null };
     expect(created.status).toBe(201);
+    expect(parent.edited_at).toBeNull();
     expect((await call(`/v1/comments/${parent.id}`, {
       method: "PATCH", headers: auth(other.token), body: JSON.stringify({ body: "not mine" }),
     })).status).toBe(404);
+    const edited = await call(`/v1/comments/${parent.id}`, {
+      method: "PATCH", headers: auth(author.token), body: JSON.stringify({ body: "edited by owner" }),
+    });
+    expect(edited.status).toBe(200);
+    expect((await edited.json() as { edited_at: number | null }).edited_at).toBeGreaterThan(0);
     expect((await call(`/v1/comments/${parent.id}`, { method: "DELETE", headers: auth(other.token) })).status).toBe(404);
     expect((await call(`/v1/issues/${issueId}/comments`, {
       method: "POST", headers: auth(other.token), body: JSON.stringify({ body: "reply", parent_id: parent.id }),

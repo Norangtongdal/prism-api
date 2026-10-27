@@ -14,6 +14,7 @@ export type Comment = {
   body: string;
   toned_body: string | null;
   created_at: number;
+  edited_at: number | null;
   deleted_at: number | null;
   reaction_count: number;
   reacted: boolean;
@@ -35,7 +36,7 @@ export async function listComments(
   sort: "latest" | "reactions" | "diverse",
 ): Promise<Comment[]> {
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
-  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.deleted_at,
+  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL) reply_count
@@ -61,7 +62,7 @@ export async function listComments(
 
 export async function getReplies(db: D1Database, parentId: number, viewerId: number | null): Promise<Comment[]> {
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
-  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.deleted_at,
+  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       0 reply_count
@@ -89,6 +90,7 @@ function toComment(row: any, viewerId: number | null, blockedIds: number[]): Com
     body: deleted ? "" : row.body,
     toned_body: row.toned_body,
     created_at: row.created_at,
+    edited_at: row.edited_at ?? null,
     deleted_at: row.deleted_at,
     reaction_count: row.reaction_count ?? 0,
     reacted: Boolean(row.reacted),
@@ -121,7 +123,7 @@ export async function createComment(
   }
   await db.prepare(`INSERT INTO comments(user_id,article_id,issue_id,parent_id,body,created_at) VALUES(?,?,?,?,?,?)`)
     .bind(userId, articleId, issueId, parentId, body, now).run();
-  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.user_id=? AND c.created_at=? ORDER BY c.id DESC LIMIT 1`)
+  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.user_id=? AND c.created_at=? ORDER BY c.id DESC LIMIT 1`)
     .bind(userId, now).first<any>();
   return toComment({ ...row, reaction_count: 0, reply_count: 0 }, userId, []);
 }
@@ -129,8 +131,9 @@ export async function createComment(
 export async function editComment(db: D1Database, userId: number, commentId: number, body: string): Promise<Comment | null> {
   const existing = await db.prepare("SELECT user_id FROM comments WHERE id=? AND deleted_at IS NULL").bind(commentId).first<{ user_id: number }>();
   if (!existing || existing.user_id !== userId) return null;
-  await db.prepare("UPDATE comments SET body=?, toned_body=NULL WHERE id=?").bind(body, commentId).run();
-  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?`).bind(commentId).first<any>();
+  const editedAt = Math.floor(Date.now() / 1000);
+  await db.prepare("UPDATE comments SET body=?, toned_body=NULL, edited_at=? WHERE id=?").bind(body, editedAt, commentId).run();
+  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?`).bind(commentId).first<any>();
   return toComment({ ...row, reaction_count: 0, reply_count: 0 }, userId, []);
 }
 
