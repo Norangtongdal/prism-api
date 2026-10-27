@@ -151,8 +151,12 @@ async function articleCommentsRoute(request: Request, env: Env, url: URL, articl
     const parsedParentId = parentId !== null ? Number(parentId) : null;
     if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
     if (parsedParentId !== null && (!Number.isSafeInteger(parsedParentId) || parsedParentId <= 0)) return reply(request, env, 400, { error: "invalid_input" });
-    const comment = await createComment(env.DB, user, issueId, parsedParentId, text, articleId);
-    return comment ? reply(request, env, 201, comment) : reply(request, env, 400, { error: "invalid_input" });
+    try {
+      const comment = await createComment(env.DB, user, issueId, parsedParentId, text, articleId);
+      return reply(request, env, 201, comment);
+    } catch {
+      return reply(request, env, 400, { error: "invalid_input" });
+    }
   }
 
   return reply(request, env, 404, { error: "not_found" });
@@ -294,8 +298,12 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
     const article = await env.DB.prepare("SELECT article_id FROM issue_articles WHERE issue_id=? ORDER BY article_id LIMIT 1")
       .bind(issueId).first<{ article_id: number }>();
     if (!article) return reply(request, env, 404, { error: "not_found" });
-    const comment = await createComment(env.DB, user, issueId, parentId, text, article.article_id);
-    return comment ? reply(request, env, 201, comment) : reply(request, env, 400, { error: "invalid_input" });
+    try {
+      const comment = await createComment(env.DB, user, issueId, parentId, text, article.article_id);
+      return reply(request, env, 201, comment);
+    } catch {
+      return reply(request, env, 400, { error: "invalid_input" });
+    }
   }
   return reply(request, env, 404, { error: "not_found" });
 }
@@ -348,7 +356,7 @@ async function userRoute(request: Request, env: Env, url: URL, parts: string[]):
   if (!user) return reply(request, env, 401, { error: "login_required" });
   if (parts[3] === "block") {
     if (id === user) return reply(request, env, 400, { error: "invalid_input" });
-    if (!await blockUser(env.DB, user, id)) return reply(request, env, 404, { error: "not_found" });
+    try { await blockUser(env.DB, user, id); } catch { return reply(request, env, 404, { error: "not_found" }); }
     return reply(request, env, 200, { status: "ok" });
   }
   if (parts[3] === "profile-stats") {
