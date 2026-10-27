@@ -1,10 +1,54 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-27
+updated: 2026-10-28
 ---
 
 # Progress
+
+## 2026-10-28 — Phase 5 Comments API completion
+
+### Completed
+
+- Issue-level threads share the existing `comments` table through `issue_id`; `0011_comments_issue_backfill.sql` maps existing article comments using `issue_articles`, while `/v1/articles/:id/comments` remains available.
+- Added `edited_at` with `0012_comments_edited_at.sql`; PATCH sets it and list/reply/PATCH responses return it. Feature commits include `42261d1`, `333c97e`, `d3728b0`, `7d528d2`, the net-zero fix/revert pair `8fb9807`/`0a20cbb`, and `b98b7d4`.
+- Local Wrangler D1 reports migration `0012_comments_edited_at.sql` successful. API `npm run typecheck` and `npm test` passed (9 files / 94 tests).
+
+### Blockers
+
+- Remote D1 migrations `0009`–`0012` are not applied. No remote migration/deploy occurred in this phase.
+- Unsafe-link allow/block policy, report auto-hide accumulation criteria, and report-result notifications remain undecided. Diverse sort falls back to latest until Phase 6 supplies Opinion Map groups.
+
+### Notes
+
+- Shared OpenRouter comment operations use the existing UTC monthly `$20` soft ledger and cached rule/fixed fallback. No hard provider billing ceiling is claimed.
+
+### Next
+
+- Document the route contract and local-only migrations, then fast-forward-only merge to local `develop` after rechecking feature branch status.
+
+## 2026-10-28 — Phase 5 Comments API on `feat/comments-live`
+
+### Completed
+
+- Implemented issue-level threaded comments while retaining `GET/POST /v1/articles/:id/comments`; `0011_comments_issue_backfill.sql` fills mapped legacy rows and `0012_comments_edited_at.sql` adds nullable edit time returned in list/reply/PATCH payloads.
+- Added author-only edit/delete, soft-delete placeholder, unique reactions, reports, block filtering, profile counts, tone filtering, comment tone-check/rewrite/questions, cache, and shared summary `$20/month` soft ledger with rule/fixed fallback.
+- API feature commits: `42261d1`, `333c97e`, `d3728b0`, `7d528d2`, `8fb9807` plus revert `0a20cbb`, and `b98b7d4`. The `8fb9807`/`0a20cbb` pair cancels in tree content and is retained in history.
+- `0012_comments_edited_at.sql` applied to local D1 only. `npm run typecheck` passed; `npm test` passed with 94 tests.
+
+### Blockers
+
+- Remote D1 migrations `0009`–`0012` remain unapplied.
+- Unsafe-link domain policy, accumulated-report auto-hide criteria, and report-result notifications remain unspecified.
+- Diverse sort has no Opinion Map groups yet; no group generation was added in Phase 5.
+
+### Notes
+
+- `comments.issue_id` remains additive and nullable; original `article_id` compatibility remains. No production D1 or Worker operation was performed.
+
+### Next
+
+- Update README/project tracking, run both feature branch checks, and fast-forward-only merge into local `develop`.
 
 ## 2026-10-27 — Phase 2 Home cursor/count contract
 
@@ -88,6 +132,3 @@ updated: 2026-10-27
 ### Next
 
 - Wait for app Phase 1 login-flow contract clarification before additional auth integration; do not apply migration remotely.
-## Phase 5 Comments
-
-- 5a/5b/5c 구현 완료. issue-level comments, reactions, report, block, AI fallback.

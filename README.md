@@ -6,7 +6,7 @@ The API is a TypeScript Cloudflare Worker backed by D1. The shared category cont
 
 ## Local development
 
-Requirements: Node.js and npm. Install exact, lockfile-pinned dependencies with `npm ci`, apply the local schema and migrations (including `0008_figma_categories.sql` and `0009_home_view_cursors.sql` and `0009_home_view_cursors.sql`) with `npx wrangler d1 migrations apply prism-api --local`, then run `npx wrangler dev --port 8787`. Visit `http://127.0.0.1:8787/health`. This uses Wrangler's local D1 state; production data is separate. Do not apply remote migrations without explicit approval.
+Requirements: Node.js and npm. Install exact, lockfile-pinned dependencies with `npm ci`, apply the local schema and migrations (including `0008_figma_categories.sql` and `0009_home_view_cursors.sql` and `0010_comments_threads.sql`–`0012_comments_edited_at.sql`) with `npx wrangler d1 migrations apply prism-api --local`, then run `npx wrangler dev --port 8787`. Visit `http://127.0.0.1:8787/health`. This uses Wrangler's local D1 state; production data is separate. Do not apply remote migrations without explicit approval.
 
 ## Cron ingestion and retention
 
@@ -51,6 +51,37 @@ GitHub Actions repeats these dependency, typecheck, and test checks without secr
 `GET /health`, `GET /v1/categories`, `GET /v1/articles` (`category`, `q`, `sort`, `offset`), `GET /v1/articles/{id}`, `GET /v1/articles/{id}/perspectives`, `GET /v1/issues`, `GET /v1/home` (`category`, `sort`, `offset`, guest `since`), `POST /v1/me/home-view` (`snapshot_at`; authenticated), `POST /v1/auth/register`, `POST /v1/auth/login`, `POST /v1/auth/logout`, `GET/PUT /v1/me/interests`, `GET /v1/me/saved`, `POST/DELETE /v1/me/saved/{id}`, `GET/POST /v1/articles/{id}/comments`, and `GET/POST /v1/me/thoughts`. Authenticated routes require `Authorization: Bearer <token>`.
 
 Email/password accounts omit email ownership verification and recovery by product decision. Duplicate registration returns 409 and therefore reveals that an email is already registered; this account-enumeration trade-off is accepted for parity with the original API. Treat this service as research infrastructure rather than a production identity provider.
+
+## Phase 5 Comments contract
+
+The issue-thread model is additive: `comments.issue_id` uses the existing table, and `article_id` remains for the legacy article endpoint. Existing mapped comments are backfilled through `issue_articles` by `0011_comments_issue_backfill.sql`; `0012_comments_edited_at.sql` adds nullable `edited_at` and PATCH sets it. `GET /v1/articles/:id/comments` remains supported. The following migrations are verified only on local/test D1 and are **not applied remotely**:
+
+| Migration | Purpose | Remote state |
+| --- | --- | --- |
+| `0009_home_view_cursors.sql` | Home view cursor | Pending / not applied |
+| `0010_comments_threads.sql` | `issue_id`, thread, reactions, reports, blocks, AI cache | Pending / not applied |
+| `0011_comments_issue_backfill.sql` | Map existing article comments through `issue_articles` | Pending / not applied |
+| `0012_comments_edited_at.sql` | Nullable edit timestamp returned by list/thread responses | Pending / not applied |
+
+Comment tone check, rewrite, and discussion questions call the existing OpenRouter adapter and share the UTC-month D1 soft-cost ledger and `$20/month` cap with article/issue summaries (DEC-007). Comment requests are cached in `comment_ai_cache`; when the cap is reached or provider output/errors are unusable, deterministic banned-word/rewrite rules and fixed question/connector phrases are returned. The cap remains soft, not a provider billing guarantee. Prompt content is delimited as untrusted data and outputs are length/schema checked; question validation rejects common yes/no endings.
+
+| Method | Path | Auth | Request / response | Main errors / notes |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/issues/:id/comments?sort=latest\|reactions\|diverse&tone_filter=true\|false` | Optional bearer; invalid supplied bearer is 401 | Query returns `{items}` with author, `edited_at`, reaction/reply counts, and at most two oldest replies per root | `400 invalid_filter`; blocked authors and replies excluded for a logged-in viewer; diverse falls back to latest without Opinion Map groups |
+| POST | `/v1/issues/:id/comments` | Bearer required | `{body,parent_id?}` (1–1000 chars); 201 comment; reply depth is one | `400 invalid_input`, `401 login_required`, `404 not_found` |
+| GET | `/v1/articles/:id/comments?sort=...&tone_filter=...` | Optional bearer for mapped article; legacy unmapped path retains its auth behavior | Existing article URL contract; mapped article resolves its owning issue | Same sort/filter errors; retained for compatibility |
+| POST | `/v1/articles/:id/comments` | Bearer required | `{body,parent_id?}`; delegates to mapped issue or legacy article storage | `400 invalid_input`, `401 login_required`, `404 not_found` |
+| PATCH | `/v1/comments/:id` | Bearer required; author only | `{body}`; returns comment with `edited_at` | 404 for missing, deleted, or non-owned comment; 400 invalid body |
+| DELETE | `/v1/comments/:id` | Bearer required; author only | Soft-deletes when replies remain; otherwise removes the row | 404 for missing/non-owned comment |
+| GET | `/v1/comments/:id/replies` | Optional bearer; invalid supplied bearer is 401 | `{items}` oldest first, includes `edited_at` | Blocked authors' replies omitted |
+| POST | `/v1/comments/:id/reactions` | Bearer required | Toggle unique per-user lightbulb; `{reacted,count}` | Unique key `(comment_id,user_id)` |
+| POST | `/v1/comments/:id/report` | Bearer required | `{reason,note?,block_user?}`; note ≤500 chars | Reason must be one of 욕설·비하, 혐오 표현, 인신공격·괴롭힘, 허위 정보, 스팸·광고, 개인정보 노출, 기타; invalid input 400 |
+| POST | `/v1/users/:id/block` | Bearer required | No body; blocks target | Self/unknown target rejected; blocked content filtered server-side |
+| GET | `/v1/users/:id/profile-stats?article_id=:articleId` | Bearer required | Counts/last activity only; does not return the user's comment list | Profiles hidden between mutually blocked users; missing article mapping yields issue count 0 |
+| GET | `/v1/me/blocks` | Bearer required | `{count}` for the viewer's blocked accounts | Settings block-list UI is not part of Phase 5 |
+| POST | `/v1/ai/tone-check` | Bearer required | `{body}`; cached flag/reason/toned text/fallback | 1–1000 chars; shared budget, rule fallback |
+| POST | `/v1/ai/toned-rewrite` | Bearer required | `{body}`; `{ok,toned,fallback}`; never posts | 1–1000 chars; shared budget, rule fallback |
+| POST | `/v1/ai/suggestions` | Bearer required | `{article_id}`; questions, next phrases, M07 phrases, fallback marker | Issue context is resolved server-side; shared budget/cache; rule/fixed fallback |
 
 ## Sample articles
 
