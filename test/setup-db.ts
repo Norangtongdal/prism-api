@@ -8,6 +8,7 @@ import figmaCategoriesMigration from "../migrations/0008_figma_categories.sql?ra
 import homeViewCursorsMigration from "../migrations/0009_home_view_cursors.sql?raw";
 import commentsThreadsMigration from "../migrations/0010_comments_threads.sql?raw";
 import commentsBackfillMigration from "../migrations/0011_comments_issue_backfill.sql?raw";
+import commentsEditedAtMigration from "../migrations/0012_comments_edited_at.sql?raw";
 
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -27,4 +28,5 @@ export async function initializeSchema(db: D1Database): Promise<void> {
   await db.batch(homeViewCursorsMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(commentsThreadsMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.prepare(commentsBackfillMigration.replace(/^--.*$/gmu, "").trim()).run();
+  await db.prepare(commentsEditedAtMigration.replace(/^--.*$/gmu, "").trim()).run();
 }
