@@ -20,6 +20,7 @@ export type Comment = {
   reacted: boolean;
   reply_count: number;
   blocked: boolean;
+  cluster?: string | null;
 };
 
 const MAX_BODY = 1000;
@@ -34,6 +35,7 @@ export async function listComments(
   issueId: number,
   viewerId: number | null,
   sort: "latest" | "reactions" | "diverse",
+  groups?: { groupByComment: Map<number, string> },
 ): Promise<Comment[]> {
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
   const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
@@ -48,8 +50,10 @@ export async function listComments(
   if (sort === "reactions") {
     comments.sort((a, b) => b.reaction_count - a.reaction_count || b.created_at - a.created_at);
   } else if (sort === "diverse") {
-    // consume existing opinion-map groups if present, else latest
-    comments.sort((a, b) => b.created_at - a.created_at);
+    if (groups?.groupByComment.size) {
+      const { interleaveByGroup } = await import("../core/opinion-map");
+      comments = interleaveByGroup(comments, groups.groupByComment).map(comment => ({ ...comment, cluster: groups.groupByComment.get(comment.id) ?? null }));
+    } else comments.sort((a, b) => b.created_at - a.created_at);
   } else {
     comments.sort((a, b) => b.created_at - a.created_at);
   }

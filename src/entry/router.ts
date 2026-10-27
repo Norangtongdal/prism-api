@@ -7,6 +7,7 @@ import { blockUser, createComment, deleteComment, editComment, getReplies, listC
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, m07Phrases, nextPhrases } from "../adapters/comments_ai";
 import { limitAuth, login, logout, owner, register } from "../adapters/auth";
 import { charCount, emailPattern, validCategory } from "../core/validation";
+import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
 
 const MAX_BODY = 8192;
 
@@ -75,6 +76,9 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (/^\/v1\/articles\/\d+\/perspectives$/.test(path)) return method === "GET";
   if (/^\/v1\/articles\/\d+\/comments$/.test(path)) return ["GET", "POST"].includes(method);
   if (/^\/v1\/issues\/\d+\/comments$/.test(path)) return ["GET", "POST"].includes(method);
+  if (/^\/v1\/articles\/\d+\/opinion-map$/.test(path)) return method === "GET";
+  if (/^\/v1\/articles\/\d+\/opinion-map\/intersection$/.test(path)) return method === "GET";
+  if (/^\/v1\/comments\/\d+\/opinion-map-correction$/.test(path)) return method === "POST";
   if (/^\/v1\/comments\/\d+$/.test(path)) return ["PATCH", "DELETE"].includes(method);
   if (/^\/v1\/comments\/\d+\/reactions$/.test(path)) return method === "POST";
   if (/^\/v1\/comments\/\d+\/replies$/.test(path)) return method === "GET";
@@ -133,7 +137,8 @@ async function articleCommentsRoute(request: Request, env: Env, url: URL, articl
 
   if (request.method === "GET") {
     if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
-    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse");
+    const groups = sort === "diverse" ? await cachedGroupAssignments(env.DB, issueId) : undefined;
+    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse", groups);
     const withReplies = await Promise.all(items.map(async (comment) => {
       const root = await applyToneFilter(env, comment, toneFilter === "true");
       const replies = await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
@@ -177,7 +182,37 @@ async function articleRoute(request: Request, env: Env, url: URL, parts: string[
   if (!item) return reply(request, env, 404, { error: "not_found" });
   if (parts.length === 3) return reply(request, env, 200, item);
   if (parts[3] === "perspectives") return listPerspectives(request, env, item.category, id);
+  if (parts[3] === "opinion-map") return parts[4] === "intersection"
+    ? opinionMapIntersectionRoute(request, env, url, id)
+    : opinionMapRoute(request, env, id);
   return articleCommentsRoute(request, env, url, id);
+}
+
+async function opinionMapRoute(request: Request, env: Env, articleId: number): Promise<Response> {
+  const hasAuthorization = request.headers.has("Authorization");
+  const user = hasAuthorization ? await authenticate(request, env) : null;
+  if (hasAuthorization && user === null) return reply(request, env, 401, { error: "login_required" });
+  const mapping = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(articleId).first<{ issue_id: number }>();
+  if (!mapping) return reply(request, env, 404, { error: "not_found" });
+  const rawOffset = new URL(request.url).searchParams.get("comments_offset") ?? "0";
+  const offset = /^\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request, env, 400, { error: "invalid_filter" });
+  const result = await opinionMap(env, mapping.issue_id, user, offset);
+  return result ? reply(request, env, 200, result) : reply(request, env, 404, { error: "not_found" });
+}
+
+async function opinionMapIntersectionRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
+  const mapping = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(articleId).first<{ issue_id: number }>();
+  if (!mapping) return reply(request, env, 404, { error: "not_found" });
+  const groupA = url.searchParams.get("group_a") ?? "";
+  const groupB = url.searchParams.get("group_b") ?? "";
+  const rawPage = url.searchParams.get("page") ?? "1";
+  const page = /^\d+$/.test(rawPage) ? Number(rawPage) : Number.NaN;
+  if (!groupA || !groupB || groupA.length > 30 || groupB.length > 30 || !Number.isSafeInteger(page) || page < 1 || page > 100) {
+    return reply(request, env, 400, { error: "invalid_filter" });
+  }
+  const result = await opinionIntersection(env, mapping.issue_id, groupA, groupB, page);
+  return result ? reply(request, env, 200, result) : reply(request, env, 404, { error: "not_found" });
 }
 
 async function listArticles(request: Request, env: Env, url: URL): Promise<Response> {
@@ -279,7 +314,8 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
   if (request.headers.has("Authorization") && user === null) return reply(request, env, 401, { error: "login_required" });
   if (request.method === "GET") {
     if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
-    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse");
+    const groups = sort === "diverse" ? await cachedGroupAssignments(env.DB, issueId) : undefined;
+    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse", groups);
     const withReplies = await Promise.all(items.map(async comment => {
       const root = await applyToneFilter(env, comment, toneFilter === "true");
       const replies = await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
@@ -319,6 +355,16 @@ async function commentRoute(request: Request, env: Env, url: URL, parts: string[
     return reply(request, env, 200, { items: replies });
   }
   if (user === null) return reply(request, env, 401, { error: "login_required" });
+  if (parts[3] === "opinion-map-correction" && request.method === "POST") {
+    const data = await body(request);
+    const requested = data?.requested_group;
+    if (!(requested === null || (typeof requested === "string" && requested.trim().length > 0 && requested.length <= 30))) {
+      return reply(request, env, 400, { error: "invalid_input" });
+    }
+    const result = await requestCorrection(env.DB, user, id, typeof requested === "string" ? requested.trim() : null);
+    if (result === "invalid_group") return reply(request, env, 400, { error: "invalid_input" });
+    return result === "ok" ? reply(request, env, 201, { status: "ok" }) : reply(request, env, 404, { error: "not_found" });
+  }
   if (parts[3] === "reactions") {
     const result = await toggleReaction(env.DB, user, id);
     return reply(request, env, 200, result);
