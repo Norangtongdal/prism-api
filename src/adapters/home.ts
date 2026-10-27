@@ -1,0 +1,156 @@
+import type { Article, Category, HomeFeed, HomeIssue } from "../types";
+
+const HOME_PAGE_SIZE = 20;
+
+type IssueRow = {
+  generation_id: string;
+  issue_id: number;
+  cluster_key: string;
+  issue_title: string;
+  issue_category: Category;
+  issue_updated_at: number;
+  issue_summary: string | null;
+  issue_model: string | null;
+  interest_match: number;
+  article_id: number;
+  url: string;
+  title: string;
+  provider: string;
+  category: string;
+  published_at: string;
+  article_summary: string | null;
+  article_model: string | null;
+  comment_count: number;
+};
+
+type CursorRow = { last_viewed_at: number };
+type CountRow = { count: number };
+type InterestRow = { category: Category };
+
+export async function homeFeed(
+  db: D1Database,
+  userId: number | null,
+  guestSince: number | null,
+  category: string,
+  sort: "recommended" | "newest",
+  offset: number,
+  snapshotAt: number,
+): Promise<HomeFeed> {
+  const [cursor, interests] = await Promise.all([
+    userId === null
+      ? Promise.resolve(null)
+      : db.prepare("SELECT last_viewed_at FROM home_view_cursors WHERE user_id=?")
+        .bind(userId).first<CursorRow>(),
+    userId === null
+      ? Promise.resolve({ results: [] as InterestRow[] })
+      : db.prepare("SELECT category FROM interests WHERE user_id=?")
+        .bind(userId).all<InterestRow>(),
+  ]);
+  const lastHomeViewAt = userId === null ? guestSince : cursor?.last_viewed_at ?? null;
+  const matchedInterests = interests.results.map(row => row.category);
+  const count = await countNewIssues(db, lastHomeViewAt);
+  const rows = await fetchHomePage(db, userId, category, sort, offset);
+  const issues = groupHomeRows(rows, matchedInterests);
+  const hasMore = issues.length > HOME_PAGE_SIZE;
+  return {
+    items: issues.slice(0, HOME_PAGE_SIZE),
+    new_issue_count: count,
+    last_home_view_at: lastHomeViewAt,
+    snapshot_at: snapshotAt,
+    interests: matchedInterests,
+    has_more: hasMore,
+  };
+}
+
+export async function countNewIssues(db: D1Database, since: number | null): Promise<number> {
+  if (since === null) return 0;
+  const row = await db.prepare(`SELECT COUNT(*) AS count FROM issue_generation_state state
+    JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
+    WHERE state.singleton=1 AND issue.updated_at>?`).bind(since).first<CountRow>();
+  return row?.count ?? 0;
+}
+
+export async function advanceHomeView(db: D1Database, userId: number, viewedAt: number): Promise<number> {
+  await db.prepare(`INSERT INTO home_view_cursors(user_id,last_viewed_at) VALUES(?,?)
+    ON CONFLICT(user_id) DO UPDATE SET last_viewed_at=MAX(home_view_cursors.last_viewed_at,excluded.last_viewed_at)`)
+    .bind(userId, viewedAt).run();
+  const row = await db.prepare("SELECT last_viewed_at FROM home_view_cursors WHERE user_id=?")
+    .bind(userId).first<CursorRow>();
+  return row?.last_viewed_at ?? viewedAt;
+}
+
+async function fetchHomePage(
+  db: D1Database,
+  userId: number | null,
+  category: string,
+  sort: "recommended" | "newest",
+  offset: number,
+): Promise<IssueRow[]> {
+  const result = await db.prepare(`WITH selected AS (
+      SELECT issue.generation_id,issue.issue_id,issue.cluster_key,issue.title issue_title,
+        issue.category issue_category,issue.updated_at issue_updated_at,issue.summary issue_summary,
+        issue.summary_model issue_model,
+        CASE WHEN EXISTS(SELECT 1 FROM interests interest
+          WHERE interest.user_id=? AND interest.category=issue.category) THEN 1 ELSE 0 END interest_match
+      FROM issue_generation_state state
+      JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
+      WHERE state.singleton=1 AND (?='' OR issue.category=?)
+      ORDER BY CASE WHEN ?='recommended' THEN interest_match ELSE 0 END DESC,
+        issue.updated_at DESC,issue.issue_id DESC
+      LIMIT ? OFFSET ?
+    )
+    SELECT selected.*,
+      article.id article_id,article.url,article.title,article.provider,article.category,
+      article.published_at,article.summary article_summary,article.summary_model article_model,
+      (SELECT COUNT(*) FROM issue_generation_articles related
+        JOIN comments comment ON comment.article_id=related.article_id
+        WHERE related.generation_id=selected.generation_id AND related.cluster_key=selected.cluster_key) comment_count
+    FROM selected
+    JOIN issue_generation_articles link ON link.generation_id=selected.generation_id
+      AND link.cluster_key=selected.cluster_key
+    JOIN articles article ON article.id=link.article_id
+    ORDER BY CASE WHEN ?='recommended' THEN selected.interest_match ELSE 0 END DESC,
+      selected.issue_updated_at DESC,selected.issue_id DESC,article.id ASC`)
+    .bind(userId ?? 0, category, category, sort, HOME_PAGE_SIZE + 1, offset, sort)
+    .all<IssueRow>();
+  return result.results;
+}
+
+function groupHomeRows(rows: IssueRow[], interests: Category[]): HomeIssue[] {
+  const issues = new Map<number, HomeIssue>();
+  for (const row of rows) {
+    let issue = issues.get(row.issue_id);
+    if (!issue) {
+      const recommendationInterest = row.interest_match === 1 ? row.issue_category : null;
+      issue = {
+        id: row.issue_id,
+        title: row.issue_title,
+        category: row.issue_category,
+        updated_at: row.issue_updated_at,
+        summary: row.issue_summary,
+        ai_generated: row.issue_summary !== null,
+        summary_model: row.issue_model,
+        comment_count: row.comment_count,
+        recommendation_interest: interests.includes(row.issue_category) ? recommendationInterest : null,
+        articles: [],
+      };
+      issues.set(issue.id, issue);
+    }
+    issue.articles.push(articleFromRow(row));
+  }
+  return [...issues.values()];
+}
+
+function articleFromRow(row: IssueRow): Article {
+  return {
+    id: row.article_id,
+    url: row.url,
+    title: row.title,
+    provider: row.provider,
+    category: row.category,
+    published_at: row.published_at,
+    summary: row.article_summary,
+    ai_generated: row.article_summary !== null,
+    summary_model: row.article_model,
+  };
+}

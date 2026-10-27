@@ -6,6 +6,28 @@ updated: 2026-10-27
 
 # Progress
 
+## 2026-10-27 — Phase 2 Home cursor/count contract
+
+### Completed
+
+- Added migration `0009_home_view_cursors.sql` for one monotonic last-successful-view timestamp per account; applied only to Wrangler local D1 and verified no pending local migrations.
+- Added typed Home API `GET /v1/home` and authenticated `POST /v1/me/home-view`. Full count queries the active issue generation independently of category filter, pagination, and the existing 150-row `/v1/issues` endpoint. Returned Home cards expose metadata only (never source body), comment count, and recommendation_interest only for selected-interest/category matches.
+- Added tests for >150 total issues vs 20 issue pages, category filtering that does not change count, account cursor isolation, invalid auth/snapshot, and matching recommendation order/reason.
+- API `npm run typecheck` and `npm test` pass (8 files / 84 tests). Local migration list reports no pending migrations.
+
+### Blockers
+
+- None for the API Home contract. Guest-local time and cursor advance after successful first-page response are implemented/tested in the app adapter/core.
+- No remote D1 apply or Worker deploy performed.
+
+### Notes
+
+- Home contract remains parent DEC-010 / API DEC-002. Existing public `/v1/issues` limit and response contract are unchanged.
+
+### Next
+
+- Search section is the next phase. Deploy/API migration only with separate production approval.
+
 ## 2026-10-27 — Figma category production migration and Worker release
 
 ### Completed
