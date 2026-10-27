@@ -17,9 +17,13 @@ async function publicComments(db: D1Database, issueId: number, viewerId: number 
 }
 
 async function header(db: D1Database, issueId: number): Promise<HeaderRow | null> {
-  return db.prepare(`SELECT i.title,i.category,i.updated_at,COUNT(ia.article_id) source_count
+  const issue = await db.prepare(`SELECT i.title,i.category,i.updated_at,COUNT(ia.article_id) source_count
     FROM issues i LEFT JOIN issue_articles ia ON ia.issue_id=i.id WHERE i.id=? GROUP BY i.id`)
     .bind(issueId).first<HeaderRow>();
+  if (!issue) return null;
+  const categories = await db.prepare(`SELECT DISTINCT a.category FROM issue_articles ia JOIN articles a ON a.id=ia.article_id
+    WHERE ia.issue_id=? ORDER BY a.category`).bind(issueId).all<{ category: string }>();
+  return { ...issue, category: categories.results.map(row => row.category).join(" · ") || issue.category };
 }
 
 async function cached(db: D1Database, issueId: number): Promise<AnalysisRow | null> {
@@ -129,10 +133,11 @@ export async function intersection(env: Env, issueId: number, groupA: string, gr
   const b = result.groups.find(group => group.name === groupB);
   if (!a || !b) return null;
   const pair = result.intersections.find(item => pairKey(item.group_a, item.group_b) === pairKey(groupA, groupB));
-  const points = pair?.common_points ?? [];
+  if (!pair) return null;
+  const points = pair.common_points;
   const pages = Math.max(1, Math.ceil(points.length / PAGE_SIZE));
   const safePage = Math.min(Math.max(1, page), pages);
-  return { group_a: groupA, group_b: groupB, common_points: points.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE), divergence: pair?.divergence ?? "두 묶음에서 중요하게 보는 이유가 달라요.", page: safePage, pages, none: points.length === 0 };
+  return { group_a: groupA, group_b: groupB, common_points: points.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE), divergence: pair.divergence, page: safePage, pages, none: points.length === 0 };
 }
 
 export async function requestCorrection(db: D1Database, userId: number, commentId: number, requestedGroup: string | null): Promise<"ok" | "not_found" | "invalid_group"> {
