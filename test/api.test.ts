@@ -24,6 +24,16 @@ function call(path: string, init?: RequestInit, limiter?: HashLimiter): Promise<
   return dispatch(new Request(`https://example.com${path}`, init), limiter);
 }
 
+async function signup(email: string): Promise<string> {
+  const response = await call("/v1/auth/register", {
+    method: "POST",
+    headers: { "CF-Connecting-IP": email },
+    body: JSON.stringify({ email, password: "strong-passphrase-1" }),
+  });
+  expect(response.status).toBe(200);
+  return (await response.json() as { token: string }).token;
+}
+
 beforeAll(() => initializeSchema(env.DB));
 
 describe("Prism Worker API and authentication", () => {
@@ -50,7 +60,19 @@ describe("Prism Worker API and authentication", () => {
     expect(health.status).toBe(200);
     expect(health.headers.get("Cache-Control")).toBe("no-store");
     expect(health.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(await (await call("/v1/categories")).json()).toEqual({ items: ["정치", "경제", "사회", "국제", "IT과학", "문화", "생활", "스포츠"] });
+    expect(await (await call("/v1/categories")).json()).toEqual({ items: ["정치", "사회", "경제", "국제", "환경", "과학·기술", "교육", "문화"] });
+  });
+
+  it("keeps unmapped Figma categories selectable for persisted interests", async () => {
+    const token = await signup("unmapped-interest@example.org");
+    const headers = { Authorization: `Bearer ${token}` };
+    const saved = await call("/v1/me/interests", {
+      method: "PUT", headers, body: JSON.stringify({ items: ["환경", "교육"] }),
+    });
+    expect(saved.status).toBe(200);
+    const savedItems = (await saved.json() as { items: string[] }).items.sort();
+    expect(savedItems).toEqual(["교육", "환경"]);
+    expect((await call("/v1/articles?category=%ED%99%98%EA%B2%BD")).status).toBe(200);
   });
 
   it("restricts CORS and answers preflight", async () => {
@@ -249,7 +271,7 @@ describe("Prism Worker API and authentication", () => {
       expect(await env.DB.prepare("SELECT ip FROM auth_attempts WHERE ip='cron-stale-ip'").first()).toBeNull();
       const record = JSON.parse(String(log.mock.calls[0][0])) as Record<string, unknown>;
       expect(record).toMatchObject({ event: "scheduled_run", status: "ok", sessionsPruned: 1, authAttemptsPruned: 1 });
-      expect(Object.keys(record.categories as object)).toHaveLength(7);
+      expect(Object.keys(record.categories as object)).toHaveLength(6);
       expect(JSON.stringify(record)).not.toContain("cron-cleanup@example.org");
       expect(JSON.stringify(record)).not.toContain("cron-expired-token");
     } finally {

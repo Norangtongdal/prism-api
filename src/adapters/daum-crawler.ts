@@ -16,14 +16,13 @@ const MAX_BODY_DAYS = 30;
 type Section = { category: Category; route: string; label: string };
 const SECTIONS: Section[] = [
   { category: "정치", route: "/politics", label: "정치" },
-  { category: "경제", route: "/economy", label: "경제" },
   { category: "사회", route: "/society", label: "사회" },
+  { category: "경제", route: "/economy", label: "경제" },
   { category: "국제", route: "/world", label: "국제" },
-  { category: "IT과학", route: "/tech", label: "IT/과학" },
+  { category: "과학·기술", route: "/tech", label: "과학·기술" },
   { category: "문화", route: "/culture", label: "문화" },
-  { category: "생활", route: "/life", label: "생활" },
 ];
-export const UNMAPPED_CATEGORIES = ["스포츠"] as const satisfies readonly Category[];
+export const UNMAPPED_CATEGORIES = ["환경", "교육"] as const satisfies readonly Category[];
 export const MAX_EXTERNAL_FETCHES_PER_CRON = 2 + SECTIONS.length * (1 + MAX_ARTICLES_PER_SECTION);
 
 type Rule = { allow: boolean; pattern: string };

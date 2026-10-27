@@ -4,6 +4,7 @@ import issueClustersMigration from "../migrations/0004_issue_clusters.sql?raw";
 import aiSummariesMigration from "../migrations/0005_ai_summaries.sql?raw";
 import atomicIssueGenerationsMigration from "../migrations/0006_atomic_issue_generations.sql?raw";
 import operationsIndexesMigration from "../migrations/0007_operations_indexes.sql?raw";
+import figmaCategoriesMigration from "../migrations/0008_figma_categories.sql?raw";
 
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -19,4 +20,5 @@ export async function initializeSchema(db: D1Database): Promise<void> {
   await db.batch(aiSummariesMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(atomicIssueGenerationsMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(operationsIndexesMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(figmaCategoriesMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 }
