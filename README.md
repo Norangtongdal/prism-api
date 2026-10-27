@@ -89,7 +89,7 @@ Opinion Map uses public issue comments only (deleted and viewer-blocked comments
 
 | Method | Path | Auth | Request / response | Main errors / notes |
 | --- | --- | --- | --- | --- |
-| GET | `/v1/articles/:id/opinion-map?comments_offset=0` | Optional bearer; invalid supplied bearer is 401 | `{state,header,public_comment_count,analyzed_at,groups,comments,has_more_comments,cached}`; each group has id/name/count/percent/core claim/reasons/comment IDs/mine/my comment | `state=insufficient` below 15 with 10-comment pages; `state=unavailable` if no valid cache and generation cannot complete; 400 invalid offset, 404 no mapped issue |
+| GET | `/v1/articles/:id/opinion-map?comments_offset=0` | Optional bearer; invalid supplied bearer is 401 | `{state,header,public_comment_count,analyzed_at,groups,comments,has_more_comments,cached}`; each group has id/name/count/percent/core claim/reasons/comment IDs/mine/my comment | `state=insufficient` below 15 with 20-comment pages; `state=unavailable` if no valid cache and generation cannot complete; 400 invalid offset, 404 no mapped issue |
 | GET | `/v1/articles/:id/opinion-map/intersection?group_a=&group_b=&page=1` | Public | `{group_a,group_b,common_points,divergence,page,pages,none}`; two common points per page | 400 invalid group/page; 404 unknown group pair or missing analysis; no data is not synthesized by keyword rules |
 | POST | `/v1/comments/:id/opinion-map-correction` | Bearer required; comment owner only | `{requested_group: string|null}`; stores `comment_id`, current group, requested group/none in `comment_reports` | 201 stored report; 400 invalid group; 404 if comment is not owned, not mapped, or absent from cache; never reclassifies automatically |
 
