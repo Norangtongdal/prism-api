@@ -3,7 +3,7 @@ import { CATEGORIES } from "../types";
 import { article, records } from "../adapters/db";
 import { listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
-import { blockUser, createComment, deleteComment, editComment, getReplies, listComments, profileStats, reportComment, toggleReaction, aiToneCheckCached, m07Phrases, nextPhrases, suggestionQuestions, tonedRewrite, validReason } from "../adapters/comments";
+import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, blockUser, createComment, deleteComment, editComment, getReplies, listComments, m07Phrases, nextPhrases, profileStats, reportComment, toggleReaction, validReason } from "../adapters/comments";
 import { limitAuth, login, logout, owner, register } from "../adapters/auth";
 import { charCount, emailPattern, validCategory } from "../core/validation";
 
@@ -75,6 +75,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (/^\/v1\/issues\/\d+\/comments$/.test(path)) return ["GET", "POST"].includes(method);
   if (/^\/v1\/comments\/\d+$/.test(path)) return ["PATCH", "DELETE"].includes(method);
   if (/^\/v1\/comments\/\d+\/reactions$/.test(path)) return method === "POST";
+  if (/^\/v1\/comments\/\d+\/replies$/.test(path)) return method === "GET";
   if (/^\/v1\/comments\/\d+\/report$/.test(path)) return method === "POST";
   if (/^\/v1\/users\/\d+\/block$/.test(path)) return method === "POST";
   if (/^\/v1\/users\/\d+\/profile-stats$/.test(path)) return method === "GET";
@@ -110,6 +111,51 @@ async function authRoute(request: Request, env: Env, path: string): Promise<Resp
   return reply(request, env, 200, { token: result.token });
 }
 
+async function articleCommentsRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
+  // Resolve the issue that owns this article, then delegate to the comments adapter.
+  const issueRow = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?")
+    .bind(articleId).first<{ issue_id: number }>();
+  const issueId = issueRow?.issue_id ?? null;
+
+  if (!issueId) {
+    const user = await authenticate(request, env);
+    if (!user) return reply(request, env, 401, { error: "login_required" });
+    return recordRoute(request, env, user, "comments", articleId);
+  }
+
+  const sort = url.searchParams.get("sort") ?? "latest";
+  const user = request.headers.has("Authorization") ? await authenticate(request, env) : null;
+  if (request.headers.has("Authorization") && user === null) return reply(request, env, 401, { error: "login_required" });
+
+  if (request.method === "GET") {
+    if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
+    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse");
+    const withReplies = await Promise.all(items.map(async (c) => ({
+      ...c,
+      replies: (await getReplies(env.DB, c.id, user)).slice(0, 2),
+    })));
+    return reply(request, env, 200, { items: withReplies });
+  }
+
+  if (request.method === "POST") {
+    if (user === null) return reply(request, env, 401, { error: "login_required" });
+    const data = await body(request);
+    const text = typeof data?.body === "string" ? data.body.trim() : "";
+    const parentId = data?.parent_id ?? null;
+    const parsedParentId = parentId !== null ? Number(parentId) : null;
+    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (parsedParentId !== null && (!Number.isSafeInteger(parsedParentId) || parsedParentId <= 0)) return reply(request, env, 400, { error: "invalid_input" });
+    try {
+      const comment = await createComment(env.DB, user, issueId, parsedParentId, text, articleId);
+      return reply(request, env, 201, comment);
+    } catch {
+      return reply(request, env, 400, { error: "invalid_input" });
+    }
+  }
+
+  return reply(request, env, 404, { error: "not_found" });
+}
+
 async function articleRoute(request: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
   if (parts.length === 2) return listArticles(request, env, url);
   const id = Number(parts[2]);
@@ -118,9 +164,7 @@ async function articleRoute(request: Request, env: Env, url: URL, parts: string[
   if (!item) return reply(request, env, 404, { error: "not_found" });
   if (parts.length === 3) return reply(request, env, 200, item);
   if (parts[3] === "perspectives") return listPerspectives(request, env, item.category, id);
-  const user = await authenticate(request, env);
-  if (!user) return reply(request, env, 401, { error: "login_required" });
-  return recordRoute(request, env, user, "comments", id);
+  return articleCommentsRoute(request, env, url, id);
 }
 
 async function listArticles(request: Request, env: Env, url: URL): Promise<Response> {
@@ -215,6 +259,7 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
   const user = request.headers.has("Authorization") ? await authenticate(request, env) : null;
   if (request.headers.has("Authorization") && user === null) return reply(request, env, 401, { error: "login_required" });
   if (request.method === "GET") {
+    if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
     const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse");
     const withReplies = await Promise.all(items.map(async c => ({ ...c, replies: (await getReplies(env.DB, c.id, user)).slice(0, 2) })));
     return reply(request, env, 200, { items: withReplies });
@@ -226,8 +271,15 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
     const parentId = data?.parent_id === null || data?.parent_id === undefined ? null : Number(data.parent_id);
     if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
     if (parentId !== null && (!Number.isSafeInteger(parentId) || parentId <= 0)) return reply(request, env, 400, { error: "invalid_input" });
-    const comment = await createComment(env.DB, user, issueId, parentId, text);
-    return reply(request, env, 201, comment);
+    const article = await env.DB.prepare("SELECT article_id FROM issue_articles WHERE issue_id=? ORDER BY article_id LIMIT 1")
+      .bind(issueId).first<{ article_id: number }>();
+    if (!article) return reply(request, env, 404, { error: "not_found" });
+    try {
+      const comment = await createComment(env.DB, user, issueId, parentId, text, article.article_id);
+      return reply(request, env, 201, comment);
+    } catch {
+      return reply(request, env, 400, { error: "invalid_input" });
+    }
   }
   return reply(request, env, 404, { error: "not_found" });
 }
@@ -235,8 +287,14 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
 async function commentRoute(request: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
   const id = Number(parts[2]);
   if (!Number.isSafeInteger(id)) return reply(request, env, 404, { error: "not_found" });
-  const user = await authenticate(request, env);
-  if (!user) return reply(request, env, 401, { error: "login_required" });
+  const hasAuthorization = request.headers.has("Authorization");
+  const user = hasAuthorization ? await authenticate(request, env) : null;
+  if (hasAuthorization && user === null) return reply(request, env, 401, { error: "login_required" });
+  if (parts[3] === "replies" && request.method === "GET") {
+    const replies = await getReplies(env.DB, id, user);
+    return reply(request, env, 200, { items: replies });
+  }
+  if (user === null) return reply(request, env, 401, { error: "login_required" });
   if (parts[3] === "reactions") {
     const result = await toggleReaction(env.DB, user, id);
     return reply(request, env, 200, result);
@@ -244,9 +302,9 @@ async function commentRoute(request: Request, env: Env, url: URL, parts: string[
   if (parts[3] === "report") {
     const data = await body(request);
     const reason = typeof data?.reason === "string" ? data.reason : "";
-    const note = typeof data?.note === "string" ? data.note : null;
+    const note = typeof data?.note === "string" ? data.note.trim() : null;
     const blockUser = data?.block_user === true;
-    if (!validReason(reason)) return reply(request, env, 400, { error: "invalid_input" });
+    if (!validReason(reason) || (note !== null && charCount(note) > 500)) return reply(request, env, 400, { error: "invalid_input" });
     const ok = await reportComment(env.DB, user, id, reason, note, blockUser);
     if (!ok) return reply(request, env, 404, { error: "not_found" });
     return reply(request, env, 200, { status: "ok" });
@@ -274,12 +332,17 @@ async function userRoute(request: Request, env: Env, url: URL, parts: string[]):
   if (!user) return reply(request, env, 401, { error: "login_required" });
   if (parts[3] === "block") {
     if (id === user) return reply(request, env, 400, { error: "invalid_input" });
-    await blockUser(env.DB, user, id);
+    try { await blockUser(env.DB, user, id); } catch { return reply(request, env, 404, { error: "not_found" }); }
     return reply(request, env, 200, { status: "ok" });
   }
   if (parts[3] === "profile-stats") {
-    const issueId = Number(url.searchParams.get("issue_id") ?? "0");
-    const stats = await profileStats(env.DB, id, Number.isSafeInteger(issueId) ? issueId : 0);
+    const blocked = await env.DB.prepare("SELECT 1 FROM user_blocks WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?)")
+      .bind(user, id, id, user).first();
+    if (blocked) return reply(request, env, 404, { error: "not_found" });
+    const articleId = Number(url.searchParams.get("article_id") ?? "0");
+    if (!Number.isSafeInteger(articleId) || articleId <= 0) return reply(request, env, 400, { error: "invalid_input" });
+    const mapping = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(articleId).first<{ issue_id: number }>();
+    const stats = await profileStats(env.DB, id, mapping?.issue_id ?? 0);
     return reply(request, env, 200, stats);
   }
   return reply(request, env, 404, { error: "not_found" });
@@ -291,14 +354,23 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
   const data = await body(request);
   if (path === "/v1/ai/tone-check") {
     const text = typeof data?.body === "string" ? data.body : "";
-    const result = await aiToneCheckCached(env.DB, text);
+    if (!text.trim() || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    const result = await aiToneCheckCached(env, text);
     return reply(request, env, 200, result);
   }
   if (path === "/v1/ai/toned-rewrite") {
-    return reply(request, env, 200, { result: tonedRewrite(typeof data?.body === "string" ? data.body : "") });
+    const text = typeof data?.body === "string" ? data.body : "";
+    if (!text.trim() || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await aiRewriteOpenRouter(env, text));
   }
   if (path === "/v1/ai/suggestions") {
-    return reply(request, env, 200, { questions: suggestionQuestions(), phrases: nextPhrases(), m07: m07Phrases() });
+    const articleId = data?.article_id;
+    if (!Number.isSafeInteger(articleId) || Number(articleId) <= 0) return reply(request, env, 400, { error: "invalid_input" });
+    const issue = await env.DB.prepare("SELECT i.id issue_id,i.title,i.category FROM issue_articles ia JOIN issues i ON i.id=ia.issue_id WHERE ia.article_id=?")
+      .bind(Number(articleId)).first<{ issue_id: number; title: string; category: string }>();
+    if (!issue) return reply(request, env, 404, { error: "not_found" });
+    const questions = await aiSuggestionsOpenRouter(env, `${issue.category}: ${issue.title}`);
+    return reply(request, env, 200, { ...questions, phrases: nextPhrases(), m07: m07Phrases() });
   }
   return reply(request, env, 404, { error: "not_found" });
 }
@@ -359,7 +431,7 @@ function preflight(request: Request, env: Env): Response {
   const allowed = env.PRISM_CORS_ORIGIN.split(",").map(value => value.trim());
   if (!allowed.includes(origin ?? "")) return reply(request, env, 403, { error: "origin_denied" });
   const response = reply(request, env, 204, null);
-  response.headers.set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
+  response.headers.set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   response.headers.set("Access-Control-Allow-Headers", "Authorization,Content-Type");
   response.headers.set("Access-Control-Max-Age", "600");
   return response;

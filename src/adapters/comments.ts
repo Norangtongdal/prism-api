@@ -1,4 +1,7 @@
 import type { Env } from "../types";
+import { reserveSummaryBudget, settleSummaryBudget } from "./summaries";
+import { generateCommentAI } from "./openrouter";
+import { utcMonth } from "../core/summaries";
 
 export type CommentUser = { id: number; nickname: string };
 export type Comment = {
@@ -7,6 +10,10 @@ export type Comment = {
   parent_id: number | null;
   user_id: number;
   nickname: string;
+  author_id: number;
+  mine: boolean;
+  toned: boolean;
+  deleted: boolean;
   body: string;
   toned_body: string | null;
   created_at: number;
@@ -33,11 +40,12 @@ export async function listComments(
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
   const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
+      EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL) reply_count
     FROM comments c JOIN users u ON u.id=c.user_id
     WHERE (c.issue_id=? OR c.article_id IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) AND cluster_key=(SELECT cluster_key FROM issue_generation_issues WHERE issue_id=? AND generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) LIMIT 1)))
     AND c.parent_id IS NULL`)
-    .bind(issueId, issueId).all<any>();
+    .bind(viewerId ?? -1, issueId, issueId).all<any>();
   let comments = rows.results.map(row => toComment(row, viewerId, blockedIds));
   if (sort === "reactions") {
     comments.sort((a, b) => b.reaction_count - a.reaction_count || b.created_at - a.created_at);
@@ -58,9 +66,10 @@ export async function getReplies(db: D1Database, parentId: number, viewerId: num
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
   const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
+      EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       0 reply_count
     FROM comments c JOIN users u ON u.id=c.user_id
-    WHERE c.parent_id=?`).bind(parentId).all<any>();
+    WHERE c.parent_id=?`).bind(viewerId ?? -1, parentId).all<any>();
   let replies = rows.results.map(row => toComment(row, viewerId, blockedIds));
   if (viewerId !== null) replies = replies.filter(c => !blockedIds.includes(c.user_id));
   replies.sort((a, b) => a.created_at - b.created_at);
@@ -76,12 +85,16 @@ function toComment(row: any, viewerId: number | null, blockedIds: number[]): Com
     parent_id: row.parent_id,
     user_id: row.user_id,
     nickname: nicknameFromEmail(row.email),
+    author_id: row.user_id,
+    mine: viewerId === row.user_id,
+    toned: Boolean(row.toned_body),
+    deleted,
     body: deleted ? "" : row.body,
     toned_body: row.toned_body,
     created_at: row.created_at,
     deleted_at: row.deleted_at,
     reaction_count: row.reaction_count ?? 0,
-    reacted: false,
+    reacted: Boolean(row.reacted),
     reply_count: row.reply_count ?? 0,
     blocked,
   };
@@ -102,17 +115,22 @@ export async function createComment(
   issueId: number,
   parentId: number | null,
   body: string,
+  articleId: number,
 ): Promise<Comment> {
   const now = Math.floor(Date.now() / 1000);
-  await db.prepare(`INSERT INTO comments(user_id,issue_id,parent_id,body,created_at) VALUES(?,?,?,?,?)`)
-    .bind(userId, issueId, parentId, body, now).run();
+  if (parentId !== null) {
+    const parent = await db.prepare("SELECT issue_id,parent_id FROM comments WHERE id=?").bind(parentId).first<{ issue_id: number | null; parent_id: number | null }>();
+    if (!parent || parent.issue_id !== issueId || parent.parent_id !== null) throw new Error("invalid_parent");
+  }
+  await db.prepare(`INSERT INTO comments(user_id,article_id,issue_id,parent_id,body,created_at) VALUES(?,?,?,?,?,?)`)
+    .bind(userId, articleId, issueId, parentId, body, now).run();
   const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.user_id=? AND c.created_at=? ORDER BY c.id DESC LIMIT 1`)
     .bind(userId, now).first<any>();
   return toComment({ ...row, reaction_count: 0, reply_count: 0 }, userId, []);
 }
 
 export async function editComment(db: D1Database, userId: number, commentId: number, body: string): Promise<Comment | null> {
-  const existing = await db.prepare("SELECT user_id FROM comments WHERE id=?").bind(commentId).first<{ user_id: number }>();
+  const existing = await db.prepare("SELECT user_id FROM comments WHERE id=? AND deleted_at IS NULL").bind(commentId).first<{ user_id: number }>();
   if (!existing || existing.user_id !== userId) return null;
   await db.prepare("UPDATE comments SET body=?, toned_body=NULL WHERE id=?").bind(body, commentId).run();
   const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?`).bind(commentId).first<any>();
@@ -156,6 +174,9 @@ export async function reportComment(db: D1Database, userId: number, commentId: n
 }
 
 export async function blockUser(db: D1Database, userId: number, targetId: number): Promise<void> {
+  if (userId === targetId) return;
+  const target = await db.prepare("SELECT 1 FROM users WHERE id=?").bind(targetId).first();
+  if (!target) throw new Error("user_not_found");
   await db.prepare("INSERT OR IGNORE INTO user_blocks(blocker_id,blocked_id,created_at) VALUES(?,?,?)")
     .bind(userId, targetId, Math.floor(Date.now() / 1000)).run();
 }
@@ -175,7 +196,9 @@ export async function profileStats(db: D1Database, userId: number, issueId: numb
   };
 }
 
-// AI helpers: rule-based fallback. OpenRouter integration shares the existing cap ledger.
+// ── AI helpers ──────────────────────────────────────────────────────────────
+// Rule-based fallbacks (no budget required)
+
 export function toneCheck(body: string): { flagged: boolean; reason: string } {
   const banned = ["바보", "멍청", "죽어", "꺼져"];
   const lower = body.toLowerCase();
@@ -209,16 +232,98 @@ export function m07Phrases(): { label: string; text: string }[] {
   ];
 }
 
-export async function aiToneCheckCached(db: D1Database, body: string): Promise<{ flagged: boolean; reason: string; toned: string | null }> {
-  const key = `tone:${body}`;
-  const cached = await db.prepare("SELECT result FROM comment_ai_cache WHERE cache_key=?").bind(key).first<{ result: string }>();
-  if (cached) {
-    try { return JSON.parse(cached.result); } catch {}
-  }
-  const result = toneCheck(body);
-  const toned = result.flagged ? tonedRewrite(body) : null;
-  const payload = { flagged: result.flagged, reason: result.reason, toned };
+async function cacheKey(kind: string, value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${kind}:${hex}`;
+}
+
+async function cached<T>(db: D1Database, key: string): Promise<T | null> {
+  const row = await db.prepare("SELECT result FROM comment_ai_cache WHERE cache_key=?").bind(key).first<{ result: string }>();
+  if (!row) return null;
+  try { return JSON.parse(row.result) as T; } catch { return null; }
+}
+
+async function storeCache(db: D1Database, key: string, kind: string, result: unknown, now: number): Promise<void> {
   await db.prepare("INSERT OR REPLACE INTO comment_ai_cache(cache_key,kind,result,created_at) VALUES(?,?,?,?)")
-    .bind(key, "tone", JSON.stringify(payload), Math.floor(Date.now() / 1000)).run();
-  return payload;
+    .bind(key, kind, JSON.stringify(result), now).run();
+}
+
+async function reserveCommentAI(env: Env, now: number) {
+  return reserveSummaryBudget(env.DB, utcMonth(now), now);
+}
+
+export async function aiToneCheckCached(env: Env, body: string): Promise<{ flagged: boolean; reason: string; toned: string | null; fallback: boolean }> {
+  const db = env.DB;
+  const key = await cacheKey("tone", body);
+  const hit = await cached<{ flagged: boolean; reason: string; toned: string | null; fallback: boolean }>(db, key);
+  if (hit) return hit;
+  const now = Math.floor(Date.now() / 1000);
+  const reservation = await reserveCommentAI(env, now);
+  if (reservation) {
+    const generated = await generateCommentAI(env, body, "comment_check", reservation.amount);
+    if (generated.ok) {
+      const output = generated.output;
+      if ("flagged" in output) {
+        await settleSummaryBudget(db, reservation, generated.costMicros);
+        const result = { flagged: output.flagged, reason: output.flagged ? "공격적인 표현이 포함되어 숨겨졌어요." : "", toned: output.flagged ? output.rewrite ?? null : null, fallback: false };
+        await storeCache(db, key, "tone", result, now);
+        return result;
+      }
+    }
+    await settleSummaryBudget(db, reservation, generated.costMicros);
+  }
+  const rule = toneCheck(body);
+  const result = { flagged: rule.flagged, reason: rule.reason, toned: rule.flagged ? tonedRewrite(body) : null, fallback: true };
+  await storeCache(db, key, "tone", result, now);
+  return result;
+}
+
+export async function aiRewriteOpenRouter(env: Env, body: string): Promise<{ ok: boolean; toned: string | null; fallback: boolean }> {
+  const now = Math.floor(Date.now() / 1000);
+  const key = await cacheKey("rewrite", body);
+  const hit = await cached<{ ok: boolean; toned: string | null; fallback: boolean }>(env.DB, key);
+  if (hit) return hit;
+  const reservation = await reserveCommentAI(env, now);
+  if (!reservation) {
+    const result = { ok: true, toned: tonedRewrite(body), fallback: true };
+    await storeCache(env.DB, key, "rewrite", result, now);
+    return result;
+  }
+  const generated = await generateCommentAI(env, body, "comment_rewrite", reservation.amount);
+  if (!generated.ok) {
+    await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+    const result = { ok: true, toned: tonedRewrite(body), fallback: true };
+    await storeCache(env.DB, key, "rewrite", result, now);
+    return result;
+  }
+  const result = { ok: true, toned: ("rewrite" in generated.output ? generated.output.rewrite : null) ?? tonedRewrite(body), fallback: false };
+  await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+  await storeCache(env.DB, key, "rewrite", result, now);
+  return result;
+}
+
+export async function aiSuggestionsOpenRouter(env: Env, issueContext: string): Promise<{
+  ok: boolean;
+  questions: string[];
+  fallback: boolean;
+}> {
+  const now = Math.floor(Date.now() / 1000);
+  const key = await cacheKey("questions", issueContext);
+  const hit = await cached<{ ok: boolean; questions: string[]; fallback: boolean }>(env.DB, key);
+  if (hit) return hit;
+  const reservation = await reserveCommentAI(env, now);
+  if (reservation) {
+    const generated = await generateCommentAI(env, issueContext, "comment_questions", reservation.amount);
+    await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+    if (generated.ok && "questions" in generated.output) {
+      const result = { ok: true, questions: generated.output.questions, fallback: false };
+      await storeCache(env.DB, key, "questions", result, now);
+      return result;
+    }
+  }
+  const result = { ok: true, questions: suggestionQuestions(), fallback: true };
+  await storeCache(env.DB, key, "questions", result, now);
+  return result;
 }
