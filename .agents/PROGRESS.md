@@ -18,7 +18,7 @@ updated: 2026-10-29
 
 ### Blockers
 
-- No remote D1 migration, Worker deploy, provider call, or production-data operation performed.
+- No remote D1 migration, Worker deploy, provider call, production-data operation, or merge performed in this follow-up.
 - Verification blocker: determine whether provider-side billing enforcement makes the requested `$20/month` a hard cap; current code/test evidence only proves a soft reservation gate and subsequent fail-closed behavior after overage. Do not merge/deploy while claiming a hard cap.
 - Release commit `2557ae4` was merged into `feat/activity` as `962c9ba`; the separate `develop` worktree was not changed.
 
@@ -28,7 +28,7 @@ updated: 2026-10-29
 
 ### Next
 
-- Commits: Activity API `845efd2`; local release integration `962c9ba`. Current follow-up fixes are uncommitted until all checks/review complete. Verify provider-side billing guarantee before merging or describing `$20` as a hard cap; no push/deploy/remote migration/production data operation.
+- Commits: Activity API `845efd2`; local release integration `962c9ba`; Briefing boundary fix `ec5c199`. Verify provider-side billing guarantee before any merge or describing `$20` as a hard cap; no push/deploy/remote migration/production data operation.
 
 ## 2026-10-28 — Phase 5 Comments API completion
 
