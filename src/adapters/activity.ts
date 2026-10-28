@@ -1,0 +1,211 @@
+import type { Article } from "../types";
+import type { PublicIssue } from "./issues";
+import { parseCachedBriefing } from "../core/briefing";
+import { issueIsNew, validateThoughtInput } from "../core/activity";
+
+export type SavedIssue = PublicIssue & { issue_id: number | null; saved_at: number | null; is_new: boolean };
+export type ThoughtRecord = {
+  id: number; issue_id: number | null; article_id: number | null; q1: { kind: "choice" | "custom"; value: string } | null;
+  q2_text: string | null; q3: { kind: "choice" | "custom"; value: string } | null; body: string;
+  created_at: number; updated_at: number; title: string; q1_options: string[]; is_private: true;
+};
+export type ActivityComment = {
+  id: number; issue_id: number | null; article_id: number; parent_id: number | null; issue_title: string; body: string; created_at: number;
+  edited_at: number | null; reaction_count: number; reply_count: number; reacted: boolean;
+};
+
+type IssueRow = {
+  id: number; issue_id: number; title: string; category: string; updated_at: number; summary: string | null;
+  summary_model: string | null; briefing_data: string | null; saved_at: number | null; last_viewed_at: number | null;
+  related_article_ids: string | null;
+  article_id: number | null; url: string | null; article_title: string | null; provider: string | null; article_category: string | null;
+  published_at: string | null; article_summary: string | null; article_model: string | null; comment_count: number;
+};
+
+function articleFromRow(row: IssueRow): Article | null {
+  if (row.article_id === null || row.url === null || row.article_title === null || row.provider === null || row.article_category === null || row.published_at === null) return null;
+  return { id: row.article_id, url: row.url, title: row.article_title, provider: row.provider, category: row.article_category,
+    published_at: row.published_at, summary: row.article_summary, ai_generated: row.article_summary !== null, summary_model: row.article_model };
+}
+
+export async function savedIssues(db: D1Database, userId: number): Promise<SavedIssue[]> {
+  const rows = await db.prepare(`SELECT i.issue_id id,s.issue_id,i.title,i.category,i.updated_at,i.summary,i.summary_model,i.briefing_data,
+      (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=i.category AND related.body IS NOT NULL
+        AND related.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=i.generation_id AND cluster_key=i.cluster_key)
+        ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
+      MAX(s.saved_at) saved_at,h.last_viewed_at,a.id article_id,a.url,a.title article_title,a.provider,a.category article_category,a.published_at,
+      a.summary article_summary,a.summary_model article_model,
+      (SELECT COUNT(*) FROM comments c WHERE c.issue_id=i.issue_id AND c.deleted_at IS NULL) comment_count
+    FROM saved s JOIN issue_generation_state state ON state.singleton=1
+    JOIN issue_generation_issues i ON i.generation_id=state.generation_id AND i.issue_id=s.issue_id
+    LEFT JOIN issue_generation_articles ia ON ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key
+    LEFT JOIN articles a ON a.id=ia.article_id
+    LEFT JOIN home_view_cursors h ON h.user_id=s.user_id
+    WHERE s.user_id=? AND s.issue_id IS NOT NULL GROUP BY i.issue_id,a.id
+    ORDER BY MAX(s.saved_at) DESC,i.updated_at DESC,a.id ASC`).bind(userId).all<IssueRow>();
+  const byIssue = new Map<number, SavedIssue>();
+  const briefingByIssue = new Map<number, string | null>();
+  const relatedIdsByIssue = new Map<number, number[]>();
+  for (const row of rows.results) {
+    let item = byIssue.get(row.id);
+    if (!item) {
+      item = { id: row.id, issue_id: row.issue_id, title: row.title, category: row.category, updated_at: row.updated_at,
+        summary: row.summary, ai_generated: row.summary !== null, summary_model: row.summary_model,
+        comment_count: row.comment_count, recommendation_interest: null, articles: [], briefing: null,
+        saved_at: row.saved_at, is_new: issueIsNew(row.updated_at, row.saved_at, row.last_viewed_at) };
+      byIssue.set(row.id, item);
+      briefingByIssue.set(row.id, row.briefing_data);
+      relatedIdsByIssue.set(row.id, parseSourceIds(row.related_article_ids));
+    }
+    const article = articleFromRow(row);
+    if (article) item.articles.push(article);
+  }
+  for (const item of byIssue.values()) {
+    item.briefing = parseCachedBriefing(briefingByIssue.get(item.id), item.articles.map(article => article.id), relatedIdsByIssue.get(item.id) ?? []);
+  }
+  const legacyRows = await db.prepare(`SELECT s.article_id,s.saved_at,a.url,a.title,a.provider,a.category,a.published_at,a.summary,a.summary_model,a.fetched_at
+    FROM saved s JOIN articles a ON a.id=s.article_id WHERE s.user_id=? AND s.issue_id IS NULL ORDER BY s.saved_at DESC,a.id DESC`)
+    .bind(userId).all<{ article_id: number; saved_at: number | null; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; summary_model: string | null; fetched_at: number }>();
+  const legacy = legacyRows.results.map(row => {
+    const article: Article = { id: row.article_id, url: row.url, title: row.title, provider: row.provider, category: row.category,
+      published_at: row.published_at, summary: row.summary, ai_generated: row.summary !== null, summary_model: row.summary_model };
+    return { id: row.article_id, issue_id: null, title: row.title, category: row.category, updated_at: row.fetched_at,
+      summary: row.summary, ai_generated: row.summary !== null, summary_model: row.summary_model, comment_count: 0,
+      recommendation_interest: null, articles: [article], briefing: null, saved_at: row.saved_at, is_new: false };
+  });
+  return [...byIssue.values(), ...legacy].sort((a, b) => (b.saved_at ?? 0) - (a.saved_at ?? 0));
+}
+
+export async function savedArticles(db: D1Database, userId: number): Promise<Article[]> {
+  const rows = await db.prepare(`SELECT a.id,a.url,a.title,a.provider,a.category,a.published_at,a.summary,a.summary_model
+    FROM saved s JOIN articles a ON a.id=s.article_id WHERE s.user_id=? ORDER BY s.saved_at DESC,a.id DESC`)
+    .bind(userId).all<Article>();
+  return rows.results.map(item => ({ ...item, ai_generated: item.summary !== null }));
+}
+
+export async function toggleSavedIssue(db: D1Database, userId: number, issueId: number, save: boolean): Promise<boolean> {
+  if (!save) {
+    const result = await db.prepare("DELETE FROM saved WHERE user_id=? AND issue_id=?").bind(userId, issueId).run();
+    return (result.meta.changes ?? 0) > 0;
+  }
+  const source = await db.prepare(`SELECT ia.article_id FROM issue_generation_state s JOIN issue_generation_issues i ON i.generation_id=s.generation_id
+    JOIN issue_generation_articles ia ON ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key
+    WHERE s.singleton=1 AND i.issue_id=? ORDER BY ia.article_id LIMIT 1`).bind(issueId).first<{ article_id: number }>();
+  if (!source) return false;
+  const now = Math.floor(Date.now() / 1000);
+  await db.prepare(`INSERT OR IGNORE INTO saved(user_id,article_id,issue_id,saved_at)
+    SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM saved WHERE user_id=? AND issue_id=?)`)
+    .bind(userId, source.article_id, issueId, now, userId, issueId).run();
+  return true;
+}
+
+function safeJsonAnswer(value: string | null): ThoughtRecord["q1"] {
+  if (!value) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const answer = parsed as Record<string, unknown>;
+    return (answer.kind === "choice" || answer.kind === "custom") && typeof answer.value === "string"
+      ? { kind: answer.kind, value: answer.value } : null;
+  } catch { return null; }
+}
+
+export async function listThoughts(db: D1Database, userId: number): Promise<ThoughtRecord[]> {
+  const rows = await db.prepare(`SELECT t.id,t.issue_id,t.article_id,t.q1_json,t.q2_text,t.q3_json,t.body,t.created_at,t.updated_at,
+      COALESCE(i.title,a.title,'') title,i.briefing_data,
+      (SELECT json_group_array(ia.article_id) FROM issue_generation_articles ia WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key) source_article_ids,
+      (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=i.category AND related.body IS NOT NULL
+        AND related.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=i.generation_id AND cluster_key=i.cluster_key)
+        ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids
+      FROM thoughts t
+    LEFT JOIN issue_generation_state state ON state.singleton=1
+    LEFT JOIN issue_generation_issues i ON i.generation_id=state.generation_id AND i.issue_id=t.issue_id
+    LEFT JOIN articles a ON a.id=t.article_id WHERE t.user_id=? ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.id DESC LIMIT 100`)
+    .bind(userId).all<Omit<ThoughtRecord, "q1" | "q3" | "q2_text" | "updated_at" | "q1_options" | "is_private"> & { q1_json: string | null; q2_text: string | null; q3_json: string | null; updated_at: number | null; briefing_data: string | null; source_article_ids: string | null; related_article_ids: string | null }>();
+  return rows.results.map(row => {
+    const briefing = parseCachedBriefing(row.briefing_data, parseSourceIds(row.source_article_ids), parseSourceIds(row.related_article_ids));
+    return { ...row, q1: safeJsonAnswer(row.q1_json), q3: safeJsonAnswer(row.q3_json),
+      q1_options: briefing?.perspectives.map(item => item.keyword) ?? [],
+      updated_at: row.updated_at ?? row.created_at, is_private: true };
+  });
+}
+
+function parseSourceIds(value: string | null): number[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.every(id => Number.isSafeInteger(id) && id > 0) ? parsed as number[] : [];
+  } catch { return []; }
+}
+
+async function thoughtContext(db: D1Database, issueId: number): Promise<{ articleId: number; title: string; keywords: string[] } | null> {
+  const issue = await db.prepare(`SELECT i.title,i.briefing_data,ia.article_id,
+      (SELECT json_group_array(source.article_id) FROM issue_generation_articles source WHERE source.generation_id=i.generation_id AND source.cluster_key=i.cluster_key) source_article_ids,
+      (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=i.category AND related.body IS NOT NULL
+        AND related.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=i.generation_id AND cluster_key=i.cluster_key)
+        ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids
+    FROM issue_generation_state state
+    JOIN issue_generation_issues i ON i.generation_id=state.generation_id
+    JOIN issue_generation_articles ia ON ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key
+    WHERE state.singleton=1 AND i.issue_id=? ORDER BY ia.article_id LIMIT 1`).bind(issueId)
+    .first<{ title: string; briefing_data: string | null; article_id: number; source_article_ids: string | null; related_article_ids: string | null }>();
+  if (!issue) return null;
+  const briefing = parseCachedBriefing(issue.briefing_data, parseSourceIds(issue.source_article_ids), parseSourceIds(issue.related_article_ids));
+  return { articleId: issue.article_id, title: issue.title, keywords: briefing?.perspectives.map(item => item.keyword) ?? [] };
+}
+
+export async function createThought(db: D1Database, userId: number, value: Record<string, unknown>): Promise<ThoughtRecord | "invalid" | "not_found"> {
+  const issueId = value.issue_id;
+  if (!Number.isSafeInteger(issueId) || Number(issueId) <= 0) return "invalid";
+  const context = await thoughtContext(db, Number(issueId));
+  if (!context) return "not_found";
+  const thought = validateThoughtInput(value, Number(issueId), context.keywords);
+  if (!thought) return "invalid";
+  const now = Math.floor(Date.now() / 1000);
+  const result = await db.prepare(`INSERT INTO thoughts(user_id,article_id,issue_id,body,created_at,q1_json,q2_text,q3_json,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?) RETURNING id`)
+    .bind(userId, context.articleId, thought.issue_id, thought.q2_text, now, JSON.stringify(thought.q1), thought.q2_text, JSON.stringify(thought.q3), now)
+    .first<{ id: number }>();
+  const records = await listThoughts(db, userId);
+  return records.find(record => record.id === result?.id) ?? "not_found";
+}
+
+export async function updateThought(db: D1Database, userId: number, thoughtId: number, value: Record<string, unknown>): Promise<ThoughtRecord | "invalid" | "not_found"> {
+  const current = await db.prepare("SELECT issue_id,article_id FROM thoughts WHERE id=? AND user_id=?").bind(thoughtId, userId)
+    .first<{ issue_id: number | null; article_id: number | null }>();
+  if (!current) return "not_found";
+  if (current.issue_id === null && typeof value.body === "string") {
+    if (!value.body.trim() || Array.from(value.body).length > 1000) return "invalid";
+    await db.prepare("UPDATE thoughts SET body=?,updated_at=? WHERE id=? AND user_id=?")
+      .bind(value.body.trim(), Math.floor(Date.now() / 1000), thoughtId, userId).run();
+  } else {
+    if (value.issue_id !== current.issue_id) return "invalid";
+    const context = current.issue_id === null ? null : await thoughtContext(db, current.issue_id);
+    if (!context) return "not_found";
+    const thought = validateThoughtInput(value, current.issue_id!, context.keywords);
+    if (!thought) return "invalid";
+    const now = Math.floor(Date.now() / 1000);
+    await db.prepare(`UPDATE thoughts SET body=?,q1_json=?,q2_text=?,q3_json=?,updated_at=? WHERE id=? AND user_id=?`)
+      .bind(thought.q2_text, JSON.stringify(thought.q1), thought.q2_text, JSON.stringify(thought.q3), now, thoughtId, userId).run();
+  }
+  return (await listThoughts(db, userId)).find(record => record.id === thoughtId) ?? "not_found";
+}
+
+export async function deleteThought(db: D1Database, userId: number, thoughtId: number): Promise<boolean> {
+  const result = await db.prepare("DELETE FROM thoughts WHERE id=? AND user_id=?").bind(thoughtId, userId).run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+export async function myComments(db: D1Database, userId: number): Promise<ActivityComment[]> {
+  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.article_id,c.parent_id,c.body,c.created_at,c.edited_at,a.title article_title,
+      COALESCE(i.title,a.title) issue_title,
+      (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
+      EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
+      (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL) reply_count
+    FROM comments c JOIN articles a ON a.id=c.article_id
+    LEFT JOIN issue_generation_state state ON state.singleton=1
+    LEFT JOIN issue_generation_issues i ON i.generation_id=state.generation_id AND i.issue_id=c.issue_id
+    WHERE c.user_id=? AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.id DESC LIMIT 100`)
+    .bind(userId, userId).all<ActivityComment>();
+  return rows.results;
+}

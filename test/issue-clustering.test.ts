@@ -111,10 +111,28 @@ describe("deterministic issue clustering", () => {
     expect(payload.items[0].articles.every(item => !Object.hasOwn(item, "body"))).toBe(true);
 
     const stableId = payload.items[0].id;
+    const active = await env.DB.prepare(`SELECT i.generation_id,i.cluster_key FROM issue_generation_state state
+      JOIN issue_generation_issues i ON i.generation_id=state.generation_id WHERE state.singleton=1 AND i.issue_id=?`)
+      .bind(stableId).first<{ generation_id: string; cluster_key: string }>();
+    const cached = JSON.stringify({ body: ["기존 출처에 기반한 요약입니다."], unconfirmed: [], perspectives: [], related: [] });
+    await env.DB.prepare("UPDATE issue_generation_issues SET summary=?,summary_model=?,briefing_data=? WHERE generation_id=? AND issue_id=?")
+      .bind("기존 브리핑 요약", "test/model", cached, active!.generation_id, stableId).run();
     await rebuildIssueClusters(env.DB, now + 60);
     const rebuilt = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
     const repeated = await rebuilt.json() as typeof payload;
     expect(repeated.items[0].id).toBe(stableId);
+    let cache = await env.DB.prepare("SELECT summary,summary_model,briefing_data FROM issue_generation_issues WHERE generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) AND issue_id=?")
+      .bind(stableId).first<{ summary: string | null; summary_model: string | null; briefing_data: string | null }>();
+    expect(cache).toMatchObject({ summary: "기존 브리핑 요약", summary_model: "test/model", briefing_data: cached });
+
+    await env.DB.prepare("INSERT INTO articles(id,url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?,?)")
+      .bind(30_201, "https://v.daum.net/v/30201", "정부 새 기후 정책 발표 공동 대응", "Daum", "정치", "2026-10-27T10:00:00+09:00", now + 120,
+        "정부 새 기후 정책 발표 계획은 탄소 배출 감축과 기후 변화 대응 방안을 담았다.", now + 120).run();
+    await rebuildIssueClusters(env.DB, now + 120);
+    cache = await env.DB.prepare("SELECT summary,summary_model,briefing_data FROM issue_generation_issues WHERE generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) AND issue_id=?")
+      .bind(stableId).first<{ summary: string | null; summary_model: string | null; briefing_data: string | null }>();
+    expect(cache).toEqual({ summary: null, summary_model: null, briefing_data: null });
+    await env.DB.prepare("DELETE FROM articles WHERE id=30201").run();
   });
 
   it("keeps the prior public generation after a failed maximum-size rebuild", async () => {

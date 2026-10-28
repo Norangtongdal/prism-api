@@ -2,6 +2,8 @@ export const CATEGORIES = ["정치", "사회", "경제", "국제", "환경", "�
 export type Category = typeof CATEGORIES[number];
 export type Env = Cloudflare.Env;
 export type Article = { id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null };
+export type BriefingPerspective = { name: string; keyword: string; claim: string; evidence: string; alternative: string | null; source_ref: number };
+export type BriefingData = { body: string[]; unconfirmed: string[]; perspectives: BriefingPerspective[]; related: Article[] };
 export type HomeIssue = {
   id: number;
   title: string;

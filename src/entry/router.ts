@@ -8,6 +8,7 @@ import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, m07Phr
 import { limitAuth, login, logout, owner, register } from "../adapters/auth";
 import { charCount, emailPattern, validCategory } from "../core/validation";
 import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
+import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
 
 const MAX_BODY = 8192;
 
@@ -69,16 +70,20 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout"].includes(path)) return method === "POST";
   if (path === "/v1/me/home-view") return method === "POST";
   if (path === "/v1/me/blocks") return method === "GET";
+  if (path === "/v1/me/comments") return method === "GET";
   if (path === "/v1/me/interests") return ["GET", "PUT"].includes(method);
   if (path === "/v1/me/saved") return method === "GET";
+  if (path === "/v1/me/saved-issues") return method === "GET";
   if (path === "/v1/me/thoughts") return ["GET", "POST"].includes(method);
   if (/^\/v1\/articles\/\d+$/.test(path)) return method === "GET";
   if (/^\/v1\/articles\/\d+\/perspectives$/.test(path)) return method === "GET";
   if (/^\/v1\/articles\/\d+\/comments$/.test(path)) return ["GET", "POST"].includes(method);
   if (/^\/v1\/issues\/\d+\/comments$/.test(path)) return ["GET", "POST"].includes(method);
+  if (/^\/v1\/issues\/\d+\/saved$/.test(path)) return ["POST", "DELETE"].includes(method);
   if (/^\/v1\/articles\/\d+\/opinion-map$/.test(path)) return method === "GET";
   if (/^\/v1\/articles\/\d+\/opinion-map\/intersection$/.test(path)) return method === "GET";
   if (/^\/v1\/comments\/\d+\/opinion-map-correction$/.test(path)) return method === "POST";
+  if (/^\/v1\/me\/thoughts\/\d+$/.test(path)) return ["PATCH", "DELETE"].includes(method);
   if (/^\/v1\/comments\/\d+$/.test(path)) return ["PATCH", "DELETE"].includes(method);
   if (/^\/v1\/comments\/\d+\/reactions$/.test(path)) return method === "POST";
   if (/^\/v1\/comments\/\d+\/replies$/.test(path)) return method === "GET";
@@ -266,10 +271,57 @@ async function privateRoute(request: Request, env: Env, url: URL, parts: string[
     const result = await env.DB.prepare("SELECT COUNT(*) AS count FROM user_blocks WHERE blocker_id=?").bind(user).first<{ count: number }>();
     return reply(request, env, 200, { count: result?.count ?? 0 });
   }
-  if (url.pathname === "/v1/me/saved") return savedItems(request, env, user);
+  if (url.pathname === "/v1/me/saved") return reply(request, env, 200, { items: await savedArticles(env.DB, user) });
+  if (url.pathname === "/v1/me/saved-issues") return reply(request, env, 200, { items: await savedIssues(env.DB, user) });
   if (parts[2] === "saved" && parts[3]) return mutateSaved(request, env, user, parts[3]);
-  if (url.pathname === "/v1/me/thoughts") return recordRoute(request, env, user, "thoughts");
+  if (url.pathname === "/v1/me/thoughts") return thoughtsRoute(request, env, user);
+  if (url.pathname.startsWith("/v1/me/thoughts/")) return thoughtRoute(request, env, user, parts[3]);
+  if (url.pathname === "/v1/me/comments") return reply(request, env, 200, { items: await myComments(env.DB, user) });
   return reply(request, env, 404, { error: "not_found" });
+}
+
+async function thoughtsRoute(request: Request, env: Env, user: number): Promise<Response> {
+  if (request.method === "GET") return reply(request, env, 200, { items: await listThoughts(env.DB, user) });
+  const data = await body(request);
+  if (!data) return reply(request, env, 400, { error: "invalid_input" });
+  if ("q2_text" in data || "q3" in data || "issue_id" in data) {
+    const result = await createThought(env.DB, user, data);
+    if (result === "invalid") return reply(request, env, 400, { error: "invalid_input" });
+    if (result === "not_found") return reply(request, env, 404, { error: "not_found" });
+    return reply(request, env, 201, result);
+  }
+  const text = typeof data.body === "string" ? data.body.trim() : "";
+  const articleId = data.article_id === undefined || data.article_id === null ? null : Number(data.article_id);
+  if (!text || charCount(text) > 1000 || (articleId !== null && (!Number.isSafeInteger(articleId) || !await article(env.DB, articleId)))) {
+    return reply(request, env, 400, { error: "invalid_input" });
+  }
+  const mapping = articleId === null ? null : await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(articleId).first<{ issue_id: number }>();
+  const now = Math.floor(Date.now() / 1000);
+  const inserted = await env.DB.prepare(`INSERT INTO thoughts(user_id,article_id,issue_id,body,created_at,updated_at) VALUES(?,?,?,?,?,?) RETURNING id`)
+    .bind(user, articleId, mapping?.issue_id ?? null, text, now, now).first<{ id: number }>();
+  const record = (await listThoughts(env.DB, user)).find(item => item.id === inserted?.id);
+  return record ? reply(request, env, 200, record) : reply(request, env, 500, { error: "internal_error" });
+}
+
+async function thoughtRoute(request: Request, env: Env, user: number, rawId: string): Promise<Response> {
+  const id = Number(rawId);
+  if (!Number.isSafeInteger(id) || id <= 0) return reply(request, env, 404, { error: "not_found" });
+  if (request.method === "DELETE") return await deleteThought(env.DB, user, id)
+    ? reply(request, env, 200, { status: "ok" }) : reply(request, env, 404, { error: "not_found" });
+  const data = await body(request);
+  if (!data) return reply(request, env, 400, { error: "invalid_input" });
+  const result = await updateThought(env.DB, user, id, data);
+  if (result === "invalid") return reply(request, env, 400, { error: "invalid_input" });
+  if (result === "not_found") return reply(request, env, 404, { error: "not_found" });
+  return reply(request, env, 200, result);
+}
+
+async function issueSavedRoute(request: Request, env: Env, issueId: number): Promise<Response> {
+  const user = await authenticate(request, env);
+  if (!user) return reply(request, env, 401, { error: "login_required" });
+  const result = await toggleSavedIssue(env.DB, user, issueId, request.method === "POST");
+  if (request.method === "POST" && !result) return reply(request, env, 404, { error: "not_found" });
+  return reply(request, env, 200, { items: await savedIssues(env.DB, user) });
 }
 
 async function homeRoute(request: Request, env: Env, url: URL): Promise<Response> {
@@ -463,17 +515,13 @@ async function interestsRoute(request: Request, env: Env, user: number): Promise
 async function mutateSaved(request: Request, env: Env, user: number, rawId: string): Promise<Response> {
   const id = Number(rawId);
   if (!Number.isSafeInteger(id) || !await article(env.DB, id)) return reply(request, env, 404, { error: "not_found" });
-  const sql = request.method === "DELETE"
-    ? "DELETE FROM saved WHERE user_id=? AND article_id=?"
-    : "INSERT OR IGNORE INTO saved(user_id,article_id) VALUES(?,?)";
-  await env.DB.prepare(sql).bind(user, id).run();
-  return savedItems(request, env, user);
-}
-
-async function savedItems(request: Request, env: Env, user: number): Promise<Response> {
-  const sql = "SELECT a.id,a.url,a.title,a.provider,a.category,a.published_at,a.summary,a.summary_model FROM saved s JOIN articles a ON a.id=s.article_id WHERE s.user_id=? ORDER BY a.id DESC";
-  const result = await env.DB.prepare(sql).bind(user).all<Record<string, unknown>>();
-  return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
+  if (request.method === "DELETE") await env.DB.prepare("DELETE FROM saved WHERE user_id=? AND article_id=?").bind(user, id).run();
+  else {
+    const mapping = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(id).first<{ issue_id: number }>();
+    await env.DB.prepare("INSERT OR IGNORE INTO saved(user_id,article_id,issue_id,saved_at) VALUES(?,?,?,?)")
+      .bind(user, id, mapping?.issue_id ?? null, Math.floor(Date.now() / 1000)).run();
+  }
+  return reply(request, env, 200, { items: await savedArticles(env.DB, user) });
 }
 
 export async function handle(request: Request, env: Env): Promise<Response> {
@@ -489,6 +537,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (path === "/v1/auth/register" || path === "/v1/auth/login") return authRoute(request, env, path);
   if (path === "/v1/articles") return articleRoute(request, env, url, ["v1", "articles"]);
   if (path.startsWith("/v1/articles/")) return articleRoute(request, env, url, path.split("/").filter(Boolean));
+  if (/^\/v1\/issues\/\d+\/saved$/.test(path)) return issueSavedRoute(request, env, Number(path.split("/")[3]));
   if (/^\/v1\/issues\/\d+\/comments$/.test(path)) return issueCommentsRoute(request, env, url, path.split("/").filter(Boolean));
   if (/^\/v1\/comments\/\d+/.test(path)) return commentRoute(request, env, url, path.split("/").filter(Boolean));
   if (/^\/v1\/users\/\d+\/(block|profile-stats)$/.test(path)) return userRoute(request, env, url, path.split("/").filter(Boolean));

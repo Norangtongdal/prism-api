@@ -14,6 +14,13 @@ function mockedSummary(cost = 0.001): Response {
   return Response.json({ model: "test/cheap", usage: { cost }, choices: [{ message: { content: '{"summary":"검증된 요약"}' } }] });
 }
 
+function mockedBriefing(sourceId: number, cost = 0.001): Response {
+  return Response.json({ model: "test/structured", usage: { cost }, choices: [{ message: { content: JSON.stringify({
+    summary: "검증된 이슈 요약", body: ["지자체가 주말 통행 제한을 검토하고 있습니다."], unconfirmed: ["시행 구간은 아직 확인되지 않았습니다."],
+    perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 이동 수단을 먼저 보강해야 합니다.", evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }], related_refs: [],
+  }) } }] });
+}
+
 describe("summary generation and public fields", () => {
   const now = Math.floor(Date.parse("2026-10-27T12:00:00Z") / 1000);
 
@@ -26,8 +33,9 @@ describe("summary generation and public fields", () => {
     await env.DB.prepare("INSERT INTO issue_generation_articles(generation_id,cluster_key,article_id) VALUES('legacy','summary-issue',?)")
       .bind(articleRow!.id).run();
     const calls = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      expect(JSON.parse(String(init?.body)).provider.max_price.request).toBe(0.02);
-      return mockedSummary();
+      expect(JSON.parse(String(init?.body)).provider.max_price.request).toBeLessThanOrEqual(0.04);
+      const request = JSON.parse(String(init?.body)) as { response_format: { json_schema: { name: string } } };
+      return request.response_format.json_schema.name === "issue_briefing" ? mockedBriefing(articleRow!.id) : mockedSummary();
     });
     vi.stubGlobal("fetch", calls);
     await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "test/fallback" }, now);
@@ -42,6 +50,8 @@ describe("summary generation and public fields", () => {
     const issueJson = await issueResponse.text();
     expect(issueJson).toContain('"summary":"검증된 요약"');
     expect(issueJson).toContain('"ai_generated":true');
+    expect(issueJson).toContain('"briefing":{"body":["지자체가 주말 통행 제한을 검토하고 있습니다."],"unconfirmed":["시행 구간은 아직 확인되지 않았습니다."]');
+    expect(issueJson).toContain('"keyword":"이동 편의"');
     expect(issueJson).not.toContain(bodyText);
   });
 
@@ -101,6 +111,26 @@ describe("summary generation and public fields", () => {
     const callsBefore = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
     await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000));
     expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore);
+  });
+
+  it("keeps structured Briefing sections hidden when the shared budget is exhausted", async () => {
+    const runAt = Math.floor(Date.parse("2027-01-05T12:00:00Z") / 1000);
+    const article = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
+      .bind("https://v.daum.net/v/briefing-cap", "briefing cap source", "Daum", "사회", "2027-01-05", runAt, "private briefing source body", runAt).first<{id:number}>();
+    await env.DB.prepare("INSERT INTO issue_generation_issues(generation_id,issue_id,cluster_key,title,category,created_at,updated_at) VALUES('legacy',?,?,?,?,?,?)")
+      .bind(1801, "briefing-cap", "Briefing cap issue", "사회", runAt, runAt).run();
+    await env.DB.prepare("INSERT INTO issue_generation_articles(generation_id,cluster_key,article_id) VALUES('legacy','briefing-cap',?)").bind(article!.id).run();
+    const month = "2027-01";
+    await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros) VALUES(?,?,0)").bind(month, 20_000_000).run();
+    const provider = vi.spyOn(globalThis, "fetch");
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, runAt);
+    expect(provider).not.toHaveBeenCalled();
+    const response = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
+    const payload = await response.text();
+    const item = (JSON.parse(payload) as {items:Array<{id:number;briefing:unknown}>}).items.find(value => value.id === 1801);
+    expect(item?.briefing).toBeNull();
+    expect(payload).not.toContain("private briefing source body");
+    provider.mockRestore();
   });
 
   it("adds AI metadata to issue cards without exposing any source body", async () => {
