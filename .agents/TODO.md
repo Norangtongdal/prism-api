@@ -8,7 +8,7 @@ updated: 2026-10-29
 
 ## High Priority
 
-- [ ] Remote D1 migrations `0009_home_view_cursors.sql`–`0012_comments_edited_at.sql` remain unapplied; apply only with explicit approval, verified backup, and rehearsed FK/data checks.
+- [ ] Remote D1 migrations `0009_home_view_cursors.sql`–`0014_activity_briefing.sql` remain unapplied; apply only with explicit approval, verified backup, and rehearsed FK/data checks.
 - [ ] Decide unsafe-link allowed domains, accumulated-report auto-hide thresholds, and report-result notifications; no Figma policy is specified.
 - [ ] Implement Settings block-list route after the Settings phase; Phase 5 currently exposes only the authenticated block count and server filtering.
 - [ ] Generate Opinion Map groups in Phase 6; until groups exist, diverse comment sort falls back to latest.
