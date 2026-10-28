@@ -17,7 +17,7 @@ updated: 2026-10-29
 ### Blockers
 
 - No remote D1 migration, Worker deploy, provider call, or production-data operation performed.
-- Release commit `2557ae4` remains in its separate `develop` worktree; feature-branch integration not yet attempted.
+- Release commit `2557ae4` was merged into `feat/activity` as `962c9ba`; the separate `develop` worktree was not changed.
 
 ### Notes
 
@@ -25,7 +25,7 @@ updated: 2026-10-29
 
 ### Next
 
-- Re-run final review/tests, make repository checkpoint commit, then assess safe local integration of the release commit without altering the release worktree.
+- Commits: Activity API `845efd2`; local release integration `962c9ba`. No push/deploy or remote migration; no production data operation.
 
 ## 2026-10-28 — Phase 5 Comments API completion
 
