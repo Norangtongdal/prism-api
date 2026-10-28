@@ -100,6 +100,7 @@ describe("Activity and M01 private records", () => {
     const payload = { issue_id: issueId, q1: { kind: "choice", value: "이동 편의" }, q2_text: "대체 이동 수단을 함께 검토해야 해요.", q3: { kind: "custom", value: "주말 장보기 동선" } };
     expect((await call("/v1/me/thoughts", { method: "POST", headers: auth(owner.token), body: JSON.stringify({ ...payload, q2_text: "x".repeat(501) }) })).status).toBe(400);
     expect((await call("/v1/me/thoughts", { method: "POST", headers: auth(owner.token), body: JSON.stringify({ ...payload, q1: { kind: "choice", value: "없는 관점" } }) })).status).toBe(400);
+    expect((await call("/v1/me/thoughts", { method: "POST", headers: auth(owner.token), body: JSON.stringify({ ...payload, q3: { kind: "custom", value: "x".repeat(121) } }) })).status).toBe(400);
     const skippedQ1 = await call("/v1/me/thoughts", { method: "POST", headers: auth(owner.token), body: JSON.stringify({ ...payload, q1: null }) });
     expect(skippedQ1.status).toBe(201);
     const skippedList = await call("/v1/me/thoughts", { headers: auth(owner.token) });
@@ -110,9 +111,12 @@ describe("Activity and M01 private records", () => {
     expect(thought).toMatchObject({ issue_id: issueId, title: "주말 통행 제한 이슈", q1: { value: "이동 편의" }, q3: { value: "주말 장보기 동선" }, is_private: true });
     const other = await signup("activity-thought-other@example.org");
     expect((await call(`/v1/me/thoughts/${thought.id}`, { method: "PATCH", headers: auth(other.token), body: JSON.stringify(payload) })).status).toBe(404);
-    const updated = await call(`/v1/me/thoughts/${thought.id}`, { method: "PATCH", headers: auth(owner.token), body: JSON.stringify({ ...payload, q2_text: "수정된 이유" }) });
+    const customEdit = { ...payload, q2_text: "수정된 이유", q3: { kind: "custom", value: "수정된 직접 입력 우려" } };
+    const updated = await call(`/v1/me/thoughts/${thought.id}`, { method: "PATCH", headers: auth(owner.token), body: JSON.stringify(customEdit) });
     expect(updated.status).toBe(200);
-    expect((await updated.json() as { q2_text: string; updated_at: number }).q2_text).toBe("수정된 이유");
+    expect((await updated.json() as { q2_text: string; q3: { kind: string; value: string }; updated_at: number })).toMatchObject({
+      q2_text: "수정된 이유", q3: { kind: "custom", value: "수정된 직접 입력 우려" },
+    });
     expect((await call(`/v1/me/thoughts/${thought.id}`, { method: "DELETE", headers: auth(other.token) })).status).toBe(404);
     expect((await call(`/v1/me/thoughts/${thought.id}`, { method: "DELETE", headers: auth(owner.token) })).status).toBe(200);
     const listed = await call("/v1/me/thoughts", { headers: auth(owner.token) });

@@ -47,7 +47,7 @@ async function issueTargets(db: D1Database): Promise<IssueTarget[]> {
     ORDER BY i.updated_at DESC LIMIT ?`).bind(MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
   return Promise.all(rows.results.map(async issue => {
     const [sources, related] = await Promise.all([
-      db.prepare(`SELECT a.id,a.title,a.provider,substr(a.body,1,3000) body FROM issue_generation_articles ia
+      db.prepare(`SELECT a.id,a.title,a.provider,substr(a.body,1,2000) body FROM issue_generation_articles ia
         JOIN articles a ON a.id=ia.article_id WHERE ia.generation_id=? AND ia.cluster_key=? AND a.body IS NOT NULL
         ORDER BY a.id LIMIT 4`).bind(issue.generation_id, issue.cluster_key).all<IssueSource>(),
       db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles a
@@ -75,6 +75,11 @@ async function generateArticleSummary(env: Env, target: Target, month: string, n
     console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", reason: result.kind }));
     return "skipped";
   }
+  if (result.costMicros > reservation.amount) {
+    await settleSummaryBudget(env.DB, reservation, result.costMicros);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", reason: "provider_cost_exceeded_reservation" }));
+    return "skipped";
+  }
   await env.DB.prepare("UPDATE articles SET summary=?,summary_model=? WHERE id=? AND summary IS NULL")
     .bind(result.result.summary, result.result.model, target.id).run();
   await settleSummaryBudget(env.DB, reservation, result.costMicros);
@@ -97,6 +102,11 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
   if (!generated.ok) {
     await settleSummaryBudget(env.DB, reservation, generated.costMicros);
     console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", reason: generated.kind }));
+    return "skipped";
+  }
+  if (generated.costMicros > reservation.amount) {
+    await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", reason: "provider_cost_exceeded_reservation" }));
     return "skipped";
   }
   const relatedIds = new Set(generated.output.related_refs);
