@@ -11,11 +11,13 @@ type Stored = OpinionMapDraft & { groups: OpinionMapGroup[] };
 const PAGE_SIZE = 2;
 const SHORTAGE_COMMENT_PAGE_SIZE = 20;
 const MAX_ANALYSIS_INPUT_BYTES = 48_000;
+// Bound unauthenticated Opinion Map comment reads to avoid unbounded D1/memory/CPU use.
+const MAX_PUBLIC_COMMENTS = 200;
 
 async function publicComments(db: D1Database, issueId: number, viewerId: number | null): Promise<CommentRow[]> {
   const blocked = viewerId === null ? "" : "AND c.user_id NOT IN (SELECT blocked_id FROM user_blocks WHERE blocker_id=?)";
-  const statement = db.prepare(`SELECT c.id,c.user_id,c.body,c.created_at FROM comments c WHERE c.issue_id=? AND c.deleted_at IS NULL ${blocked} ORDER BY c.created_at DESC,c.id DESC`);
-  return (viewerId === null ? await statement.bind(issueId).all<CommentRow>() : await statement.bind(issueId, viewerId).all<CommentRow>()).results;
+  const statement = db.prepare(`SELECT c.id,c.user_id,c.body,c.created_at FROM comments c WHERE c.issue_id=? AND c.deleted_at IS NULL ${blocked} ORDER BY c.created_at DESC,c.id DESC LIMIT ?`);
+  return (viewerId === null ? await statement.bind(issueId, MAX_PUBLIC_COMMENTS).all<CommentRow>() : await statement.bind(issueId, viewerId, MAX_PUBLIC_COMMENTS).all<CommentRow>()).results;
 }
 
 async function header(db: D1Database, issueId: number): Promise<HeaderRow | null> {
