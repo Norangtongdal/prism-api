@@ -12,11 +12,14 @@ updated: 2026-10-29
 
 - Migration `0014_activity_briefing.sql` adds issue IDs/structured private answers and backfills mapped legacy saved/thought rows while preserving `article_id`. Local D1 reports no pending migrations and `PRAGMA table_info` confirms the new columns; no remote migration was run.
 - Added owner-scoped issue-saved and private-thought CRUD, own-comment list, strict thought/Briefing validation, structured Briefing generation from server-side source bodies only, and shared monthly `$20` ledger/cache behavior. Old article save endpoints still return only explicitly saved Article rows; new issue cards use `/v1/me/saved-issues`.
-- Cache reuse across issue generations now requires exact source article ID set equality; persisted cache responses validate current source IDs and current related-candidate IDs. API typecheck and Vitest pass: 12 files / 106 tests; `npm audit --audit-level=low` reports zero vulnerabilities.
+- Cache reuse across issue generations now requires exact source article ID set equality; persisted cache responses validate current source IDs and current related-candidate IDs. API typecheck and Vitest pass: 12 files / 110 tests; `npm audit --audit-level=low` reports zero vulnerabilities.
+- Follow-up no-ship claims: Q3 custom was already accepted by the validator; POST/PATCH custom Q3 and over-limit rejection are now regression-tested. Comment edit/delete routes were already comment-ID scoped; the app helper no longer takes a dummy article ID and has a route test. Briefing prompts use untrusted JSON without closable text fences, cap source excerpts, and reject oversized serialized JSON rather than truncate it.
+- Cost review confirms the D1 ledger serializes one reservation, charges reported actual usage, discards results above reservation, and blocks later reservations. The `$20` amount is **not a proven hard provider billing cap** because `max_price.request` is only a routing filter. Provider-side billing enforcement is unverified. No further merge/deploy/remote action is performed in this follow-up.
 
 ### Blockers
 
 - No remote D1 migration, Worker deploy, provider call, or production-data operation performed.
+- Verification blocker: determine whether provider-side billing enforcement makes the requested `$20/month` a hard cap; current code/test evidence only proves a soft reservation gate and subsequent fail-closed behavior after overage. Do not merge/deploy while claiming a hard cap.
 - Release commit `2557ae4` was merged into `feat/activity` as `962c9ba`; the separate `develop` worktree was not changed.
 
 ### Notes
@@ -25,7 +28,7 @@ updated: 2026-10-29
 
 ### Next
 
-- Commits: Activity API `845efd2`; local release integration `962c9ba`. No push/deploy or remote migration; no production data operation.
+- Commits: Activity API `845efd2`; local release integration `962c9ba`. Current follow-up fixes are uncommitted until all checks/review complete. Verify provider-side billing guarantee before merging or describing `$20` as a hard cap; no push/deploy/remote migration/production data operation.
 
 ## 2026-10-28 — Phase 5 Comments API completion
 
