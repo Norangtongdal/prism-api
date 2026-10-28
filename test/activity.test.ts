@@ -70,6 +70,12 @@ describe("Activity and M01 private records", () => {
     expect(first).toHaveLength(1);
     expect(first[0]).toMatchObject({ id: issueId, issue_id: issueId, is_new: true, articles: expect.any(Array) });
     expect(first[0].saved_at).toBeGreaterThan(0);
+    const otherOwner = await signup("activity-save-other@example.org");
+    const otherSaved = await call("/v1/me/saved-issues", { headers: auth(otherOwner.token) });
+    expect((await otherSaved.json() as { items: unknown[] }).items).toEqual([]);
+    await call(`/v1/issues/${issueId}/saved`, { method: "DELETE", headers: auth(otherOwner.token) });
+    const ownerStillSaved = await call("/v1/me/saved-issues", { headers: auth(owner.token) });
+    expect((await ownerStillSaved.json() as { items: unknown[] }).items).toHaveLength(1);
     await env.DB.prepare("INSERT OR REPLACE INTO home_view_cursors(user_id,last_viewed_at) VALUES(?,?)").bind(owner.id, first[0].saved_at + 60).run();
     const viewed = await call("/v1/me/saved-issues", { headers: auth(owner.token) });
     expect((await viewed.json() as { items: Array<{ is_new: boolean }> }).items[0].is_new).toBe(false);
