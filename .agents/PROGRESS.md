@@ -1,10 +1,31 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-28
+updated: 2026-10-29
 ---
 
 # Progress
+
+## 2026-10-29 — Activity, M01, structured Briefing on `feat/activity`
+
+### Completed
+
+- Migration `0014_activity_briefing.sql` adds issue IDs/structured private answers and backfills mapped legacy saved/thought rows while preserving `article_id`. Local D1 reports no pending migrations and `PRAGMA table_info` confirms the new columns; no remote migration was run.
+- Added owner-scoped issue-saved and private-thought CRUD, own-comment list, strict thought/Briefing validation, structured Briefing generation from server-side source bodies only, and shared monthly `$20` ledger/cache behavior. Old article save endpoints still return only explicitly saved Article rows; new issue cards use `/v1/me/saved-issues`.
+- Cache reuse across issue generations now requires exact source article ID set equality; persisted cache responses validate current source IDs and current related-candidate IDs. API typecheck and Vitest pass: 12 files / 106 tests; `npm audit --audit-level=low` reports zero vulnerabilities.
+
+### Blockers
+
+- No remote D1 migration, Worker deploy, provider call, or production-data operation performed.
+- Release commit `2557ae4` remains in its separate `develop` worktree; feature-branch integration not yet attempted.
+
+### Notes
+
+- Customer value: [Assumption] GIST student returning to a course-related issue to find saved items, comments, and private thoughts; [Assumption] noncommercial, incremental payment `$0`, no price anchor; [Risk] time-saving baseline unmeasured. No savings estimate is claimed.
+
+### Next
+
+- Re-run final review/tests, make repository checkpoint commit, then assess safe local integration of the release commit without altering the release worktree.
 
 ## 2026-10-28 — Phase 5 Comments API completion
 

@@ -1,12 +1,34 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-28
-decision_count: 3
-decisions: [DEC-003, DEC-002, DEC-001]
+updated: 2026-10-29
+decision_count: 4
+decisions: [DEC-004, DEC-003, DEC-002, DEC-001]
 ---
 
 # Decisions
+
+## DEC-004 — Add issue-level saved API without changing article contract
+
+- **Date**: 2026-10-29
+- **Status**: Active
+
+### Context
+
+Activity needs issue-level saved cards and M01 records keyed to issue IDs. Existing `/v1/me/saved` and article mutation routes are consumed under an article contract; returning issue-shaped rows there would silently break existing clients. Issue-generation cache data also references concrete article sources.
+
+### Decision
+
+Keep `/v1/me/saved` and `/v1/me/saved/:article_id` as `{items: Article[]}` with only explicitly saved article rows. Add authenticated `/v1/me/saved-issues` for issue cards and keep `/v1/issues/:id/saved` issue-scoped. Reuse prior issue summary/Briefing cache only when old and new source article ID sets match exactly; otherwise leave new-generation cache fields null.
+
+### Consequences
+
+Activity clients use the additive issue-level endpoint; legacy article API semantics remain stable. Changed issue source sets regenerate under the existing monthly shared budget. Migration 0014 remains local/test-only until separate approval.
+
+### Alternatives
+
+- Replace the old saved response with issue cards: rejected because it breaks the existing article API contract.
+- Reuse cache by `cluster_key` alone: rejected because source references may be stale after source membership changes.
 
 ## DEC-002 — Phase 2 홈 account cursor 및 전체 이슈 집계
 

@@ -1,6 +1,6 @@
-import { generateSummary } from "./openrouter";
+import { generateIssueBriefingAI, generateSummary } from "./openrouter";
 import { utcMonth } from "../core/summaries";
-import type { Env } from "../types";
+import type { Article, BriefingData, Env } from "../types";
 
 const MONTHLY_CAP_MICROS = 20_000_000;
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
@@ -10,7 +10,9 @@ const MAX_SUMMARIES_PER_RUN = 4;
 
 type Reservation = { month: string; amount: number; id: string };
 type Target = { id: number; body: string };
-type IssueTarget = { id: number; generation_id: string; body: string };
+type IssueSource = { id: number; title: string; provider: string; body: string };
+type IssueCandidate = Article;
+type IssueTarget = { id: number; generation_id: string; cluster_key: string; title: string; category: string; sources: IssueSource[]; related: IssueCandidate[] };
 
 export async function reserveSummaryBudget(db: D1Database, month: string, nowSeconds: number): Promise<Reservation | null> {
   await db.prepare("INSERT OR IGNORE INTO summary_budget(month) VALUES(?)").bind(month).run();
@@ -37,45 +39,73 @@ async function articleTargets(db: D1Database): Promise<Target[]> {
 }
 
 async function issueTargets(db: D1Database): Promise<IssueTarget[]> {
-  const rows = await db.prepare(`SELECT i.issue_id id,i.generation_id,(SELECT group_concat(selected.content,char(10)) FROM (
-      SELECT a.title || ': ' || substr(a.body,1,3000) content FROM issue_generation_articles ia
-      JOIN articles a ON a.id=ia.article_id WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL ORDER BY a.id LIMIT 4
-    ) selected) body FROM issue_generation_state state JOIN issue_generation_issues i ON i.generation_id=state.generation_id
-    WHERE state.singleton=1 AND i.summary IS NULL
-    AND EXISTS(SELECT 1 FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
-      WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL)
-    ORDER BY i.updated_at DESC LIMIT ?`)
-    .bind(MAX_SUMMARIES_PER_RUN).all<IssueTarget>();
-  return rows.results;
+  const rows = await db.prepare(`SELECT i.issue_id id,i.generation_id,i.cluster_key,i.title,i.category
+    FROM issue_generation_state state JOIN issue_generation_issues i ON i.generation_id=state.generation_id
+    WHERE state.singleton=1 AND i.briefing_data IS NULL
+      AND EXISTS(SELECT 1 FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
+        WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL)
+    ORDER BY i.updated_at DESC LIMIT ?`).bind(MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
+  return Promise.all(rows.results.map(async issue => {
+    const [sources, related] = await Promise.all([
+      db.prepare(`SELECT a.id,a.title,a.provider,substr(a.body,1,3000) body FROM issue_generation_articles ia
+        JOIN articles a ON a.id=ia.article_id WHERE ia.generation_id=? AND ia.cluster_key=? AND a.body IS NOT NULL
+        ORDER BY a.id LIMIT 4`).bind(issue.generation_id, issue.cluster_key).all<IssueSource>(),
+      db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles a
+        WHERE a.category=? AND a.body IS NOT NULL AND a.id NOT IN
+          (SELECT article_id FROM issue_generation_articles WHERE generation_id=? AND cluster_key=?)
+        ORDER BY a.fetched_at DESC,a.id DESC LIMIT 8`).bind(issue.category, issue.generation_id, issue.cluster_key).all<Omit<Article, "ai_generated">>(),
+    ]);
+    return { ...issue, sources: sources.results, related: related.results.map(item => ({ ...item, ai_generated: item.summary !== null })) };
+  }));
 }
 
-async function generateAndStore(env: Env, target: Target | IssueTarget, table: "articles" | "issues", month: string, nowSeconds: number): Promise<"generated" | "skipped" | "budget_cap"> {
+async function generateArticleSummary(env: Env, target: Target, month: string, nowSeconds: number): Promise<"generated" | "skipped" | "budget_cap"> {
   const reservation = await reserveSummaryBudget(env.DB, month, nowSeconds);
   if (!reservation) return "budget_cap";
-  const kind = table === "articles" ? "article" : "issue";
   let result: Awaited<ReturnType<typeof generateSummary>>;
   try {
-    result = await generateSummary(env, target.body, kind, reservation.amount);
+    result = await generateSummary(env, target.body, "article", reservation.amount);
   } catch {
     await settleSummaryBudget(env.DB, reservation, null);
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind, reason: "provider_failure" }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", reason: "provider_failure" }));
     return "skipped";
   }
   if (!result.ok) {
     await settleSummaryBudget(env.DB, reservation, result.costMicros);
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind, reason: result.kind }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", reason: result.kind }));
     return "skipped";
   }
-  if (table === "articles") {
-    await env.DB.prepare("UPDATE articles SET summary=?,summary_model=? WHERE id=? AND summary IS NULL")
-      .bind(result.result.summary, result.result.model, target.id).run();
-  } else {
-    const issue = target as IssueTarget;
-    await env.DB.prepare(`UPDATE issue_generation_issues SET summary=?,summary_model=?
-      WHERE generation_id=? AND issue_id=? AND summary IS NULL`)
-      .bind(result.result.summary, result.result.model, issue.generation_id, issue.id).run();
-  }
+  await env.DB.prepare("UPDATE articles SET summary=?,summary_model=? WHERE id=? AND summary IS NULL")
+    .bind(result.result.summary, result.result.model, target.id).run();
   await settleSummaryBudget(env.DB, reservation, result.costMicros);
+  return "generated";
+}
+
+async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string, nowSeconds: number): Promise<"generated" | "skipped" | "budget_cap"> {
+  const reservation = await reserveSummaryBudget(env.DB, month, nowSeconds);
+  if (!reservation) return "budget_cap";
+  const input = JSON.stringify({ issue: { id: issue.id, title: issue.title, category: issue.category }, sources: issue.sources,
+    related_candidates: issue.related.map(({ id, title, provider }) => ({ id, title, provider })) });
+  let generated: Awaited<ReturnType<typeof generateIssueBriefingAI>>;
+  try {
+    generated = await generateIssueBriefingAI(env, input, issue.sources.map(source => source.id), issue.related.map(item => item.id), reservation.amount);
+  } catch {
+    await settleSummaryBudget(env.DB, reservation, null);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", reason: "provider_failure" }));
+    return "skipped";
+  }
+  if (!generated.ok) {
+    await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", reason: generated.kind }));
+    return "skipped";
+  }
+  const relatedIds = new Set(generated.output.related_refs);
+  const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
+    perspectives: generated.output.perspectives, related: issue.related.filter(item => relatedIds.has(item.id)) };
+  await env.DB.prepare(`UPDATE issue_generation_issues SET summary=?,summary_model=?,briefing_data=?
+    WHERE generation_id=? AND issue_id=? AND briefing_data IS NULL`)
+    .bind(generated.output.summary, generated.model, JSON.stringify(briefing), issue.generation_id, issue.id).run();
+  await settleSummaryBudget(env.DB, reservation, generated.costMicros);
   return "generated";
 }
 
@@ -85,12 +115,12 @@ export async function generatePendingSummaries(env: Env, nowSeconds: number): Pr
   const month = utcMonth(nowSeconds);
   const metrics: SummaryMetrics = { generated: 0, skipped: 0, spentMicros: 0, capMicros: MONTHLY_CAP_MICROS };
   for (const item of await articleTargets(env.DB)) {
-    const result = await generateAndStore(env, item, "articles", month, nowSeconds);
+    const result = await generateArticleSummary(env, item, month, nowSeconds);
     if (result === "generated") metrics.generated += 1;
     else metrics.skipped += 1;
   }
   for (const item of await issueTargets(env.DB)) {
-    const result = await generateAndStore(env, item, "issues", month, nowSeconds);
+    const result = await generateIssueBriefing(env, item, month, nowSeconds);
     if (result === "generated") metrics.generated += 1;
     else metrics.skipped += 1;
   }

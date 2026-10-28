@@ -1,7 +1,7 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-28
+updated: 2026-10-29
 ---
 
 # TODO
@@ -27,4 +27,4 @@ updated: 2026-10-28
 
 ## Completed
 
-- 해당 없음.
+- [x] 2026-10-29 — issue-level saved/thought APIs, migration 0014 backfill, owner-scoped M01 edit/delete, Activity comments, structured Briefing generation/cache, and legacy article-save response compatibility 구현 및 테스트 완료. Migration은 local D1에서만 확인.
