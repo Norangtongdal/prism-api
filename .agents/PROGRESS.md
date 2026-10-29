@@ -6,6 +6,27 @@ updated: 2026-10-29
 
 # Progress
 
+## 2026-10-29 — Approved Activity production rollout
+
+### Completed
+
+- After verifying only `0014_activity_briefing.sql` was pending, refreshed the production D1 export and restored it locally. The snapshot matched read-only production aggregates: saved 0, thoughts 0, issues 0, issue_generation_issues 9, issue_generation_articles 23, issue_articles 0, articles 677, comments 0.
+- Rehearsed exactly migration 0014 once on the refreshed clone: SQLite integrity `ok`, FK violations 0, expected columns/indexes present, saved/thought backfill rows 0, row counts unchanged. Remote apply succeeded; post-check reported no pending migrations, schema present and FK violations 0.
+- Deployed Worker from verified `develop` source commit `944533b`; Wrangler returned version `edbf25c0-336a-49fb-a7fd-c3af5a5ac834`. Smoke checks: `/health` 200, `/v1/categories` 200 (8 categories), `/v1/issues` 200 (9 issues; article body fields absent), unauthenticated `/v1/me/saved-issues`, `/v1/me/thoughts`, `/v1/me/comments` each 401.
+
+### Blockers
+
+- No known migration/deploy blocker. The OpenRouter `$20` D1 ledger remains a soft reservation gate; provider-side hard billing enforcement is unverified and is tracked in TODO.
+
+### Notes
+
+- Verified backup: `/private/var/folders/dc/jl2vnvjx7wg294hnm6lfxj7c0000gn/T/opencode/prism-api-pre-0014/production-refresh.sql`, 4,213,216 bytes, SHA-256 `131b5eddfa1790f1e8da5151baeb68e2f532d4b999f5f02e9ee12f4fc36991a1`, file mode 600. Rehearsal clone: `rehearsal-refresh.sqlite`, 4,763,648 bytes, SHA-256 `23710b445db84c3b4d3ed93c6933e1d75c838a4a669e2588a4763c65a89509b7`, mode 600. Both are outside the repository.
+- Remote operations were limited to the approved 0014 migration and Worker deploy; no R2 or secret-store operation, app deployment, or unrelated migration was performed.
+
+### Next
+
+- Keep the provider billing-ceiling uncertainty explicit; no further remote operation without action-specific approval.
+
 ## 2026-10-29 — Activity, M01, structured Briefing on `feat/activity`
 
 ### Completed

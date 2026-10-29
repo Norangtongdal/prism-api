@@ -8,7 +8,6 @@ updated: 2026-10-29
 
 ## High Priority
 
-- [ ] Remote D1 migrations `0009_home_view_cursors.sql`–`0014_activity_briefing.sql` remain unapplied; apply only with explicit approval, verified backup, and rehearsed FK/data checks.
 - [ ] Confirm OpenRouter provides an enforceable per-request billing ceiling compatible with the `$20` monthly budget; until verified, treat D1 accounting as a soft reservation ledger and do not claim a hard billing cap.
 - [ ] Decide unsafe-link allowed domains, accumulated-report auto-hide thresholds, and report-result notifications; no Figma policy is specified.
 - [ ] Implement Settings block-list route after the Settings phase; Phase 5 currently exposes only the authenticated block count and server filtering.
@@ -28,4 +27,5 @@ updated: 2026-10-29
 
 ## Completed
 
+- [x] 2026-10-29 — 승인된 production rollout에서 remote migration `0014_activity_briefing.sql`을 적용했다. 이전 migration과 새 migration 모두 `wrangler d1 migrations list --remote`에서 pending 없음; backup/restore rehearsal, schema/FK/count 검증 완료. Worker version 기록은 `.agents/PROGRESS.md` 참조.
 - [x] 2026-10-29 — issue-level saved/thought APIs, migration 0014 backfill, owner-scoped M01 edit/delete, Activity comments, structured Briefing generation/cache, and legacy article-save response compatibility 구현 및 테스트 완료. Migration은 local D1에서만 확인.
