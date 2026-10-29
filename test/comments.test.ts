@@ -108,6 +108,41 @@ describe("issue comments", () => {
     expect(comment.id).toBeGreaterThan(0);
   });
 
+  it("lists blocks as count plus items with user_id, nickname and created_at", async () => {
+    const blocker = await signup("blocks-lister@example.org");
+    const first = await signup("blocked-one@example.org");
+    const second = await signup("blocked-two@example.org");
+    expect((await call(`/v1/users/${first.id}/block`, { method: "POST", headers: auth(blocker.token) })).status).toBe(200);
+    expect((await call(`/v1/users/${second.id}/block`, { method: "POST", headers: auth(blocker.token) })).status).toBe(200);
+    const response = await call("/v1/me/blocks", { headers: auth(blocker.token) });
+    const body = await response.json() as { count: number; items: Array<{ user_id: number; nickname: string; created_at: number }> };
+    expect(response.status).toBe(200);
+    expect(body.count).toBe(2);
+    expect(body.items).toHaveLength(2);
+    for (const item of body.items) {
+      expect(item).toMatchObject({ nickname: expect.any(String), created_at: expect.any(Number) });
+      expect(item.nickname.length).toBeGreaterThan(0);
+    }
+    const ids = body.items.map(item => item.user_id).sort((a, b) => a - b);
+    expect(ids).toEqual([first.id, second.id].sort((a, b) => a - b));
+  });
+
+  it("removes a block via DELETE /v1/users/:id/block and stays idempotent", async () => {
+    const blocker = await signup("blocks-unlister@example.org");
+    const target = await signup("blocked-unlister@example.org");
+    expect((await call(`/v1/users/${target.id}/block`, { method: "POST", headers: auth(blocker.token) })).status).toBe(200);
+    const listed = await call("/v1/me/blocks", { headers: auth(blocker.token) });
+    expect((await listed.json() as { count: number }).count).toBe(1);
+    const unblock = await call(`/v1/users/${target.id}/block`, { method: "DELETE", headers: auth(blocker.token) });
+    expect(unblock.status).toBe(200);
+    expect(await unblock.json()).toEqual({ unblocked: true });
+    const after = await call("/v1/me/blocks", { headers: auth(blocker.token) });
+    expect(await after.json()).toEqual({ count: 0, items: [] });
+    const again = await call(`/v1/users/${target.id}/block`, { method: "DELETE", headers: auth(blocker.token) });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ unblocked: true });
+  });
+
   it("returns profile stats without comment bodies and counts lightbulbs received", async () => {
     const author = await signup("profile-author@example.org");
     const viewer = await signup("profile-viewer@example.org");
