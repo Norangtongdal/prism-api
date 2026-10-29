@@ -185,6 +185,20 @@ export async function blockUser(db: D1Database, userId: number, targetId: number
     .bind(userId, targetId, Math.floor(Date.now() / 1000)).run();
 }
 
+export type BlockItem = { user_id: number; nickname: string; created_at: number };
+
+export async function listBlocks(db: D1Database, userId: number): Promise<BlockItem[]> {
+  const rows = await db.prepare("SELECT ub.blocked_id, u.email, ub.created_at FROM user_blocks ub JOIN users u ON u.id=ub.blocked_id WHERE ub.blocker_id=? ORDER BY ub.created_at DESC, ub.blocked_id DESC")
+    .bind(userId).all<{ blocked_id: number; email: string; created_at: number }>();
+  return rows.results.map(row => ({ user_id: row.blocked_id, nickname: nicknameFromEmail(row.email), created_at: row.created_at }));
+}
+
+// Idempotent unblock: removes the given user from the caller's block list when present.
+export async function unblockUser(db: D1Database, userId: number, targetId: number): Promise<void> {
+  if (userId === targetId) return;
+  await db.prepare("DELETE FROM user_blocks WHERE blocker_id=? AND blocked_id=?").bind(userId, targetId).run();
+}
+
 export async function profileStats(db: D1Database, userId: number, issueId: number): Promise<{ nickname: string; commentCount: number; reactionCount: number; issueCommentCount: number; lastActive: number }> {
   const user = await db.prepare("SELECT email,created_at FROM users WHERE id=?").bind(userId).first<{ email: string; created_at: number }>();
   const commentCount = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND deleted_at IS NULL").bind(userId).first<{ n: number }>();

@@ -3,7 +3,7 @@ import { CATEGORIES } from "../types";
 import { article, records } from "../adapters/db";
 import { listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
-import { blockUser, createComment, deleteComment, editComment, getReplies, listComments, profileStats, reportComment, toggleReaction, validReason } from "../adapters/comments";
+import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, m07Phrases, nextPhrases } from "../adapters/comments_ai";
 import { limitAuth, login, logout, owner, register } from "../adapters/auth";
 import { charCount, emailPattern, validCategory } from "../core/validation";
@@ -88,7 +88,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (/^\/v1\/comments\/\d+\/reactions$/.test(path)) return method === "POST";
   if (/^\/v1\/comments\/\d+\/replies$/.test(path)) return method === "GET";
   if (/^\/v1\/comments\/\d+\/report$/.test(path)) return method === "POST";
-  if (/^\/v1\/users\/\d+\/block$/.test(path)) return method === "POST";
+  if (/^\/v1\/users\/\d+\/block$/.test(path)) return ["POST", "DELETE"].includes(method);
   if (/^\/v1\/users\/\d+\/profile-stats$/.test(path)) return method === "GET";
   if (path === "/v1/ai/tone-check") return method === "POST";
   if (path === "/v1/ai/toned-rewrite") return method === "POST";
@@ -268,8 +268,8 @@ async function privateRoute(request: Request, env: Env, url: URL, parts: string[
   if (url.pathname === "/v1/me/interests") return interestsRoute(request, env, user);
   if (url.pathname === "/v1/me/home-view") return homeViewRoute(request, env, user);
   if (url.pathname === "/v1/me/blocks") {
-    const result = await env.DB.prepare("SELECT COUNT(*) AS count FROM user_blocks WHERE blocker_id=?").bind(user).first<{ count: number }>();
-    return reply(request, env, 200, { count: result?.count ?? 0 });
+    const items = await listBlocks(env.DB, user);
+    return reply(request, env, 200, { count: items.length, items });
   }
   if (url.pathname === "/v1/me/saved") return reply(request, env, 200, { items: await savedArticles(env.DB, user) });
   if (url.pathname === "/v1/me/saved-issues") return reply(request, env, 200, { items: await savedIssues(env.DB, user) });
@@ -453,6 +453,11 @@ async function userRoute(request: Request, env: Env, url: URL, parts: string[]):
   const user = await authenticate(request, env);
   if (!user) return reply(request, env, 401, { error: "login_required" });
   if (parts[3] === "block") {
+    if (request.method === "DELETE") {
+      // Unblock is idempotent: removing a non-blocked user still succeeds.
+      await unblockUser(env.DB, user, id);
+      return reply(request, env, 200, { unblocked: true });
+    }
     if (id === user) return reply(request, env, 400, { error: "invalid_input" });
     try { await blockUser(env.DB, user, id); } catch { return reply(request, env, 404, { error: "not_found" }); }
     return reply(request, env, 200, { status: "ok" });
