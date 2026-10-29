@@ -6,6 +6,24 @@ updated: 2026-10-29
 
 # Progress
 
+## 2026-10-29 — API Worker release from feat/activity 83d0bff
+
+### Completed
+- Verified clean checkout `feat/activity` / `develop` / `origin/develop` at `83d0bff53858a37e4b63db700c7663d5ee67686e`; `npm ci` (0 vulnerabilities), `npm run typecheck` (exit 0), `npm test` (12 files / 110 tests, exit 0), and `wrangler deploy --dry-run` (exit 0, 187.42 KiB) passed.
+- D1 migration state confirmed pending 0 (0001–0014 applied; 0014 at 2026-10-29 00:06:24); no migration or data change performed.
+- Deployed production Worker `prism-api` (account `DNS` `dc198a113e8dcc39c2258f8fbddecb99`, domain `prism.bdev.io`) from SHA `83d0bff` with `CLOUDFLARE_ACCOUNT_ID` specified. Upload 187.42 KiB / gzip 51.98 KiB; Worker startup 12 ms; bindings preserved (D1 `prism-api`, rate limiter, 4 vars). Active deployment now serves version `2a07b5cb-185e-4029-bc27-9d91f24ed997` (100% traffic) with message "release: deploy API from 83d0bff"; an earlier identical upload `6dd5b497-37df-49a1-93aa-f073807e2023` was superseded by the same-content redeploy. (Note: deploy command was executed twice; the second run was an operator error and is recorded here; both versions are byte-identical from 83d0bff and no functional difference.)
+- Smoke checks passed: `/health` 200 `{"status":"ok"}`; `/v1/categories` 200 with all 8 Figma values; `/v1/issues?limit=1` 200; unauthenticated `/v1/me/saved-issues`, `/v1/me/thoughts`, `/v1/me/comments` each 401 `login_required`.
+
+### Blockers
+- None for the API Worker release. OpenRouter `$20/month` remains a soft reservation ledger (provider hard cap unverified); comment response dual branches and unproven POST idempotency remain documented residual risks.
+
+### Notes
+- No source, config, migration, secret, or app change. `package.json` version stays `1.0.0` (Worker version is content-hash based; no fabricated version bump).
+- Remote mutation performed: this Worker deploy only. No Git push.
+
+### Next
+- App iOS build/release proceeds in the sibling child. API changes only with separate approval.
+
 ## 2026-10-29 — Approved Activity production rollout
 
 ### Completed
