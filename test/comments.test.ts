@@ -119,12 +119,19 @@ describe("issue comments", () => {
     expect(response.status).toBe(200);
     expect(body.count).toBe(2);
     expect(body.items).toHaveLength(2);
+    const localparts = ["blocks-lister", "blocked-one", "blocked-two"];
     for (const item of body.items) {
       expect(item).toMatchObject({ nickname: expect.any(String), created_at: expect.any(Number) });
       expect(item.nickname.length).toBeGreaterThan(0);
+      for (const localpart of localparts) expect(item.nickname).not.toContain(localpart);
     }
     const ids = body.items.map(item => item.user_id).sort((a, b) => a - b);
     expect(ids).toEqual([first.id, second.id].sort((a, b) => a - b));
+  });
+
+  it("requires authentication to list blocks", async () => {
+    const response = await call("/v1/me/blocks");
+    expect(response.status).toBe(401);
   });
 
   it("removes a block via DELETE /v1/users/:id/block and stays idempotent", async () => {
@@ -141,6 +148,18 @@ describe("issue comments", () => {
     const again = await call(`/v1/users/${target.id}/block`, { method: "DELETE", headers: auth(blocker.token) });
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual({ unblocked: true });
+  });
+
+  it("does not remove another account's block when unblocking", async () => {
+    const blocker = await signup("owner-block@example.org");
+    const other = await signup("other-block@example.org");
+    const target = await signup("shared-target@example.org");
+    expect((await call(`/v1/users/${target.id}/block`, { method: "POST", headers: auth(blocker.token) })).status).toBe(200);
+    expect((await call(`/v1/users/${target.id}/block`, { method: "DELETE", headers: auth(other.token) })).status).toBe(200);
+    const listing = await call("/v1/me/blocks", { headers: auth(blocker.token) });
+    const body = await listing.json() as { count: number; items: Array<{ user_id: number }> };
+    expect(body.count).toBe(1);
+    expect(body.items.map(item => item.user_id)).toContain(target.id);
   });
 
   it("returns profile stats without comment bodies and counts lightbulbs received", async () => {

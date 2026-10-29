@@ -187,10 +187,13 @@ export async function blockUser(db: D1Database, userId: number, targetId: number
 
 export type BlockItem = { user_id: number; nickname: string; created_at: number };
 
+const BLOCK_LIST_NEUTRAL_NICKNAME = "차단한 사용자";
+
 export async function listBlocks(db: D1Database, userId: number): Promise<BlockItem[]> {
-  const rows = await db.prepare("SELECT ub.blocked_id, u.email, ub.created_at FROM user_blocks ub JOIN users u ON u.id=ub.blocked_id WHERE ub.blocker_id=? ORDER BY ub.created_at DESC, ub.blocked_id DESC")
-    .bind(userId).all<{ blocked_id: number; email: string; created_at: number }>();
-  return rows.results.map(row => ({ user_id: row.blocked_id, nickname: nicknameFromEmail(row.email), created_at: row.created_at }));
+  // users has no public nickname column, so block listings must not derive a display name from email.
+  const rows = await db.prepare("SELECT blocked_id, created_at FROM user_blocks WHERE blocker_id=? ORDER BY created_at DESC, blocked_id DESC")
+    .bind(userId).all<{ blocked_id: number; created_at: number }>();
+  return rows.results.map(row => ({ user_id: row.blocked_id, nickname: BLOCK_LIST_NEUTRAL_NICKNAME, created_at: row.created_at }));
 }
 
 // Idempotent unblock: removes the given user from the caller's block list when present.
