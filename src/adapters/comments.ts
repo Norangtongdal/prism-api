@@ -1,4 +1,5 @@
 import type { Env } from "../types";
+import { displayNickname } from "./profile";
 
 export type CommentUser = { id: number; nickname: string };
 export type Comment = {
@@ -38,7 +39,7 @@ export async function listComments(
   groups?: { groupByComment: Map<number, string> },
 ): Promise<Comment[]> {
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
-  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
+  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL) reply_count
@@ -66,7 +67,7 @@ export async function listComments(
 
 export async function getReplies(db: D1Database, parentId: number, viewerId: number | null): Promise<Comment[]> {
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
-  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
+  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       0 reply_count
@@ -86,7 +87,7 @@ function toComment(row: any, viewerId: number | null, blockedIds: number[]): Com
     issue_id: row.issue_id,
     parent_id: row.parent_id,
     user_id: row.user_id,
-    nickname: nicknameFromEmail(row.email),
+    nickname: displayNickname(row.nickname),
     author_id: row.user_id,
     mine: viewerId === row.user_id,
     toned: Boolean(row.toned_body),
@@ -101,10 +102,6 @@ function toComment(row: any, viewerId: number | null, blockedIds: number[]): Com
     reply_count: row.reply_count ?? 0,
     blocked,
   };
-}
-
-function nicknameFromEmail(email: string): string {
-  return email.split("@")[0];
 }
 
 async function blockedBy(db: D1Database, userId: number): Promise<number[]> {
@@ -127,7 +124,7 @@ export async function createComment(
   }
   await db.prepare(`INSERT INTO comments(user_id,article_id,issue_id,parent_id,body,created_at) VALUES(?,?,?,?,?,?)`)
     .bind(userId, articleId, issueId, parentId, body, now).run();
-  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.user_id=? AND c.created_at=? ORDER BY c.id DESC LIMIT 1`)
+  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.user_id=? AND c.created_at=? ORDER BY c.id DESC LIMIT 1`)
     .bind(userId, now).first<any>();
   return toComment({ ...row, reaction_count: 0, reply_count: 0 }, userId, []);
 }
@@ -137,7 +134,7 @@ export async function editComment(db: D1Database, userId: number, commentId: num
   if (!existing || existing.user_id !== userId) return null;
   const editedAt = Math.floor(Date.now() / 1000);
   await db.prepare("UPDATE comments SET body=?, toned_body=NULL, edited_at=? WHERE id=?").bind(body, editedAt, commentId).run();
-  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.email,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?`).bind(commentId).first<any>();
+  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?`).bind(commentId).first<any>();
   return toComment({ ...row, reaction_count: 0, reply_count: 0 }, userId, []);
 }
 
@@ -187,13 +184,15 @@ export async function blockUser(db: D1Database, userId: number, targetId: number
 
 export type BlockItem = { user_id: number; nickname: string; created_at: number };
 
-const BLOCK_LIST_NEUTRAL_NICKNAME = "차단한 사용자";
-
 export async function listBlocks(db: D1Database, userId: number): Promise<BlockItem[]> {
-  // users has no public nickname column, so block listings must not derive a display name from email.
-  const rows = await db.prepare("SELECT blocked_id, created_at FROM user_blocks WHERE blocker_id=? ORDER BY created_at DESC, blocked_id DESC")
-    .bind(userId).all<{ blocked_id: number; created_at: number }>();
-  return rows.results.map(row => ({ user_id: row.blocked_id, nickname: BLOCK_LIST_NEUTRAL_NICKNAME, created_at: row.created_at }));
+  // The block list shows each blocked account's public nickname, which is
+  // decoupled from the email and defaults to the neutral value, so no path here
+  // can fall back to the account email or a shared placeholder.
+  const rows = await db.prepare(`SELECT block.blocked_id, block.created_at, u.nickname
+    FROM user_blocks block JOIN users u ON u.id=block.blocked_id
+    WHERE block.blocker_id=? ORDER BY block.created_at DESC, block.blocked_id DESC`)
+    .bind(userId).all<{ blocked_id: number; created_at: number; nickname: string | null }>();
+  return rows.results.map(row => ({ user_id: row.blocked_id, nickname: displayNickname(row.nickname), created_at: row.created_at }));
 }
 
 // Idempotent unblock: removes the given user from the caller's block list when present.
@@ -203,13 +202,13 @@ export async function unblockUser(db: D1Database, userId: number, targetId: numb
 }
 
 export async function profileStats(db: D1Database, userId: number, issueId: number): Promise<{ nickname: string; commentCount: number; reactionCount: number; issueCommentCount: number; lastActive: number }> {
-  const user = await db.prepare("SELECT email,created_at FROM users WHERE id=?").bind(userId).first<{ email: string; created_at: number }>();
+  const user = await db.prepare("SELECT nickname,created_at FROM users WHERE id=?").bind(userId).first<{ nickname: string | null; created_at: number }>();
   const commentCount = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND deleted_at IS NULL").bind(userId).first<{ n: number }>();
   const reactionCount = await db.prepare("SELECT COUNT(*) AS n FROM comment_reactions r JOIN comments c ON c.id=r.comment_id WHERE c.user_id=?").bind(userId).first<{ n: number }>();
   const issueCommentCount = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND issue_id=? AND deleted_at IS NULL").bind(userId, issueId).first<{ n: number }>();
   const last = await db.prepare("SELECT created_at FROM comments WHERE user_id=? ORDER BY created_at DESC LIMIT 1").bind(userId).first<{ created_at: number }>();
   return {
-    nickname: user ? nicknameFromEmail(user.email) : "",
+    nickname: displayNickname(user?.nickname),
     commentCount: commentCount?.n ?? 0,
     reactionCount: reactionCount?.n ?? 0,
     issueCommentCount: issueCommentCount?.n ?? 0,
