@@ -11,6 +11,7 @@ import commentsBackfillMigration from "../migrations/0011_comments_issue_backfil
 import commentsEditedAtMigration from "../migrations/0012_comments_edited_at.sql?raw";
 import opinionMapMigration from "../migrations/0013_opinion_map.sql?raw";
 import activityBriefingMigration from "../migrations/0014_activity_briefing.sql?raw";
+import publicProfileMigration from "../migrations/0015_public_profile.sql?raw";
 
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -33,4 +34,5 @@ export async function initializeSchema(db: D1Database): Promise<void> {
   await db.prepare(commentsEditedAtMigration.replace(/^--.*$/gmu, "").trim()).run();
   await db.batch(opinionMapMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(activityBriefingMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(publicProfileMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 }

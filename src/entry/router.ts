@@ -6,7 +6,8 @@ import { advanceHomeView, homeFeed } from "../adapters/home";
 import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, m07Phrases, nextPhrases } from "../adapters/comments_ai";
 import { limitAuth, login, logout, owner, register } from "../adapters/auth";
-import { charCount, emailPattern, validCategory } from "../core/validation";
+import { charCount, emailPattern, validCategory, validNickname } from "../core/validation";
+import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
 import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
 
@@ -72,6 +73,8 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (path === "/v1/me/blocks") return method === "GET";
   if (path === "/v1/me/comments") return method === "GET";
   if (path === "/v1/me/interests") return ["GET", "PUT"].includes(method);
+  if (path === "/v1/me/profile") return ["GET", "PUT"].includes(method);
+  if (path === "/v1/me/recommendation") return ["GET", "PUT"].includes(method);
   if (path === "/v1/me/saved") return method === "GET";
   if (path === "/v1/me/saved-issues") return method === "GET";
   if (path === "/v1/me/thoughts") return ["GET", "POST"].includes(method);
@@ -266,6 +269,8 @@ async function privateRoute(request: Request, env: Env, url: URL, parts: string[
     return reply(request, env, 200, { status: "ok" });
   }
   if (url.pathname === "/v1/me/interests") return interestsRoute(request, env, user);
+  if (url.pathname === "/v1/me/profile") return profileRoute(request, env, user);
+  if (url.pathname === "/v1/me/recommendation") return recommendationRoute(request, env, user);
   if (url.pathname === "/v1/me/home-view") return homeViewRoute(request, env, user);
   if (url.pathname === "/v1/me/blocks") {
     const items = await listBlocks(env.DB, user);
@@ -341,7 +346,8 @@ async function homeRoute(request: Request, env: Env, url: URL): Promise<Response
     || (user !== null && rawSince !== null)) {
     return reply(request, env, 400, { error: "invalid_filter" });
   }
-  const result = await homeFeed(env.DB, user, guestSince, category, sort as "recommended" | "newest", offset, nowSeconds);
+  const personalization = user === null ? false : (await getRecommendationSettings(env.DB, user)).personalization;
+  const result = await homeFeed(env.DB, user, guestSince, category, sort as "recommended" | "newest", offset, nowSeconds, personalization);
   return reply(request, env, 200, result);
 }
 
@@ -515,6 +521,26 @@ async function interestsRoute(request: Request, env: Env, user: number): Promise
   }
   const result = await env.DB.prepare("SELECT category FROM interests WHERE user_id=?").bind(user).all<{ category: string }>();
   return reply(request, env, 200, { items: result.results.map(row => row.category) });
+}
+
+async function profileRoute(request: Request, env: Env, user: number): Promise<Response> {
+  if (request.method === "PUT") {
+    const data = await body(request);
+    const nickname = data?.nickname;
+    if (!validNickname(nickname)) return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await updateProfile(env.DB, user, nickname));
+  }
+  return reply(request, env, 200, await getProfile(env.DB, user));
+}
+
+async function recommendationRoute(request: Request, env: Env, user: number): Promise<Response> {
+  if (request.method === "PUT") {
+    const data = await body(request);
+    const personalization = data?.personalization;
+    if (typeof personalization !== "boolean") return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await updateRecommendationSettings(env.DB, user, personalization));
+  }
+  return reply(request, env, 200, await getRecommendationSettings(env.DB, user));
 }
 
 async function mutateSaved(request: Request, env: Env, user: number, rawId: string): Promise<Response> {

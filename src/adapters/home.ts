@@ -35,6 +35,7 @@ export async function homeFeed(
   sort: "recommended" | "newest",
   offset: number,
   snapshotAt: number,
+  personalized: boolean,
 ): Promise<HomeFeed> {
   const [cursor, interests] = await Promise.all([
     userId === null
@@ -48,9 +49,15 @@ export async function homeFeed(
   ]);
   const lastHomeViewAt = userId === null ? guestSince : cursor?.last_viewed_at ?? null;
   const matchedInterests = interests.results.map(row => row.category);
+  // Personalization is an account opt-out that only changes interest-based
+  // ordering and the interest reason. `추천순`/`최신순` themselves are untouched:
+  // with personalization off, 추천순 falls back to the plain recency order.
+  const personalizedSort = sort === "recommended" && personalized;
   const count = await countNewIssues(db, lastHomeViewAt);
-  const rows = await fetchHomePage(db, userId, category, sort, offset);
-  const issues = groupHomeRows(rows, matchedInterests);
+  const rows = await fetchHomePage(db, userId, category, personalizedSort, offset);
+  // The reason depends on the personalization setting, not on the sort: `최신순`
+  // still labels an interest-matched issue, but opting out removes the reason.
+  const issues = groupHomeRows(rows, matchedInterests, personalized);
   const hasMore = issues.length > HOME_PAGE_SIZE;
   return {
     items: issues.slice(0, HOME_PAGE_SIZE),
@@ -83,9 +90,10 @@ async function fetchHomePage(
   db: D1Database,
   userId: number | null,
   category: string,
-  sort: "recommended" | "newest",
+  personalizedSort: boolean,
   offset: number,
 ): Promise<IssueRow[]> {
+  const ordered = personalizedSort ? 1 : 0;
   const result = await db.prepare(`WITH selected AS (
       SELECT issue.generation_id,issue.issue_id,issue.cluster_key,issue.title issue_title,
         issue.category issue_category,issue.updated_at issue_updated_at,issue.summary issue_summary,
@@ -95,7 +103,7 @@ async function fetchHomePage(
       FROM issue_generation_state state
       JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
       WHERE state.singleton=1 AND (?='' OR issue.category=?)
-      ORDER BY CASE WHEN ?='recommended' THEN interest_match ELSE 0 END DESC,
+      ORDER BY CASE WHEN ?=1 THEN interest_match ELSE 0 END DESC,
         issue.updated_at DESC,issue.issue_id DESC
       LIMIT ? OFFSET ?
     )
@@ -109,19 +117,19 @@ async function fetchHomePage(
     JOIN issue_generation_articles link ON link.generation_id=selected.generation_id
       AND link.cluster_key=selected.cluster_key
     JOIN articles article ON article.id=link.article_id
-    ORDER BY CASE WHEN ?='recommended' THEN selected.interest_match ELSE 0 END DESC,
+    ORDER BY CASE WHEN ?=1 THEN selected.interest_match ELSE 0 END DESC,
       selected.issue_updated_at DESC,selected.issue_id DESC,article.id ASC`)
-    .bind(userId ?? 0, category, category, sort, HOME_PAGE_SIZE + 1, offset, sort)
+    .bind(userId ?? 0, category, category, ordered, HOME_PAGE_SIZE + 1, offset, ordered)
     .all<IssueRow>();
   return result.results;
 }
 
-function groupHomeRows(rows: IssueRow[], interests: Category[]): HomeIssue[] {
+function groupHomeRows(rows: IssueRow[], interests: Category[], personalized: boolean): HomeIssue[] {
   const issues = new Map<number, HomeIssue>();
   for (const row of rows) {
     let issue = issues.get(row.issue_id);
     if (!issue) {
-      const recommendationInterest = row.interest_match === 1 ? row.issue_category : null;
+      const recommendationInterest = personalized && row.interest_match === 1 ? row.issue_category : null;
       issue = {
         id: row.issue_id,
         title: row.issue_title,
