@@ -1,12 +1,60 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-29
-decision_count: 4
-decisions: [DEC-004, DEC-003, DEC-002, DEC-001]
+updated: 2026-10-30
+decision_count: 6
+decisions: [DEC-012, DEC-011, DEC-004, DEC-003, DEC-002, DEC-001]
 ---
 
 # Decisions
+
+<!-- NOTE: DEC-005–DEC-010은 이 파일 이전 기록 또는 교차 프로젝트/README 참조로 쓰였다. 새 항목 번호는 DEC-011부터 이어간다. -->
+
+## DEC-012 — 추천 개인화 preference를 API에 영속화하고 홈 피드에 반영한다
+
+- **Date**: 2026-10-30
+- **Status**: Active
+
+### Context
+
+사용자 결정은 "추천 설정 전체"; "기존 기준 전체"; "개인화만 끄기"다. 설정 화면이 개인화 on/off를 제공하려면 계정별로 값을 저장할 계약이 필요하고, off일 때 추천 정렬·추천 이유가 실제 홈 피드 응답에서 달라져야 한다.
+
+### Decision
+
+`user_recommendation_settings(user_id, personalization)`를 추가하고 authenticated `GET/PUT /v1/me/recommendation`으로 `{personalization: boolean}`(기본 on)을 제공한다. `homeFeed`는 personalization이 off면 관심 분야 기반 정렬(`interest_match` 우선)과 `recommendation_interest`를 비활성하고 `추천순`은 일반 최신순과 동일하게 동작한다. `추천순`/`최신순` 정렬 자체와 응답의 `interests` 목록은 유지한다. 값은 boolean만 허용하며 그 외는 400이다.
+
+### Consequences
+
+계정별 opt-out이 서버 권위로 저장돼 클라이언트가 정렬 규칙을 재현할 필요가 없다. 저장된 설정이 없으면 기본 on이라 기존 계정 동작이 바뀌지 않는다. 추천 기준(관심 분야) 자체의 편집은 기존 `/v1/me/interests`가 계속 담당한다. Migration 0015는 로컬·테스트 전용이다.
+
+### Alternatives
+
+- 추천순 정렬 자체를 끄게 함: "개인화만 끄기" 결정과 달라 기각.
+- 클라이언트 로컬 저장: 서버 응답·정렬이 계정 간 일관되지 않아 기각.
+- 별도 `recommendation` 테이블 신설: 단일 boolean에 과하고 마이그레이션 비용만 늘어 기각.
+
+## DEC-011 — 공개 닉네임을 계정 이메일과 분리한다
+
+- **Date**: 2026-10-30
+- **Status**: Active
+
+### Context
+
+댓글·답글·프로필 통계 표시명이 `nicknameFromEmail`(이메일 local part)로 파생되는 개인정보 노출 경로였고, 차단 목록만 비식별 중립 라벨로 임시 수정돼 있었다. 사용자 결정은 "별도 공개 닉네임"; "중립 기본값 + 변경"; "중복 허용"이다. 표시 정체성을 이메일에서 분리하려면 저장 컬럼과 응답 계약을 함께 바꿔야 한다.
+
+### Decision
+
+`users.nickname`(nullable)을 추가하고(`0015_public_profile.sql`) 기존 행은 중립 기본값 `프리즘 사용자`로 백필한다. authenticated `GET/PUT /v1/me/profile`로 조회·수정하며, `validNickname`이 trim 후 1–20 code point이고 Unicode `\p{Cc}`/`\p{Cf}`를 거부하되 국제 문자·이모지에 필요한 ZWJ/ZWNJ는 허용한다. 중복은 허용한다(유일성 없음). 댓글·답글·프로필 통계·차단 목록은 `users.nickname`(미설정 시 중립 기본값)을 직렬화하고 `nicknameFromEmail`은 제거한다.
+
+### Consequences
+
+이메일 local part가 어떤 공개 응답에도 나오지 않는다. 닉네임 미설정 계정은 중립 기본값으로 표시된다. 사용자가 이메일을 닉네임으로 입력할 수 있으므로 "계정 이메일은 자동으로 공개되지 않는다"는 의미만 문서·앱 문구로 안내한다. Migration 0015는 로컬·테스트 전용이며 원격 미적용 상태에서 이 엔드포인트와 `users.nickname` 조회 경로는 실패한다.
+
+### Alternatives
+
+- 이메일 local part 유지 + 중립 라벨: 사용자가 분리를 선택해 기각.
+- `users.nickname`을 NOT NULL + 즉시 유일: 중복 허용 결정과 다르고 백필 충돌 위험이 있어 기각.
+- 전체 `\p{Cf}` 허용: bidi/zero-width로 표시명 위조가 가능해 기각(ZWJ/ZWNJ만 예외).
 
 ## DEC-004 — Add issue-level saved API without changing article contract
 

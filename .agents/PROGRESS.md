@@ -1,10 +1,63 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-29
+updated: 2026-10-30
 ---
 
 # Progress
+
+## 2026-10-30 — 운영 배포: D1 0015 적용 + Worker 배포 (승인 "API·DB와 TestFlight")
+
+### Completed
+
+- **대상**: 계정 `DNS` (`dc198a113e8dcc39c2258f8fbddecb99`), D1 `prism-api` (`151a6c19-76ee-4203-bf0c-7ca23c2eb26d`), Worker `prism-api` (route `prism.bdev.io`). 인증은 계정 소유자의 Global API Key이며 비밀·PII는 출력하지 않았다.
+- **배포 전 검증**: `npm test` 129 passed (13 files), `npm run typecheck` 오류 0, `wrangler deploy --dry-run` 성공(191.63 KiB / gzip 53.01 KiB, 바인딩 6종 정상).
+- **원격 마이그레이션 상태**: `wrangler d1 migrations list --remote` → `0015_public_profile.sql` 1건만 pending (0001–0014 적용 상태).
+- **백업**: `wrangler d1 export prism-api --remote`로 pre-0015 백업 생성 → 개인정보 보호 위치(디렉터리 `0700`, 파일 `0600`), sha256 `3c5ce24131b5f08eb0a446200070fe9890306daffd33a02c2c30d121f969d97e`, 6,446,278 bytes. 내용은 열람·출력하지 않았다.
+- **백업 정합성 + rehearsal**: 백업을 새 SQLite로 복원 → `PRAGMA integrity_check` `ok`, `foreign_key_check` 0행, 사전 카운트 users=1 / articles=1029 / interests=2 (그 외 0). 복원 클론에 `0015`를 적용해 성공 확인(`users.nickname` 추가, `user_recommendation_settings` 생성, 기존 1개 계정 중립 기본값 백필, NULL 0), 적용 후 integrity `ok`·카운트 불변. 2회차 적용은 `duplicate column name`으로 실패 → 정확히 1회 적용 대상임을 확인(wrangler tracking이 보장). rehearsal 클론은 PII 사본 최소화를 위해 삭제했다.
+- **적용 순서**: DB 먼저(additive only) → Worker. 기존 Worker는 `users.nickname`을 참조하지 않으므로 컬럼 추가는 하위 호환이다.
+- **원격 적용**: `wrangler d1 migrations apply prism-api --remote` → `0015_public_profile.sql ✅` (4 commands, 1.58ms). 사후 확인: pending 없음, 원격 스키마 `nickname_col=1`·`settings_table=1`, `users_neutral_default=1`·`users_null_nickname=0`, articles=1029·interests=2 불변.
+- **Worker 배포**: `wrangler deploy --message "release: public nickname + recommendation preference (5fb1174 + local changes)" --tag 5fb1174-local` → version `8579a487-be8f-41e0-827f-c9cd54768e16`, 100% 트래픽, startup 8ms, 커스텀 도메인 `prism.bdev.io`·cron `0 * * * *`·바인딩 6종 보존.
+- **운영 smoke**: `/health` 200 `{"status":"ok"}` + `cache-control: no-store`·`x-content-type-options: nosniff`; `/v1/categories` 200(8값); `/v1/issues` 200; `/v1/home?sort=recommended` 200; 미인증 `/v1/me/profile`·`/v1/me/recommendation`·`/v1/me/blocks` 각 401 `login_required`; `/v1/me/profile` DELETE 404.
+- **Rollback 기준**: 직전 배포 version `2a07b5cb-185e-4029-bc27-9d91f24ed997` (소스 83d0bff). `0015`는 additive라 구 Worker와 공존 가능하며, 필요 시 이전 version으로 되돌리거나 검증된 백업 복원으로 복구한다.
+
+### Blockers
+
+- 없음(이 저장소 범위). iOS TestFlight 업로드는 앱 저장소 항목이며 서명 경로 부재로 중단됐다(앱 `.agents/PROGRESS.md` 참조).
+
+### Notes
+
+- 원격 쓰기는 이번 범위에 필요한 최소만 수행: D1 마이그레이션 적용 1회, Worker 배포 1회. push·Git 원격 작업 없음, `secret_exec` 미사용.
+- **미검증**: 인증 사용자 대상 `/v1/me/profile`·`/v1/me/recommendation` round-trip은 운영에서 실행하지 않았다(운영 계정 자격증명 미접근, 불필요한 쓰기 회피). 동일 스키마 로컬/테스트 129 테스트 + 원격 스키마 검증으로 대체한다. 운영 데이터에 comments·issues가 0이라 닉네임 직렬화 경로는 운영에서 관측되지 않는다.
+- `d1 export`가 1시간 유효 presigned URL을 출력했으나 만료된 값이며 이 문서에 재기재하지 않는다.
+
+### Next
+
+- 앱 iOS TestFlight: Apple Distribution 인증서+개인키 확보와 ASC 계정/API key 준비 후 재개.
+
+## 2026-10-30 — 공개 닉네임·추천 personalization API 계약 (migration 0015 로컬 전용)
+
+### Completed
+
+- **공개 닉네임(DEC-011)**: `migrations/0015_public_profile.sql`이 `users.nickname`(nullable)과 기존 행 중립 백필(`프리즘 사용자`), `user_recommendation_settings` 테이블을 추가한다. `GET/PUT /v1/me/profile`로 조회·수정하고(`validNickname`: trim·1–20 code point·`\p{Cc}`/`\p{Cf}` 거부, ZWJ/ZWNJ 예외, 중복 허용), 댓글·답글·프로필 통계·차단 목록 직렬화를 `users.nickname`으로 전환하고 `nicknameFromEmail`을 제거했다.
+- **추천 personalization(DEC-012)**: `GET/PUT /v1/me/recommendation`(`{personalization}`, 기본 on)을 추가하고 `homeFeed`가 off일 때 관심 분야 기반 정렬과 `recommendation_interest`를 비활성하도록 게이팅했다(`개인화만 끄기`; `추천순`/`최신순`과 `interests` 응답은 유지).
+- **테스트**: `test/profile.test.ts` 신규 — 닉네임 중립 기본값·수정·중복 허용·유효하지 않은 입력(빈값/초과/C0/C1/DEL/bidi/ZWSP/BOM/soft hyphen)·국제 문자·ZWJ 이모지 수락, 댓글/답글/프로필/차단 목록의 이메일 비노출, 차단 목록 공개 닉네임(중립 기본값·중복·계정 격리), recommendation 기본값·opt-out·비boolean 거부·순차 쓰기 최종값, personalization on/off의 실제 피드 정렬·이유 효과.
+- 검증: `npm test` 129 passed (13 files), `npm run typecheck` 오류 0, `git diff --check` 0. `0015`는 `npx wrangler d1 migrations apply prism-api --local`로 로컬 적용 확인(4 commands; `users.nickname`·`user_recommendation_settings` 존재).
+- README에 새 엔드포인트와 `0015` 로컬 전용 상태를 기록했다.
+
+### Blockers
+
+- **원격 미배포**: `0015_public_profile.sql`은 로컬·테스트 D1에만 적용됐고 **원격 D1·Worker에는 배포되지 않았다**. 운영 API는 `/v1/me/profile`·`/v1/me/recommendation`을 제공하지 않고, `users.nickname` 조회가 필요한 댓글·차단 목록 경로도 마이그레이션 없이는 실패한다 — 앱 설정 기능의 실행 선행 조건이다(앱 `.agents/PROGRESS.md` 동일 항목). 원격 적용은 별도 승인·백업·preflight 후에만 한다.
+- 의존성 복구: 독립 리뷰 중 `pnpm` 실행이 `node_modules`를 손상시켜(`vitest` 부재, `@cloudflare/vitest-plugin` UNMET, `npm test` 실패) 프로젝트 절차 `npm ci`로 복구했다(added 75 packages, 0 vulnerabilities). `package.json`/`package-lock.json`은 미변경.
+
+### Notes
+
+- 원격 작업 없음(로컬 D1·로컬 테스트만). 커밋·push 미실행.
+- 서버 계약은 workerd 통합 테스트로 검증했다. 앱 실행 검증(브라우저·기기)은 앱 저장소 항목이며 이 저장소 범위 밖이다.
+
+### Next
+
+- 승인 후 `0015_public_profile.sql` 원격 적용 + Worker 배포, 이후 앱 설정 기능 end-to-end 확인.
 
 ## 2026-10-29 — API Worker release from feat/activity 83d0bff
 

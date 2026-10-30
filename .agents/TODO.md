@@ -1,7 +1,7 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-29
+updated: 2026-10-30
 ---
 
 # TODO
@@ -10,8 +10,10 @@ updated: 2026-10-29
 
 - [ ] Confirm OpenRouter provides an enforceable per-request billing ceiling compatible with the `$20` monthly budget; until verified, treat D1 accounting as a soft reservation ledger and do not claim a hard billing cap.
 - [ ] Decide unsafe-link allowed domains, accumulated-report auto-hide thresholds, and report-result notifications; no Figma policy is specified.
-- [ ] Implement Settings block-list route after the Settings phase; Phase 5 currently exposes only the authenticated block count and server filtering.
+- [x] 2026-10-30 — Settings block-list route 구현 완료: `GET /v1/me/blocks`가 호출자 스코프로 차단 대상의 **공개 닉네임**을 반환하고(중립 기본값 폴백) `DELETE /v1/users/:id/block`이 멱등 해제를 제공한다 / DEC-011.
 - [ ] Generate Opinion Map groups in Phase 6; until groups exist, diverse comment sort falls back to latest.
+- [x] 2026-10-30 — `0015_public_profile.sql` 운영 D1 적용 + Worker 배포 완료(승인 "API·DB와 TestFlight"): pre-0015 백업(`0600`, sha256 기록)·`integrity_check`/FK 검증·복원 클론 rehearsal 후 적용, 사후 pending 0·스키마/백필/카운트 확인, 운영 smoke 통과. version `8579a487-…` 배포, 직전 `2a07b5cb-…`가 rollback 기준 / DEC-011, DEC-012.
+- [ ] 운영에서 인증 사용자 대상 `/v1/me/profile`·`/v1/me/recommendation` round-trip을 1회 확인한다 — 자격증명 접근·불필요한 쓰기를 피해 이번 배포에서는 실행하지 않았다(운영 comments·issues 0으로 닉네임 직렬화 경로도 미관측).
 
 - [x] 2026-10-27 — Phase 2 Home account cursor API, all-issues server count, local-only migration, auth/isolation/full-count tests completed and merged to develop / DEC-002.
 - [x] 2026-10-27 — 0008 category migration을 local D1에 적용하고 `articles`, `issues`, `interests`의 legacy category 제거/변환을 확인했다 / DEC-001.
