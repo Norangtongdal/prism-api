@@ -1,9 +1,11 @@
 import { clusterArticles, ISSUE_WINDOW_SECONDS, MAX_CLUSTER_INPUTS, type ClusterInput, type IssueCluster } from "../core/issue-clustering";
-import { assignIssueIds } from "../core/issue-identities";
+import { assignIssueIds, type ExistingIssueIdentity } from "../core/issue-identities";
 import { parseCachedBriefing } from "../core/briefing";
 import type { Article, BriefingData } from "../types";
 
 const MAX_D1_BATCH_STATEMENTS = 90;
+// Per-page cap on issues returned by listIssues; offset walks the pool back.
+export const ISSUES_PAGE_LIMIT = 150;
 
 export type PublicIssue = {
   id: number;
@@ -19,22 +21,28 @@ export type PublicIssue = {
   briefing: BriefingData | null;
 };
 
+type CarriedSummary = { summary: string | null; summary_model: string | null; briefing_data: string | null };
+
 export async function rebuildIssueClusters(db: D1Database, nowSeconds: number): Promise<number> {
   const rows = await db.prepare(`SELECT id,category,title,published_at,body FROM articles
     WHERE body IS NOT NULL ORDER BY strftime('%s',published_at) DESC,id DESC LIMIT ?`)
     .bind(MAX_CLUSTER_INPUTS).all<ClusterInput>();
   const clusters = clusterArticles(rows.results, nowSeconds, ISSUE_WINDOW_SECONDS);
-  const previous = await db.prepare(`SELECT i.cluster_key,i.issue_id FROM issue_generation_state state
-    JOIN issue_generation_issues i ON i.generation_id=state.generation_id WHERE state.singleton=1`)
-    .all<{ cluster_key: string; issue_id: number }>();
-  const issueIds = assignIssueIds(clusters.map(cluster => ({ clusterKey: cluster.clusterKey })), previous.results);
+  const identities = await issueIdentities(db);
+  const issueIds = assignIssueIds(clusters.map(cluster => ({ clusterKey: cluster.clusterKey })), identities);
+  const carries = await archiveSummaries(db, clusters, issueIds);
+  const previousGeneration = await db.prepare("SELECT generation_id FROM issue_generation_state WHERE singleton=1")
+    .first<{ generation_id: string }>();
   const generationId = crypto.randomUUID();
   await db.prepare("INSERT INTO issue_generations(generation_id,created_at) VALUES(?,?)").bind(generationId, nowSeconds).run();
   try {
-    const issueStatements = clusters.map(cluster => stagedIssue(db, generationId, cluster, nowSeconds, issueIds.get(cluster.clusterKey)!));
+    const issueStatements = clusters.map(cluster => carries.has(cluster.clusterKey)
+      ? stagedCarriedIssue(db, generationId, cluster, nowSeconds, issueIds.get(cluster.clusterKey)!, carries.get(cluster.clusterKey)!)
+      : stagedIssue(db, generationId, cluster, nowSeconds, issueIds.get(cluster.clusterKey)!));
     await runChunks(db, issueStatements);
     const linkStatements = clusters.flatMap(cluster => cluster.articleIds.map(articleId => stagedArticle(db, generationId, cluster.clusterKey, articleId)));
     await runChunks(db, linkStatements);
+    await retireGeneration(db, previousGeneration?.generation_id ?? null);
   } catch (error) {
     try {
       await db.prepare(`DELETE FROM issue_generations WHERE generation_id=?
@@ -48,6 +56,13 @@ export async function rebuildIssueClusters(db: D1Database, nowSeconds: number): 
   await db.prepare(`INSERT INTO issue_generation_state(singleton,generation_id) VALUES(1,?)
     ON CONFLICT(singleton) DO UPDATE SET generation_id=excluded.generation_id`).bind(generationId).run();
   try {
+    await db.prepare(`DELETE FROM archived_issues WHERE issue_id IN
+      (SELECT issue_id FROM issue_generation_issues WHERE generation_id=?)`).bind(generationId).run();
+  } catch (error) {
+    const errorType = error instanceof Error ? error.name : "unknown";
+    console.warn(JSON.stringify({ event: "issue_archive_resurrection_cleanup_failed", error: errorType }));
+  }
+  try {
     await db.prepare(`DELETE FROM issue_generations WHERE generation_id!=?
       AND NOT EXISTS(SELECT 1 FROM issue_generation_state WHERE issue_generation_state.generation_id=issue_generations.generation_id)`)
       .bind(generationId).run();
@@ -56,6 +71,76 @@ export async function rebuildIssueClusters(db: D1Database, nowSeconds: number): 
     console.warn(JSON.stringify({ event: "issue_generation_cleanup_failed", error: errorType }));
   }
   return clusters.length;
+}
+
+// Identitiy seed for the next allocation: archive first, then the live
+// generation, so a cluster key present in both keeps the live id.
+export async function issueIdentities(db: D1Database): Promise<ExistingIssueIdentity[]> {
+  const [archived, live] = await Promise.all([
+    db.prepare("SELECT cluster_key,issue_id FROM archived_issues").all<ExistingIssueIdentity>(),
+    db.prepare(`SELECT i.cluster_key,i.issue_id FROM issue_generation_state state
+      JOIN issue_generation_issues i ON i.generation_id=state.generation_id WHERE state.singleton=1`)
+      .all<ExistingIssueIdentity>(),
+  ]);
+  return [...archived.results, ...live.results];
+}
+
+// DEC-004: an archived issue re-formed with an unchanged source set keeps its
+// cached summary, summary model and briefing instead of re-summarizing.
+async function archiveSummaries(
+  db: D1Database,
+  clusters: IssueCluster[],
+  issueIds: Map<string, number>,
+): Promise<Map<string, CarriedSummary>> {
+  const carries = new Map<string, CarriedSummary>();
+  if (clusters.length === 0) return carries;
+  const rows = await inChunks(db, clusters.map(cluster => cluster.clusterKey),
+    keys => db.prepare(`SELECT issue_id,cluster_key,summary,summary_model,briefing_data FROM archived_issues
+      WHERE cluster_key IN (${keys.map(() => "?").join(",")})`).bind(...keys).all<ArchivedIssueRow>());
+  const byKey = new Map(rows.map(row => [row.cluster_key, row]));
+  const articleRows = await inChunks(db, [...new Set(rows.map(row => row.issue_id))],
+    ids => db.prepare(`SELECT issue_id,article_id FROM archived_issue_articles
+      WHERE issue_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all<{ issue_id: number; article_id: number }>());
+  const articlesByIssue = new Map<number, number[]>();
+  for (const row of articleRows) articlesByIssue.set(row.issue_id, [...(articlesByIssue.get(row.issue_id) ?? []), row.article_id]);
+  for (const cluster of clusters) {
+    const archived = byKey.get(cluster.clusterKey);
+    if (!archived || issueIds.get(cluster.clusterKey) !== archived.issue_id) continue;
+    const archivedIds = (articlesByIssue.get(archived.issue_id) ?? []).sort((a, b) => a - b);
+    if (archivedIds.length === cluster.articleIds.length && archivedIds.every((id, index) => id === cluster.articleIds[index])) {
+      carries.set(cluster.clusterKey, { summary: archived.summary, summary_model: archived.summary_model, briefing_data: archived.briefing_data });
+    }
+  }
+  return carries;
+}
+
+export async function inChunks<T, V>(db: D1Database, values: V[], query: (chunk: V[]) => Promise<D1Result<T>>): Promise<T[]> {
+  const results: T[] = [];
+  for (let offset = 0; offset < values.length; offset += MAX_D1_BATCH_STATEMENTS) {
+    const chunk = values.slice(offset, offset + MAX_D1_BATCH_STATEMENTS);
+    results.push(...(await query(chunk)).results);
+  }
+  return results;
+}
+
+type ArchivedIssueRow = { issue_id: number; cluster_key: string; summary: string | null; summary_model: string | null; briefing_data: string | null };
+
+// Copy the retiring generation into the archive verbatim before the cascade
+// delete, then drop archive rows for issues that returned to the live
+// generation so an issue_id stays in at most one pool.
+async function retireGeneration(db: D1Database, oldGenerationId: string | null): Promise<void> {
+  if (oldGenerationId === null) return;
+  await db.batch([
+    db.prepare(`INSERT INTO archived_issues(issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model,briefing_data)
+      SELECT issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model,briefing_data
+      FROM issue_generation_issues WHERE generation_id=?
+      ON CONFLICT(issue_id) DO UPDATE SET cluster_key=excluded.cluster_key,title=excluded.title,category=excluded.category,
+        created_at=excluded.created_at,updated_at=excluded.updated_at,summary=excluded.summary,
+        summary_model=excluded.summary_model,briefing_data=excluded.briefing_data`).bind(oldGenerationId),
+    db.prepare(`INSERT INTO archived_issue_articles(issue_id,article_id) SELECT i.issue_id,ia.article_id
+      FROM issue_generation_articles ia JOIN issue_generation_issues i ON i.generation_id=? AND i.cluster_key=ia.cluster_key
+      ON CONFLICT DO NOTHING`).bind(oldGenerationId),
+  ]);
 }
 
 async function runChunks(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
@@ -83,13 +168,19 @@ function stagedIssue(db: D1Database, generationId: string, cluster: IssueCluster
       generationId, issueId, cluster.clusterKey, cluster.title, cluster.category, cluster.createdAt, nowSeconds);
 }
 
+function stagedCarriedIssue(db: D1Database, generationId: string, cluster: IssueCluster, nowSeconds: number, issueId: number, carried: CarriedSummary): D1PreparedStatement {
+  return db.prepare(`INSERT INTO issue_generation_issues(generation_id,issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model,briefing_data)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`)
+    .bind(generationId, issueId, cluster.clusterKey, cluster.title, cluster.category, cluster.createdAt, nowSeconds,
+      carried.summary, carried.summary_model, carried.briefing_data);
+}
+
 function stagedArticle(db: D1Database, generationId: string, clusterKey: string, articleId: number): D1PreparedStatement {
   return db.prepare("INSERT INTO issue_generation_articles(generation_id,cluster_key,article_id) VALUES(?,?,?)")
     .bind(generationId, clusterKey, articleId);
 }
 
 type IssueRow = {
-  generation_id: string;
   issue_id: number;
   issue_title: string;
   issue_category: string;
@@ -109,21 +200,55 @@ type IssueRow = {
   article_model: string | null;
 };
 
-export async function listIssues(db: D1Database): Promise<PublicIssue[]> {
-  const rows = await db.prepare(`SELECT i.generation_id,i.issue_id,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at,i.summary issue_summary,i.summary_model issue_model,i.briefing_data issue_briefing_data,
-      (SELECT COUNT(*) FROM comments c WHERE c.issue_id=i.issue_id AND c.deleted_at IS NULL) issue_comment_count,
-      (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=i.category AND related.body IS NOT NULL
-        AND related.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=i.generation_id AND cluster_key=i.cluster_key)
-        ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
-      a.id article_id,a.url,a.title,a.provider,a.category,a.published_at,a.summary article_summary,a.summary_model article_model
-    FROM issue_generation_state state JOIN issue_generation_issues i ON i.generation_id=state.generation_id
-    JOIN issue_generation_articles ia ON ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key
-    JOIN articles a ON a.id=ia.article_id
-    WHERE state.singleton=1 ORDER BY i.updated_at DESC,i.issue_id DESC,a.id ASC LIMIT 150`).all<IssueRow>();
+// The read pool is the live generation plus the archive, excluding archive rows
+// whose issue is live again, newest first. Rows fan out to one article each.
+const ISSUE_POOL_SQL = `WITH active AS (SELECT generation_id FROM issue_generation_state WHERE singleton=1),
+  pool AS (
+    SELECT 1 live,i.issue_id,i.cluster_key,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at,
+      i.summary issue_summary,i.summary_model issue_model,i.briefing_data issue_briefing_data
+    FROM issue_generation_issues i JOIN active ON i.generation_id=active.generation_id
+    UNION ALL
+    SELECT 0 live,a.issue_id,a.cluster_key,a.title issue_title,a.category issue_category,a.updated_at issue_updated_at,
+      a.summary issue_summary,a.summary_model issue_model,a.briefing_data issue_briefing_data
+    FROM archived_issues a WHERE NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN active ON c.generation_id=active.generation_id
+      WHERE c.issue_id=a.issue_id)
+  )`;
+
+const ISSUE_ROW_SQL = `
+    (SELECT COUNT(*) FROM comments c WHERE c.issue_id=selected.issue_id AND c.deleted_at IS NULL) issue_comment_count,
+    (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=selected.issue_category
+      AND related.body IS NOT NULL AND related.id NOT IN
+        (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM active) AND cluster_key=selected.cluster_key
+         UNION SELECT article_id FROM archived_issue_articles WHERE issue_id=selected.issue_id)
+      ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
+    a.id article_id,a.url,a.title,a.provider,a.category,a.published_at,a.summary article_summary,a.summary_model article_model
+  FROM selected
+  LEFT JOIN issue_generation_articles la ON selected.live=1 AND la.generation_id=(SELECT generation_id FROM active) AND la.cluster_key=selected.cluster_key
+  LEFT JOIN archived_issue_articles aa ON selected.live=0 AND aa.issue_id=selected.issue_id
+  JOIN articles a ON a.id=COALESCE(la.article_id,aa.article_id)`;
+
+export async function listIssues(db: D1Database, offset: number): Promise<PublicIssue[]> {
+  const rows = await db.prepare(`${ISSUE_POOL_SQL},
+    selected AS (SELECT * FROM pool ORDER BY issue_updated_at DESC,issue_id DESC LIMIT ${ISSUES_PAGE_LIMIT} OFFSET ?)
+    SELECT selected.*,${ISSUE_ROW_SQL}
+    ORDER BY selected.issue_updated_at DESC,selected.issue_id DESC,a.id ASC`).bind(offset).all<IssueRow>();
+  return hydrateIssues(rows.results);
+}
+
+export async function getIssue(db: D1Database, issueId: number): Promise<PublicIssue | null> {
+  const rows = await db.prepare(`${ISSUE_POOL_SQL},
+    selected AS (SELECT * FROM pool WHERE issue_id=? ORDER BY live DESC)
+    SELECT selected.*,${ISSUE_ROW_SQL}
+    ORDER BY selected.issue_updated_at DESC,selected.issue_id DESC,a.id ASC`).bind(issueId).all<IssueRow>();
+  const issues = hydrateIssues(rows.results);
+  return issues.length === 1 ? issues[0] : null;
+}
+
+function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
   const issues = new Map<number, PublicIssue>();
   const briefingByIssue = new Map<number, string | null>();
   const relatedIdsByIssue = new Map<number, number[]>();
-  for (const row of rows.results) {
+  for (const row of rows) {
     let issue = issues.get(row.issue_id);
     if (!issue) {
       issue = {
@@ -133,15 +258,15 @@ export async function listIssues(db: D1Database): Promise<PublicIssue[]> {
         updated_at: row.issue_updated_at,
         summary: row.issue_summary,
         ai_generated: row.issue_summary !== null,
-         summary_model: row.issue_model,
-         comment_count: row.issue_comment_count,
-         recommendation_interest: null,
-         articles: [],
-          briefing: null,
-       };
-       issues.set(issue.id, issue);
-       briefingByIssue.set(issue.id, row.issue_briefing_data);
-       relatedIdsByIssue.set(issue.id, parseIds(row.related_article_ids));
+        summary_model: row.issue_model,
+        comment_count: row.issue_comment_count,
+        recommendation_interest: null,
+        articles: [],
+        briefing: null,
+      };
+      issues.set(issue.id, issue);
+      briefingByIssue.set(issue.id, row.issue_briefing_data);
+      relatedIdsByIssue.set(issue.id, parseIds(row.related_article_ids));
     }
     issue.articles.push({
       id: row.article_id,

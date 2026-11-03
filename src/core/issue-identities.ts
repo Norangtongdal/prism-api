@@ -1,16 +1,16 @@
 export type IssueIdentityInput = { clusterKey: string };
 export type ExistingIssueIdentity = { cluster_key: string; issue_id: number };
 
+// `existing` must carry every identity that is still addressable — the current
+// generation and the persistent archive — so a new cluster anchored on an
+// article id that an archived issue already holds under a different key can
+// never mint a duplicate issue_id.
 export function assignIssueIds(
   clusters: readonly IssueIdentityInput[],
   existing: readonly ExistingIssueIdentity[],
 ): Map<string, number> {
   const previousIds = new Map(existing.map(issue => [issue.cluster_key, issue.issue_id]));
-  const preserved = clusters.flatMap(cluster => {
-    const id = previousIds.get(cluster.clusterKey);
-    return id === undefined ? [] : [id];
-  });
-  const used = new Set(preserved);
+  const used = new Set(existing.map(issue => issue.issue_id));
   const reservedKeys = new Set(clusters.map(cluster => Number(cluster.clusterKey)).filter(Number.isSafeInteger));
   let nextId = Math.max(0, ...existing.map(issue => issue.issue_id), ...reservedKeys) + 1;
   const assigned = new Map<string, number>();

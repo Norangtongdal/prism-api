@@ -3,7 +3,6 @@ import type { Article, Category, HomeFeed, HomeIssue } from "../types";
 const HOME_PAGE_SIZE = 20;
 
 type IssueRow = {
-  generation_id: string;
   issue_id: number;
   cluster_key: string;
   issue_title: string;
@@ -71,9 +70,13 @@ export async function homeFeed(
 
 export async function countNewIssues(db: D1Database, since: number | null): Promise<number> {
   if (since === null) return 0;
-  const row = await db.prepare(`SELECT COUNT(*) AS count FROM issue_generation_state state
-    JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
-    WHERE state.singleton=1 AND issue.updated_at>?`).bind(since).first<CountRow>();
+  const row = await db.prepare(`SELECT COUNT(*) AS count FROM (
+    SELECT issue.updated_at FROM issue_generation_state state
+      JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id WHERE state.singleton=1
+    UNION ALL
+    SELECT a.updated_at FROM archived_issues a WHERE NOT EXISTS(SELECT 1 FROM issue_generation_state s
+      JOIN issue_generation_issues c ON c.generation_id=s.generation_id WHERE s.singleton=1 AND c.issue_id=a.issue_id)
+  ) pool WHERE pool.updated_at>?`).bind(since).first<CountRow>();
   return row?.count ?? 0;
 }
 
@@ -94,32 +97,47 @@ async function fetchHomePage(
   offset: number,
 ): Promise<IssueRow[]> {
   const ordered = personalizedSort ? 1 : 0;
-  const result = await db.prepare(`WITH selected AS (
-      SELECT issue.generation_id,issue.issue_id,issue.cluster_key,issue.title issue_title,
-        issue.category issue_category,issue.updated_at issue_updated_at,issue.summary issue_summary,
-        issue.summary_model issue_model,
-        CASE WHEN EXISTS(SELECT 1 FROM interests interest
-          WHERE interest.user_id=? AND interest.category=issue.category) THEN 1 ELSE 0 END interest_match
-      FROM issue_generation_state state
-      JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
-      WHERE state.singleton=1 AND (?='' OR issue.category=?)
-      ORDER BY CASE WHEN ?=1 THEN interest_match ELSE 0 END DESC,
-        issue.updated_at DESC,issue.issue_id DESC
-      LIMIT ? OFFSET ?
-    )
+  const result = await db.prepare(`WITH active AS (SELECT generation_id FROM issue_generation_state WHERE singleton=1),
+      pool AS (
+        SELECT 1 live,issue.issue_id,issue.cluster_key,issue.title issue_title,issue.category issue_category,
+          issue.updated_at issue_updated_at,issue.summary issue_summary,issue.summary_model issue_model,
+          CASE WHEN EXISTS(SELECT 1 FROM interests interest
+            WHERE interest.user_id=? AND interest.category=issue.category) THEN 1 ELSE 0 END interest_match
+        FROM issue_generation_state state
+        JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
+        WHERE state.singleton=1 AND (?='' OR issue.category=?)
+        UNION ALL
+        SELECT 0 live,a.issue_id,a.cluster_key,a.title,a.category,a.updated_at,a.summary,a.summary_model,
+          CASE WHEN EXISTS(SELECT 1 FROM interests interest
+            WHERE interest.user_id=? AND interest.category=a.category) THEN 1 ELSE 0 END interest_match
+        FROM archived_issues a
+        WHERE (?='' OR a.category=?) AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c
+          JOIN active ON c.generation_id=active.generation_id WHERE c.issue_id=a.issue_id)
+      ),
+      selected AS (
+        SELECT * FROM pool
+        ORDER BY CASE WHEN ?=1 THEN interest_match ELSE 0 END DESC,
+          issue_updated_at DESC,issue_id DESC
+        LIMIT ? OFFSET ?
+      )
     SELECT selected.*,
       article.id article_id,article.url,article.title,article.provider,article.category,
       article.published_at,article.summary article_summary,article.summary_model article_model,
-      (SELECT COUNT(*) FROM issue_generation_articles related
-        JOIN comments comment ON comment.article_id=related.article_id
-        WHERE related.generation_id=selected.generation_id AND related.cluster_key=selected.cluster_key) comment_count
+      (SELECT COUNT(*) FROM comments comment WHERE comment.article_id IN
+        (SELECT link.article_id FROM issue_generation_articles link
+          WHERE link.generation_id=(SELECT generation_id FROM active) AND link.cluster_key=selected.cluster_key AND selected.live=1
+         UNION ALL SELECT link.article_id FROM archived_issue_articles link
+          WHERE link.issue_id=selected.issue_id AND selected.live=0)) comment_count
     FROM selected
-    JOIN issue_generation_articles link ON link.generation_id=selected.generation_id
-      AND link.cluster_key=selected.cluster_key
-    JOIN articles article ON article.id=link.article_id
+    LEFT JOIN issue_generation_articles live_link ON selected.live=1 AND live_link.generation_id=(SELECT generation_id FROM active)
+      AND live_link.cluster_key=selected.cluster_key
+    LEFT JOIN archived_issue_articles archive_link ON selected.live=0 AND archive_link.issue_id=selected.issue_id
+    JOIN articles article ON article.id=COALESCE(live_link.article_id,archive_link.article_id)
     ORDER BY CASE WHEN ?=1 THEN selected.interest_match ELSE 0 END DESC,
       selected.issue_updated_at DESC,selected.issue_id DESC,article.id ASC`)
-    .bind(userId ?? 0, category, category, ordered, HOME_PAGE_SIZE + 1, offset, ordered)
+    .bind(userId ?? 0, category, category, userId ?? 0, category, category, ordered, HOME_PAGE_SIZE + 1, offset, ordered)
+    .all<IssueRow>();
+  return result.results;
     .all<IssueRow>();
   return result.results;
 }
