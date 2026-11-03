@@ -9,9 +9,8 @@
   "routes": [{ "pattern": "prism.bdev.io", "custom_domain": true }],
   "d1_databases": [{ "binding": "DB", "database_name": "prism-api", "database_id": "151a6c19-76ee-4203-bf0c-7ca23c2eb26d", "migrations_dir": "migrations" }],
   "ratelimits": [{ "name": "PASSWORD_HASH_LIMITER", "namespace_id": "2414291535942553", "simple": { "limit": 30, "period": 60 } }],
-  "triggers": { "crons": ["0 * * * *", "1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47,49,51,53,55,57,59 * * * *"] },
+  "triggers": { "crons": ["0 * * * *"] },
   "vars": {
-    "PRISM_BACKFILL_LOCAL": "1",
     "PRISM_CORS_ORIGIN": "tauri://localhost,https://tauri.localhost,http://tauri.localhost,http://localhost:1420",
     "ARTICLE_BODY_RETENTION_DAYS": "30",
     "OPENROUTER_MODEL": "google/gemini-2.5-flash-lite",
