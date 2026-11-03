@@ -10,7 +10,7 @@ updated: 2026-11-03
 
 - [ ] 아카이브 무증가 억제 결정: 공개 읽기 엔드포인트 rate limit 도입과 아카이브 보존 기간 정책을 사용자 승인으로 확정한다(기록된 제안, 비파괴 — 임의 삭제 금지). DEC-013 후속.
 - [x] 2026-11-03 — `feat/issue-archive`를 develop으로 ff 통합, 원격 push·D1 0016·0017 apply, 승인된 임시 크론+플래그 운영 백필(102행) 완료 후 원복·최종 배포(8e24e9e1)·스모크까지 실행했다. DEC-013.
-- [ ] 백필된 아카이브 이슈 요약은 시간당 4건 cron으로 순차 채워진다(모니터링). README 백필 문구 갱신은 별도 문서 정리로 진행한다. DEC-013.
+- [ ] 백필된 아카이브 이슈 요약은 시간당 4건 cron으로 순차 채워진다(모니터링). `backfill_state`에 겹침 실행 잔여 커서 1행(cursor_at 1793440234)이 남아 다음 승인 백필이 그 지점부터 재개한다 — 소진은 실행 시점에 확인. README 문구는 갱신 완료. DEC-013.
 - [ ] 운영 백필 실행 방식과 Worker 배포를 사용자 승인으로 확정해 실행한다(프로브 → 백필 → 배포 → 스모크). DEC-013.
 - [ ] Confirm OpenRouter provides an enforceable per-request billing ceiling compatible with the `$20` monthly budget; until verified, treat D1 accounting as a soft reservation ledger and do not claim a hard billing cap.
 - [ ] Decide unsafe-link allowed domains, accumulated-report auto-hide thresholds, and report-result notifications; no Figma policy is specified.
