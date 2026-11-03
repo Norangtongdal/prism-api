@@ -63,6 +63,13 @@ export default {
   },
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === BACKFILL_CRON) {
+      // Defense in depth: the backfill cron is never registered in
+      // wrangler.jsonc, and this flag is never set there either — a local
+      // verification run passes `--var PRISM_BACKFILL_LOCAL:1`.
+      if (env.PRISM_BACKFILL_LOCAL !== "1") {
+        console.info(JSON.stringify({ event: "issue_archive_backfill_skipped", reason: "backfill_flag_absent" }));
+        return;
+      }
       ctx.waitUntil(backfillIssueArchive(env.DB).then(metrics => {
         console.info(JSON.stringify({ event: "issue_archive_backfill", status: "ok", ...metrics }));
       }).catch(error => {

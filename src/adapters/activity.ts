@@ -29,20 +29,32 @@ function articleFromRow(row: IssueRow): Article | null {
 }
 
 export async function savedIssues(db: D1Database, userId: number): Promise<SavedIssue[]> {
-  const rows = await db.prepare(`SELECT i.issue_id id,s.issue_id,i.title,i.category,i.updated_at,i.summary,i.summary_model,i.briefing_data,
-      (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=i.category AND related.body IS NOT NULL
-        AND related.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=i.generation_id AND cluster_key=i.cluster_key)
+  // Pool-aware: a saved issue that has retired into the archive stays listed.
+  const rows = await db.prepare(`WITH active AS (SELECT generation_id FROM issue_generation_state WHERE singleton=1),
+      pool AS (
+        SELECT 1 live,i.issue_id,i.cluster_key,i.title,i.category,i.updated_at,i.summary,i.summary_model,i.briefing_data
+        FROM issue_generation_issues i JOIN active ON i.generation_id=active.generation_id
+        UNION ALL
+        SELECT 0,a.issue_id,a.cluster_key,a.title,a.category,a.updated_at,a.summary,a.summary_model,a.briefing_data
+        FROM archived_issues a WHERE NOT EXISTS(SELECT 1 FROM issue_generation_issues c
+          JOIN active ON c.generation_id=active.generation_id WHERE c.issue_id=a.issue_id)
+      )
+    SELECT pool.issue_id id,s.issue_id,pool.title,pool.category,pool.updated_at,pool.summary,pool.summary_model,pool.briefing_data,
+      (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=pool.category AND related.body IS NOT NULL
+        AND related.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM active) AND cluster_key=pool.cluster_key
+          UNION SELECT article_id FROM archived_issue_articles WHERE issue_id=pool.issue_id)
         ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
       MAX(s.saved_at) saved_at,h.last_viewed_at,a.id article_id,a.url,a.title article_title,a.provider,a.category article_category,a.published_at,
       a.summary article_summary,a.summary_model article_model,
-      (SELECT COUNT(*) FROM comments c WHERE c.issue_id=i.issue_id AND c.deleted_at IS NULL) comment_count
-    FROM saved s JOIN issue_generation_state state ON state.singleton=1
-    JOIN issue_generation_issues i ON i.generation_id=state.generation_id AND i.issue_id=s.issue_id
-    LEFT JOIN issue_generation_articles ia ON ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key
-    LEFT JOIN articles a ON a.id=ia.article_id
+      (SELECT COUNT(*) FROM comments c WHERE c.issue_id=pool.issue_id AND c.deleted_at IS NULL) comment_count
+    FROM saved s JOIN pool ON pool.issue_id=s.issue_id
+    LEFT JOIN issue_generation_articles live_link ON pool.live=1 AND live_link.generation_id=(SELECT generation_id FROM active)
+      AND live_link.cluster_key=pool.cluster_key
+    LEFT JOIN archived_issue_articles archive_link ON pool.live=0 AND archive_link.issue_id=pool.issue_id
+    LEFT JOIN articles a ON a.id=COALESCE(live_link.article_id,archive_link.article_id)
     LEFT JOIN home_view_cursors h ON h.user_id=s.user_id
-    WHERE s.user_id=? AND s.issue_id IS NOT NULL GROUP BY i.issue_id,a.id
-    ORDER BY MAX(s.saved_at) DESC,i.updated_at DESC,a.id ASC`).bind(userId).all<IssueRow>();
+    WHERE s.user_id=? AND s.issue_id IS NOT NULL GROUP BY pool.issue_id,a.id
+    ORDER BY MAX(s.saved_at) DESC,pool.updated_at DESC,a.id ASC`).bind(userId).all<IssueRow>();
   const byIssue = new Map<number, SavedIssue>();
   const briefingByIssue = new Map<number, string | null>();
   const relatedIdsByIssue = new Map<number, number[]>();

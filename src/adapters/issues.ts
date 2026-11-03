@@ -74,7 +74,8 @@ export async function rebuildIssueClusters(db: D1Database, nowSeconds: number): 
 }
 
 // Identitiy seed for the next allocation: archive first, then the live
-// generation, so a cluster key present in both keeps the live id.
+// generation, so a cluster key present in both keeps the live id. `live`
+// marks the current generation for callers that must not touch live issues.
 export async function issueIdentities(db: D1Database): Promise<ExistingIssueIdentity[]> {
   const [archived, live] = await Promise.all([
     db.prepare("SELECT cluster_key,issue_id FROM archived_issues").all<ExistingIssueIdentity>(),
@@ -82,6 +83,7 @@ export async function issueIdentities(db: D1Database): Promise<ExistingIssueIden
       JOIN issue_generation_issues i ON i.generation_id=state.generation_id WHERE state.singleton=1`)
       .all<ExistingIssueIdentity>(),
   ]);
+  for (const identity of live.results) identity.live = true;
   return [...archived.results, ...live.results];
 }
 
@@ -121,6 +123,61 @@ export async function inChunks<T, V>(db: D1Database, values: V[], query: (chunk:
     results.push(...(await query(chunk)).results);
   }
   return results;
+}
+
+// The legacy `issue_articles` mapping only holds pre-0006 rows, so every
+// article→issue lookup consults the legacy table, the archive and the live
+// generation. Returns the issue id or null when the article has none.
+export async function issueIdForArticle(db: D1Database, articleId: number): Promise<number | null> {
+  const row = await db.prepare(`SELECT issue_id FROM (
+      SELECT issue_id FROM issue_articles WHERE article_id=?
+    UNION ALL SELECT i.issue_id FROM archived_issue_articles aia
+      JOIN archived_issues i ON i.issue_id=aia.issue_id WHERE aia.article_id=?
+    UNION ALL SELECT i.issue_id FROM issue_generation_articles iga
+      JOIN issue_generation_issues i ON i.generation_id=iga.generation_id AND i.cluster_key=iga.cluster_key
+      JOIN issue_generation_state state ON i.generation_id=state.generation_id
+      WHERE state.singleton=1 AND iga.article_id=?
+  ) LIMIT 1`).bind(articleId, articleId, articleId).first<{ issue_id: number }>();
+  return row?.issue_id ?? null;
+}
+
+// The first (lowest-id) article of a pool issue: live links, then archive
+// links, then the legacy table. Used to anchor issue-id-routed writes.
+export async function anchorArticleForIssue(db: D1Database, issueId: number): Promise<number | null> {
+  const row = await db.prepare(`SELECT article_id FROM (
+      SELECT iga.article_id FROM issue_generation_articles iga
+        JOIN issue_generation_issues i ON i.generation_id=iga.generation_id AND i.cluster_key=iga.cluster_key
+        JOIN issue_generation_state state ON i.generation_id=state.generation_id
+        WHERE state.singleton=1 AND i.issue_id=?
+    UNION ALL SELECT article_id FROM archived_issue_articles WHERE issue_id=?
+    UNION ALL SELECT article_id FROM issue_articles WHERE issue_id=?
+  ) ORDER BY article_id LIMIT 1`).bind(issueId, issueId, issueId).first<{ article_id: number }>();
+  return row?.article_id ?? null;
+}
+
+type IssueHeaderRow = { title: string; category: string; updated_at: number; source_count: number };
+
+// Pool-aware issue header (title, category, recency, source count) for
+// routes that previously resolved it from the dead legacy `issues` table.
+// Legacy rows keep lowest precedence so pre-0006 tests still resolve.
+export async function issuePoolHeader(db: D1Database, issueId: number): Promise<IssueHeaderRow | null> {
+  const row = await db.prepare(`SELECT issue_title title,issue_category category,issue_updated_at updated_at,
+      (SELECT COUNT(*) FROM issue_generation_articles iga
+        JOIN issue_generation_issues i ON i.generation_id=iga.generation_id AND i.cluster_key=iga.cluster_key
+        JOIN issue_generation_state state ON i.generation_id=state.generation_id
+        WHERE state.singleton=1 AND i.issue_id=selected.issue_id) +
+      (SELECT COUNT(*) FROM archived_issue_articles WHERE issue_id=selected.issue_id) +
+      (SELECT COUNT(*) FROM issue_articles WHERE issue_id=selected.issue_id) source_count
+    FROM (
+      SELECT 2 live,i.issue_id,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at
+        FROM issue_generation_issues i JOIN issue_generation_state state ON i.generation_id=state.generation_id
+        WHERE state.singleton=1 AND i.issue_id=?
+      UNION ALL
+      SELECT 1,a.issue_id,a.title,a.category,a.updated_at FROM archived_issues a WHERE a.issue_id=?
+      UNION ALL
+      SELECT 0,i2.id,i2.title,i2.category,i2.updated_at FROM issues i2 WHERE i2.id=?
+    ) selected ORDER BY live DESC LIMIT 1`).bind(issueId, issueId, issueId).first<IssueHeaderRow>();
+  return row ?? null;
 }
 
 type ArchivedIssueRow = { issue_id: number; cluster_key: string; summary: string | null; summary_model: string | null; briefing_data: string | null };

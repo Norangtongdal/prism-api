@@ -138,8 +138,6 @@ async function fetchHomePage(
     .bind(userId ?? 0, category, category, userId ?? 0, category, category, ordered, HOME_PAGE_SIZE + 1, offset, ordered)
     .all<IssueRow>();
   return result.results;
-    .all<IssueRow>();
-  return result.results;
 }
 
 function groupHomeRows(rows: IssueRow[], interests: Category[], personalized: boolean): HomeIssue[] {
