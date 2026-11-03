@@ -11,13 +11,32 @@ const OPINION_MAP_MAX_INPUT_BYTES = 48_000;
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
 const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
 
-export type ProviderFailure = "missing_key" | "timeout" | "http_400" | "http_401" | "http_402" | "http_408" | "http_429" | "http_502" | "http_503" | "http_error" | "invalid_response";
-export type ProviderResult = { ok: true; result: SummaryResult; costMicros: number } | { ok: false; kind: ProviderFailure; costMicros: number | null };
+export type ProviderFailure = "missing_key" | "timeout" | "http_400" | "http_401" | "http_402" | "http_404" | "http_408" | "http_429" | "http_502" | "http_503" | "http_error" | "invalid_response";
+// "unbilled": the provider provably rejected the request before generating
+// anything, so no usage can exist and the reservation must be released at
+// zero charge. "uncertain": generation may have happened (or its cost is
+// unknown), so the conservative full-reservation charge stays correct.
+export type ProviderBilling = "unbilled" | "uncertain";
+const UNBILLED_FAILURES: ReadonlySet<ProviderFailure> = new Set(["missing_key", "http_400", "http_401", "http_402", "http_404"]);
+export type ProviderResult = { ok: true; result: SummaryResult; costMicros: number } | ProviderFailureResult;
+export type ProviderFailureResult = { ok: false; kind: ProviderFailure; billing: ProviderBilling; costMicros: number | null };
+
+// Single construction point for every provider failure so the billing class
+// cannot drift from the failure kind.
+export function providerFailure(kind: ProviderFailure, costMicros: number | null): ProviderFailureResult {
+  return { ok: false, kind, billing: UNBILLED_FAILURES.has(kind) ? "unbilled" : "uncertain", costMicros };
+}
+
+// The amount to hand to settleSummaryBudget: rejections release the
+// reservation uncharged; uncertain outcomes keep the conservative contract.
+export function settleCharge(result: ProviderFailureResult): number | null {
+  return result.billing === "unbilled" ? 0 : result.costMicros;
+}
 export type CommentAITask = "comment_check" | "comment_rewrite" | "comment_questions";
 export type OpinionMapAIOutput = OpinionMapAnalysis;
 export type IssueBriefingAIOutput = BriefingDraft;
 export type CommentAIOutput = { flagged: boolean; rewrite?: string } | { rewrite: string } | { questions: string[] };
-export type CommentAIResult = { ok: true; output: CommentAIOutput; costMicros: number } | { ok: false; kind: ProviderFailure; costMicros: number | null };
+export type CommentAIResult = { ok: true; output: CommentAIOutput; costMicros: number } | ProviderFailureResult;
 
 function requestBody(model: string, models: string[], input: string, kind: "article" | "issue" | CommentAITask | "opinion_map" | "issue_briefing", maxRequestUsd: number): string {
   const content = kind === "issue_briefing" ? input
@@ -121,7 +140,7 @@ async function boundedText(response: Response): Promise<string> {
 }
 
 function statusFailure(status: number): ProviderFailure {
-  if ([400, 401, 402, 408, 429, 502, 503].includes(status)) return `http_${status}` as ProviderFailure;
+  if ([400, 401, 402, 404, 408, 429, 502, 503].includes(status)) return `http_${status}` as ProviderFailure;
   return "http_error";
 }
 
@@ -130,13 +149,13 @@ function costMicros(value: unknown): number | null {
 }
 
 export async function generateSummary(env: Env, input: string, kind: "article" | "issue", maxTotalCostMicros = 20_000_000): Promise<ProviderResult> {
-  if (!env.OPENROUTER_API_KEY) return { ok: false, kind: "missing_key", costMicros: null };
+  if (!env.OPENROUTER_API_KEY) return providerFailure("missing_key", null);
   const models = fallbackModels(env.OPENROUTER_FALLBACK_MODELS);
   const canRetry = maxTotalCostMicros >= CONSERVATIVE_RETRY_COST_MICROS;
   const attemptCeilingMicros = canRetry
     ? CONSERVATIVE_ATTEMPT_COST_MICROS
     : Math.max(0, Math.floor(maxTotalCostMicros));
-  if (attemptCeilingMicros < 1) return { ok: false, kind: "http_error", costMicros: 0 };
+  if (attemptCeilingMicros < 1) return providerFailure("http_error", 0);
   const maxRequestUsd = attemptCeilingMicros / 1_000_000;
   let retryChargeMicros = 0;
   let response: Response;
@@ -153,70 +172,70 @@ export async function generateSummary(env: Env, input: string, kind: "article" |
       responseText = sent.text;
     }
   } catch (error) {
-    return { ok: false, kind: error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", costMicros: null };
+    return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null);
   }
-  if (!response.ok) return { ok: false, kind: statusFailure(response.status), costMicros: null };
+  if (!response.ok) return providerFailure(statusFailure(response.status), null);
   let payload: unknown;
-  try { payload = JSON.parse(responseText); } catch { return { ok: false, kind: "invalid_response", costMicros: null }; }
-  if (!payload || typeof payload !== "object") return { ok: false, kind: "invalid_response", costMicros: null };
+  try { payload = JSON.parse(responseText); } catch { return providerFailure("invalid_response", null); }
+  if (!payload || typeof payload !== "object") return providerFailure("invalid_response", null);
   const record = payload as Record<string, any>;
   const cost = costMicros(record.usage?.cost);
-  if (record.error) return { ok: false, kind: "http_error", costMicros: cost === null ? null : cost + retryChargeMicros };
+  if (record.error) return providerFailure("http_error", cost === null ? null : cost + retryChargeMicros);
   const content = record.choices?.[0]?.message?.content;
-  if (typeof content !== "string") return { ok: false, kind: "invalid_response", costMicros: cost === null ? null : cost + retryChargeMicros };
+  if (typeof content !== "string") return providerFailure("invalid_response", cost === null ? null : cost + retryChargeMicros);
   let parsed: unknown;
-  try { parsed = JSON.parse(content); } catch { return { ok: false, kind: "invalid_response", costMicros: cost === null ? null : cost + retryChargeMicros }; }
+  try { parsed = JSON.parse(content); } catch { return providerFailure("invalid_response", cost === null ? null : cost + retryChargeMicros); }
   const summary = parseSummaryPayload(parsed);
   const model = typeof record.model === "string" && /^[A-Za-z0-9._:/-]{1,160}$/u.test(record.model) ? record.model : null;
-  if (!summary || !model || cost === null) return { ok: false, kind: "invalid_response", costMicros: cost === null ? null : cost + retryChargeMicros };
+  if (!summary || !model || cost === null) return providerFailure("invalid_response", cost === null ? null : cost + retryChargeMicros);
   return { ok: true, result: { summary, model }, costMicros: cost + retryChargeMicros };
 }
 
 /** Generate a validated comment-specific payload using the same provider controls. */
 export async function generateCommentAI(env: Env, input: string, task: CommentAITask, maxCostMicros = 20_000): Promise<CommentAIResult> {
-  if (!env.OPENROUTER_API_KEY) return { ok: false, kind: "missing_key", costMicros: null };
+  if (!env.OPENROUTER_API_KEY) return providerFailure("missing_key", null);
   const ceiling = Math.min(maxCostMicros, 20_000);
-  if (ceiling < 1) return { ok: false, kind: "http_error", costMicros: 0 };
+  if (ceiling < 1) return providerFailure("http_error", 0);
   let sent: { response: Response; text: string };
   try {
     sent = await send(env, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, task, ceiling / 1_000_000);
   } catch (error) {
-    return { ok: false, kind: error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", costMicros: null };
+    return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null);
   }
-  if (!sent.response.ok) return { ok: false, kind: statusFailure(sent.response.status), costMicros: null };
+  if (!sent.response.ok) return providerFailure(statusFailure(sent.response.status), null);
   const parsed = parseProviderPayload(sent.text);
-  if (!parsed) return { ok: false, kind: "invalid_response", costMicros: null };
+  if (!parsed) return providerFailure("invalid_response", null);
   const output = validateCommentOutput(parsed.value, task);
-  return output ? { ok: true, output, costMicros: parsed.cost } : { ok: false, kind: "invalid_response", costMicros: parsed.cost };
+  return output ? { ok: true, output, costMicros: parsed.cost } : providerFailure("invalid_response", parsed.cost);
 }
 
-export async function generateOpinionMapAI(env: Env, issueContext: string, commentIds: number[], maxCostMicros: number): Promise<{ ok: true; output: OpinionMapAIOutput; costMicros: number } | { ok: false; kind: ProviderFailure; costMicros: number | null }> {
-  if (!env.OPENROUTER_API_KEY) return { ok: false, kind: "missing_key", costMicros: null };
+export async function generateOpinionMapAI(env: Env, issueContext: string, commentIds: number[], maxCostMicros: number): Promise<{ ok: true; output: OpinionMapAIOutput; costMicros: number } | ProviderFailureResult> {
+  if (!env.OPENROUTER_API_KEY) return providerFailure("missing_key", null);
   const ceiling = Math.min(maxCostMicros, 100_000);
-  if (ceiling < 1) return { ok: false, kind: "http_error", costMicros: 0 };
+  if (ceiling < 1) return providerFailure("http_error", 0);
   let sent: { response: Response; text: string };
   try { sent = await send(env, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), issueContext, "opinion_map", ceiling / 1_000_000); }
-  catch (error) { return { ok: false, kind: error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", costMicros: null }; }
-  if (!sent.response.ok) return { ok: false, kind: statusFailure(sent.response.status), costMicros: null };
+  catch (error) { return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null); }
+  if (!sent.response.ok) return providerFailure(statusFailure(sent.response.status), null);
   const parsed = parseProviderPayload(sent.text);
-  if (!parsed) return { ok: false, kind: "invalid_response", costMicros: null };
+  if (!parsed) return providerFailure("invalid_response", null);
   const output = validateAndNormalizeDraft(parsed.value, commentIds);
-  return output ? { ok: true, output, costMicros: parsed.cost } : { ok: false, kind: "invalid_response", costMicros: parsed.cost };
+  return output ? { ok: true, output, costMicros: parsed.cost } : providerFailure("invalid_response", parsed.cost);
 }
 
-export async function generateIssueBriefingAI(env: Env, input: string, sourceIds: number[], relatedIds: number[], maxCostMicros: number): Promise<{ ok: true; output: IssueBriefingAIOutput; model: string; costMicros: number } | { ok: false; kind: ProviderFailure; costMicros: number | null }> {
-  if (!env.OPENROUTER_API_KEY) return { ok: false, kind: "missing_key", costMicros: null };
-  if (new TextEncoder().encode(input).byteLength > OPINION_MAP_MAX_INPUT_BYTES) return { ok: false, kind: "invalid_response", costMicros: 0 };
+export async function generateIssueBriefingAI(env: Env, input: string, sourceIds: number[], relatedIds: number[], maxCostMicros: number): Promise<{ ok: true; output: IssueBriefingAIOutput; model: string; costMicros: number } | ProviderFailureResult> {
+  if (!env.OPENROUTER_API_KEY) return providerFailure("missing_key", null);
+  if (new TextEncoder().encode(input).byteLength > OPINION_MAP_MAX_INPUT_BYTES) return providerFailure("invalid_response", 0);
   const ceiling = Math.min(maxCostMicros, 100_000);
-  if (ceiling < 1) return { ok: false, kind: "http_error", costMicros: 0 };
+  if (ceiling < 1) return providerFailure("http_error", 0);
   let sent: { response: Response; text: string };
   try { sent = await send(env, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "issue_briefing", ceiling / 1_000_000); }
-  catch (error) { return { ok: false, kind: error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", costMicros: null }; }
-  if (!sent.response.ok) return { ok: false, kind: statusFailure(sent.response.status), costMicros: null };
+  catch (error) { return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null); }
+  if (!sent.response.ok) return providerFailure(statusFailure(sent.response.status), null);
   const parsed = parseProviderPayload(sent.text);
-  if (!parsed || !parsed.model) return { ok: false, kind: "invalid_response", costMicros: parsed?.cost ?? null };
+  if (!parsed || !parsed.model) return providerFailure("invalid_response", parsed?.cost ?? null);
   const output = validateBriefingDraft(parsed.value, sourceIds, relatedIds);
-  return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost } : { ok: false, kind: "invalid_response", costMicros: parsed.cost };
+  return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost } : providerFailure("invalid_response", parsed.cost);
 }
 
 function parseProviderPayload(text: string): { value: Record<string, unknown>; cost: number; model: string | null } | null {

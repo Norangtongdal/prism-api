@@ -2,7 +2,8 @@ import type { Env } from "../types";
 import { MIN_PUBLIC_COMMENTS, pairKey, shouldRegenerate, validateAndNormalizeDraft, type OpinionMapDraft, type OpinionMapGroup } from "../core/opinion-map";
 import { utcMonth } from "../core/summaries";
 import { generateOpinionMapAI } from "./openrouter";
-import { reserveSummaryBudget, settleSummaryBudget } from "./summaries";
+import { reserveSummaryBudget, settleSummaryBudget, configuredCapMicros } from "./summaries";
+import { settleCharge } from "./openrouter";
 import { issuePoolHeader } from "./issues";
 
 type CommentRow = { id: number; user_id: number; body: string; created_at: number };
@@ -42,10 +43,10 @@ function stored(result: string): Stored | null {
 async function generate(env: Env, issueId: number, comments: CommentRow[], existing: AnalysisRow | null, now: number): Promise<AnalysisRow | null> {
   const input = JSON.stringify({ issue_id: issueId, comments: comments.map(({ id, body }) => ({ id, body })) });
   if (new TextEncoder().encode(input).length > MAX_ANALYSIS_INPUT_BYTES) return existing;
-  const reservation = await reserveSummaryBudget(env.DB, utcMonth(now), now);
+  const reservation = await reserveSummaryBudget(env.DB, utcMonth(now), now, configuredCapMicros(env));
   if (!reservation) return existing;
   const result = await generateOpinionMapAI(env, input, comments.map(comment => comment.id), reservation.amount);
-  await settleSummaryBudget(env.DB, reservation, result.costMicros);
+  await settleSummaryBudget(env.DB, reservation, result.ok ? result.costMicros : settleCharge(result));
   if (!result.ok) return existing;
   const serialized = JSON.stringify(result.output);
   await env.DB.prepare(`INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result) VALUES(?,?,?,?)

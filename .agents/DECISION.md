@@ -2,9 +2,30 @@
 project: prism-api
 created: 2026-10-27
 updated: 2026-11-03
-decision_count: 7
-decisions: [DEC-013, DEC-012, DEC-011, DEC-004, DEC-002, DEC-001, DEC-003]
+decision_count: 8
+decisions: [DEC-014, DEC-013, DEC-012, DEC-011, DEC-004, DEC-002, DEC-001, DEC-003]
 ---
+
+## DEC-014 — 요약 예산 정산을 실패 클래스별로 구분하고 월 상한을 설정값으로 전환한다
+
+- **Date**: 2026-11-03
+- **Status**: Active
+
+### Context
+
+운영에서 provider 호출이 100% 실패(generic `http_error`)했음에도 실패 1건마다 예약 전압($0.04)이 지출로 확정되어 2026-10 원장이 상한(20,000,000µs)에 도달했고 2026-11도 상한에 도달해 모든 AI 기능이 산출물 0건으로 조용히 차단됐다. 원인 2건: (1) provider 호출 100% 실패(외부 상태 — 재개 실패 원인은 관측 후 별도 라운드), (2) settle(null)이 예약 전액을 청구하는 회계(summaries.ts settle), 그리고 월 상한이 하드코딩되어 있었다.
+
+### Decision
+
+(1) provider 실패 결과에 `billing`("unbilled"|"uncertain") 판별자를 타입으로 강제(openrouter.ts `providerFailure` 헬퍼)한다. 확실한 미청구 실패(`missing_key`, HTTP 400/401/402/404)는 charge 0으로 예약을 해제하고, 청구 가능성이 있는 실패(`timeout`, HTTP 408/429/502/503, 200 수신 후 `invalid_response`, 미확인 상태 `http_error`)는 기존 보수적 전액을 유지한다. (2) 월 상한을 비밀 아닌 설정값 `SUMMARY_MONTHLY_CAP_MICROS`(USD µs)로 전환한다. 미설정·0·잘못된 값은 무제한이며 wrangler.jsonc에는 값을 넣지 않는다. (3) `summary_budget_cap`과 모든 skip 사유를 구조화 로그로 남긴다. (4) `summary_backoff` 테이블로 대상별 실패 백오프를 도입한다(5회 연속 실패 후 마지막 시도가 24시간을 넘길 때까지 스킵, 이후 1회/쿨다운 재시도; 성공 시 행 삭제). (5) 카탈로그에서 삭제된 폴백 슬랙 `google/gemini-2.0-flash-lite-001`을 실측 존재·structured outputs 지원 모델 `google/gemini-2.5-flash`로 교체한다.
+
+### Consequences
+
+provider 거부가 예산을 소진하지 않는다 — 원장은 실제 청구만 반영한다. 상한 미설정 시 무제한 사용 가능성은 운영자가 `SUMMARY_MONTHLY_CAP_MICROS`로 관리한다(현재 무제한 배포). 실패 대상은 쿨다운 단위로 재시도되어 기아와 무한 재시도가 모두 차단된다. 요약 산출은 provider 실패 원인 수정 후에만 생성된다(다음 라운드: 요청 형식/모델/키/크레딧 원인 관측).
+
+### Alternatives
+
+원장 정정 SQL — 사용자 결정 보류(별도 단계). 상한 유지 — 성공 0건 상태에서 원장만 소진하는 관측된 결함을 유지하므로 기각. 실패 시 무조건 전액 유지 — 거부된 요청에 청구가 없음이 확실한 클래스까지 과금하는 결함이므로 기각.
 
 # Decisions
 

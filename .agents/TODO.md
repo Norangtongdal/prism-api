@@ -11,7 +11,9 @@ updated: 2026-11-03
 - [ ] 아카이브 무증가 억제 결정: 공개 읽기 엔드포인트 rate limit 도입과 아카이브 보존 기간 정책을 사용자 승인으로 확정한다(기록된 제안, 비파괴 — 임의 삭제 금지). DEC-013 후속.
 - [x] 2026-11-03 — `feat/issue-archive`를 develop으로 ff 통합, 원격 push·D1 0016·0017 apply, 승인된 임시 크론+플래그 운영 백필(102행) 완료 후 원복·최종 배포(8e24e9e1)·스모크까지 실행했다. DEC-013.
 - [x] 2026-11-03 — 잔여 커서 소진 재실행 완료(tail 메트릭: slices 67 / updated 265 / skipped_live 7), 원복 배포(version 020f0406, `0 * * * *`만), 스모크 200 확인. DEC-013.
-- [ ] 백필된 아카이브 이슈 요약은 시간당 4건 cron으로 순차 채워진다(모니터링). 무커서 발화의 커서 재생성(플래핑) 제거는 별도 코드 개선 과제. DEC-013.
+- [ ] 수정본 배포 후 cron 관측으로 provider 실패 클래스(요청 형식/모델/키/크레딧)를 확정하고 근본 원인을 수정한다. DEC-013 후속.
+- [ ] 백필된 아카이브 이슈 요약은 시간당 4건 cron으로 순차 채워진다(모니터링). 2026-11 원장 정정은 별도 승인 단계. 무커서 발화의 커서 재생성(플래핑) 제거는 별도 코드 개선 과제. DEC-013.
+- [x] 2026-11-03 — 요약 예산 회계 결함 수정(실패 클래스별 정산), `SUMMARY_MONTHLY_CAP_MICROS` 설정화(무설정=무제한), budget_cap 로그, 백오프 테이블, 폴백 슬랙 교체; 145 passed·배포 완료. DEC-014.
 - [ ] 운영 백필 실행 방식과 Worker 배포를 사용자 승인으로 확정해 실행한다(프로브 → 백필 → 배포 → 스모크). DEC-013.
 - [ ] Confirm OpenRouter provides an enforceable per-request billing ceiling compatible with the `$20` monthly budget; until verified, treat D1 accounting as a soft reservation ledger and do not claim a hard billing cap.
 - [ ] Decide unsafe-link allowed domains, accumulated-report auto-hide thresholds, and report-result notifications; no Figma policy is specified.

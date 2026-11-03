@@ -244,7 +244,7 @@ describe("issue comments", () => {
     await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros) VALUES(?,?,0)")
       .bind(month, 20_000_000).run();
     const provider = vi.spyOn(globalThis, "fetch");
-    const result = await aiRewriteOpenRouter(env, "찬성하는 사람들은 바보 같아요.");
+    const result = await aiRewriteOpenRouter({ ...env, SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, "찬성하는 사람들은 바보 같아요.");
     expect(result.fallback).toBe(true);
     expect(result.toned).toContain("어리석은");
     expect(provider).not.toHaveBeenCalled();

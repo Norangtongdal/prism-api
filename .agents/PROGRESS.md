@@ -7,6 +7,24 @@ updated: 2026-11-03
 # Progress
 
 
+## 2026-11-03 — 요약 예산 회계 결함 수정·상한 설정화·백오프·폴백 교체·배포 (develop)
+
+### Completed
+
+- 진단 확정 2건을 수정했다: (1) 정산 정책 타입화 — provider 실패에 `billing`("unbilled"|"uncertain") 판별자를 강제(openrouter.ts `providerFailure` 단일 생성점, `http_404` 신설)하고, 확실한 미청구 실패(missing_key·HTTP 400/401/402/404)는 charge 0, 불확실 실패(timeout·408/429/502/503·200 수신 후 invalid_response·미확인 http_error)는 기존 보수적 전액을 유지한다. summaries·comments_ai·opinion-map의 모든 settle 호출부가 이 정책을 통과한다. (2) 월 상한을 `SUMMARY_MONTHLY_CAP_MICROS` 설정값으로 전환(미설정·0=무제한; wrangler.jsonc에는 값을 넣지 않아 이번 배포는 무제한).
+- `summary_budget_cap`과 모든 skip 사유의 구조화 로그 추가(기존 budget_cap 침묵 제거), `summary_backoff` 테이블(migration 0018, 로컬 적용)로 대상별 백오프(5회 실패 후 24h 쿨다운 재시도, 성공 시 행 삭제) 도입.
+- 카탈로그 실측으로 삭제된 폴백 슬랙 `google/gemini-2.0-flash-lite-001`을 `google/gemini-2.5-flash`(structured outputs 지원, $0.30/$2.50 per 1M)로 교체.
+- 테스트: 기존 140 유지·갱신 + 신규 5건(실패 클래스별 정산 0/전액 6케이스, 무제한 예약, budget_cap 로그, 백오프 스킵·쿨다운 복귀, fallbackModels 파싱) = 145 passed. 게이트 `npm run typecheck && npm test && git diff --check` 통과.
+- 문서: README 예산 계약 갱신(4문단), DEC-014 신설.
+
+### Blockers
+
+- None
+
+### Next
+
+- 배포 후 정각 cron을 tail로 관측해 provider 실패 클래스(요청 형식/모델/키/크레딧)를 확정한다 — 원인 수정은 다음 라운드. 11월 원장 정정은 별도 사용자 단계.
+
 ## 2026-11-03 — 백필 재실행 커서 소진·원복 배포·문서 push (develop)
 
 ### Completed

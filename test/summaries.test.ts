@@ -3,7 +3,8 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import worker from "../src/index";
-import { generatePendingSummaries, reserveSummaryBudget, settleSummaryBudget } from "../src/adapters/summaries";
+import { configuredCapMicros, generatePendingSummaries, reserveSummaryBudget, settleSummaryBudget } from "../src/adapters/summaries";
+import { fallbackModels } from "../src/core/summaries";
 import { initializeSchema } from "./setup-db";
 
 declare module "cloudflare:test" { interface ProvidedEnv extends Env {} }
@@ -138,7 +139,7 @@ describe("summary generation and public fields", () => {
       return mockedSummary();
     });
     vi.stubGlobal("fetch", calls);
-    const config = { ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" };
+    const config = { ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" };
     await generatePendingSummaries(config, now);
     expect(calls).not.toHaveBeenCalled();
     await env.DB.prepare("UPDATE summary_budget SET spent_micros=19_980_000 WHERE month=?").bind(key).run();
@@ -151,7 +152,7 @@ describe("summary generation and public fields", () => {
   it("serializes provider reservations and prevents concurrent calls exceeding the cap", async () => {
     await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros) VALUES('2026-11',0,0)").run();
     const reservationTime = Math.floor(Date.parse("2026-11-05T12:00:00Z") / 1000);
-    const reservations = await Promise.all([reserveSummaryBudget(env.DB, "2026-11", reservationTime), reserveSummaryBudget(env.DB, "2026-11", reservationTime)]);
+    const reservations = await Promise.all([reserveSummaryBudget(env.DB, "2026-11", reservationTime, 20_000_000), reserveSummaryBudget(env.DB, "2026-11", reservationTime, 20_000_000)]);
     expect(reservations.filter(Boolean)).toHaveLength(1);
     expect(reservations.filter(Boolean)[0]).toMatchObject({ amount: 40_000 });
     const row = await env.DB.prepare("SELECT spent_micros,reserved_micros FROM summary_budget WHERE month='2026-11'").first<{ spent_micros: number; reserved_micros: number }>();
@@ -161,8 +162,8 @@ describe("summary generation and public fields", () => {
   it("recovers an expired reservation by charging its full reserved amount", async () => {
     await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros,reserved_at) VALUES('2026-12',0,0,NULL)").run();
     const staleAt = Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000);
-    const stale = await reserveSummaryBudget(env.DB, "2026-12", staleAt);
-    const recovered = await reserveSummaryBudget(env.DB, "2026-12", staleAt + 121);
+    const stale = await reserveSummaryBudget(env.DB, "2026-12", staleAt, 20_000_000);
+    const recovered = await reserveSummaryBudget(env.DB, "2026-12", staleAt + 121, 20_000_000);
     expect(recovered).toMatchObject({ amount: 40_000 });
     expect(recovered?.id).not.toBe(stale?.id);
     await settleSummaryBudget(env.DB, stale!, 50_000);
@@ -175,14 +176,14 @@ describe("summary generation and public fields", () => {
     const article = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
       .bind("https://v.daum.net/v/1301", "over-cap test", "Daum", "정치", "2026-12-05T12:00:00Z", now, "over-cap body", now).first<{ id: number }>();
     vi.stubGlobal("fetch", vi.fn(async () => mockedSummary(25)));
-    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000));
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000));
     const row = await env.DB.prepare("SELECT spent_micros,reserved_micros FROM summary_budget WHERE month='2026-12'").first<{ spent_micros: number; reserved_micros: number }>();
     expect(row?.spent_micros).toBeGreaterThan(20_000_000);
     expect(row?.reserved_micros).toBe(0);
     const uncached = await env.DB.prepare("SELECT summary FROM articles WHERE id=?").bind(article!.id).first<{ summary: string | null }>();
     expect(uncached?.summary).toBeNull();
     const callsBefore = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
-    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000));
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000));
     expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore);
   });
 
@@ -196,7 +197,7 @@ describe("summary generation and public fields", () => {
     const month = "2027-01";
     await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros) VALUES(?,?,0)").bind(month, 20_000_000).run();
     const provider = vi.spyOn(globalThis, "fetch");
-    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, runAt);
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, runAt);
     expect(provider).not.toHaveBeenCalled();
     const response = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
     const payload = await response.text();
@@ -240,7 +241,7 @@ describe("summary generation and public fields", () => {
       return mockedBriefing(article!.id, 25);
     });
     vi.stubGlobal("fetch", calls);
-    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, runAt);
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, runAt);
 
     const row = await env.DB.prepare("SELECT summary,briefing_data FROM issue_generation_issues WHERE generation_id='legacy' AND issue_id=1602001")
       .first<{ summary: string | null; briefing_data: string | null }>();
@@ -251,3 +252,98 @@ describe("summary generation and public fields", () => {
     expect(calls).toHaveBeenCalledTimes(1);
   });
 });
+
+  it("releases reservations uncharged for provably unbilled rejections and charges conservatively for uncertain failures", async () => {
+    // This suite runs last: neutralize summary/briefing debt left by earlier
+    // tests so each case's ledger arithmetic sees only its own target.
+    await env.DB.prepare("UPDATE articles SET summary='preload' WHERE summary IS NULL").run();
+    await env.DB.prepare("UPDATE issue_generation_issues SET briefing_data='{}' WHERE briefing_data IS NULL").run();
+    await env.DB.prepare("UPDATE archived_issues SET briefing_data='{}' WHERE briefing_data IS NULL").run();
+    await env.DB.prepare("DELETE FROM summary_backoff").run();
+    const cases: Array<{ month: string; status: number | "abort"; spent: number }> = [
+      { month: "2027-02", status: 402, spent: 0 },
+      { month: "2027-03", status: 400, spent: 0 },
+      { month: "2027-04", status: 401, spent: 0 },
+      { month: "2027-05", status: 404, spent: 0 },
+      { month: "2027-06", status: 500, spent: 40_000 },
+      { month: "2027-07", status: "abort", spent: 40_000 },
+    ];
+    for (const testCase of cases) {
+      const now = Math.floor(Date.parse(`${testCase.month}-15T12:00:00Z`) / 1000);
+      const article = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
+        .bind(`https://v.daum.net/v/${testCase.month}`, `settle test ${testCase.month}`, "Daum", "정치", `${testCase.month}-15T12:00:00Z`, now, `settle body ${testCase.month}`, now).first<{ id: number }>();
+      const calls = vi.fn(async () => testCase.status === "abort"
+        ? (() => { throw Object.assign(new Error("aborted"), { name: "AbortError" }); })()
+        : new Response(JSON.stringify({ error: { message: "rejected" } }), { status: testCase.status }));
+      vi.stubGlobal("fetch", calls);
+      await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, now);
+      const row = await env.DB.prepare("SELECT spent_micros FROM summary_budget WHERE month=?").bind(testCase.month).first<{ spent_micros: number }>();
+      expect(row?.spent_micros).toBe(testCase.spent);
+      const attempts = await env.DB.prepare("SELECT attempts FROM summary_backoff WHERE kind='article' AND target_id=?").bind(article!.id).first<{ attempts: number }>();
+      expect(attempts?.attempts).toBe(1);
+      await env.DB.prepare("DELETE FROM summary_budget WHERE month=?").bind(testCase.month).run();
+      await env.DB.prepare("DELETE FROM summary_backoff WHERE kind='article' AND target_id=?").bind(article!.id).run();
+      await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(article!.id).run();
+    }
+  });
+
+  it("grants reservations without a cap when SUMMARY_MONTHLY_CAP_MICROS is unset", async () => {
+    const runAt = Math.floor(Date.parse("2027-08-15T12:00:00Z") / 1000);
+    const article = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
+      .bind("https://v.daum.net/v/uncapped", "uncapped test", "Daum", "정치", "2027-08-15T12:00:00Z", runAt, "uncapped body", runAt).first<{ id: number }>();
+    await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros) VALUES('2027-08',20000000,0)").run();
+    expect(configuredCapMicros({})).toBe(0);
+    expect(configuredCapMicros({ SUMMARY_MONTHLY_CAP_MICROS: "" })).toBe(0);
+    expect(configuredCapMicros({ SUMMARY_MONTHLY_CAP_MICROS: "not-a-number" })).toBe(0);
+    expect(configuredCapMicros({ SUMMARY_MONTHLY_CAP_MICROS: "20000000" })).toBe(20_000_000);
+    vi.stubGlobal("fetch", vi.fn(async () => mockedSummary()));
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, runAt);
+    const row = await env.DB.prepare("SELECT spent_micros,reserved_micros FROM summary_budget WHERE month='2027-08'").first<{ spent_micros: number; reserved_micros: number }>();
+    expect(row).toMatchObject({ spent_micros: 20_001_000, reserved_micros: 0 });
+    const uncached = await env.DB.prepare("SELECT summary FROM articles WHERE id=?").bind(article!.id).first<{ summary: string | null }>();
+    expect(uncached?.summary).toBe("검증된 요약");
+    await env.DB.prepare("DELETE FROM summary_budget WHERE month='2027-08'").run();
+    await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(article!.id).run();
+  });
+
+  it("logs a structured budget-cap event when the ledger is exhausted", async () => {
+    const runAt = Math.floor(Date.parse("2027-09-15T12:00:00Z") / 1000);
+    const article = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
+      .bind("https://v.daum.net/v/caplog", "cap log test", "Daum", "정치", "2027-09-15T12:00:00Z", runAt, "cap log body", runAt).first<{ id: number }>();
+    await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros) VALUES('2027-09',20000000,0)").run();
+    const warn = vi.spyOn(console, "warn");
+    vi.stubGlobal("fetch", vi.fn(async () => mockedSummary()));
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, runAt);
+    const events = warn.mock.calls.map(call => { try { return JSON.parse(String(call[0])); } catch { return null; } }).filter(Boolean);
+    expect(events).toContainEqual({ event: "summary_budget_cap", kind: "article" });
+    warn.mockRestore();
+    await env.DB.prepare("DELETE FROM summary_budget WHERE month='2027-09'").run();
+    await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(article!.id).run();
+  });
+
+  it("skips backoff-capped targets and retries them after the cooldown", async () => {
+    const runAt = Math.floor(Date.parse("2027-10-15T12:00:00Z") / 1000);
+    const article = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
+      .bind("https://v.daum.net/v/backoff", "backoff test", "Daum", "정치", "2027-10-15T12:00:00Z", runAt, "backoff body", runAt).first<{ id: number }>();
+    await env.DB.prepare("INSERT INTO summary_backoff(kind,target_id,attempts,last_attempt) VALUES('article',?,5,?)").bind(article!.id, runAt).run();
+    const provider = vi.spyOn(globalThis, "fetch");
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, runAt);
+    expect(provider).not.toHaveBeenCalled();
+    await env.DB.prepare("UPDATE summary_backoff SET last_attempt=? WHERE kind='article' AND target_id=?").bind(runAt - 86_401, article!.id).run();
+    const calls = vi.fn(async () => new Response(JSON.stringify({ error: { message: "rejected" } }), { status: 402 }));
+    vi.stubGlobal("fetch", calls);
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, runAt + 100);
+    expect(calls).toHaveBeenCalledTimes(1);
+    const attempts = await env.DB.prepare("SELECT attempts FROM summary_backoff WHERE kind='article' AND target_id=?").bind(article!.id).first<{ attempts: number }>();
+    expect(attempts?.attempts).toBe(6);
+    provider.mockRestore();
+    await env.DB.prepare("DELETE FROM summary_backoff WHERE kind='article' AND target_id=?").bind(article!.id).run();
+    await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(article!.id).run();
+  });
+
+  it("parses fallback model lists with dedup and a three-slot cap", () => {
+    expect(fallbackModels("google/gemini-2.5-flash, google/gemini-2.5-flash ,meta-llama/llama-3.1-8b-instruct,,x/y,z/w")).toEqual([
+      "google/gemini-2.5-flash", "meta-llama/llama-3.1-8b-instruct", "x/y",
+    ]);
+    expect(fallbackModels("")).toEqual([]);
+  });
