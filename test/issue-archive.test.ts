@@ -53,7 +53,8 @@ async function cachedBriefing(): Promise<string> {
 type IssuePayload = { items: Array<{ id: number; title: string; category: string; summary: string | null; briefing: { body: string[]; unconfirmed: string[] } | null; articles: Array<{ id: number }> }> };
 
 function mine(items: Array<{ id: number }>): Array<{ id: number }> {
-  return items.filter(item => (item.id >= 60000 && item.id < 70000) || (item.id >= 70000 && item.id < 80000));
+  return items.filter(item => (item.id >= 60000 && item.id < 70000) || (item.id >= 70000 && item.id < 80000)
+    || (item.id >= 80000 && item.id < 90000) || (item.id >= 85000 && item.id < 86000));
 }
 
 beforeAll(() => initializeSchema(env.DB));
@@ -211,5 +212,139 @@ describe("issue identity allocation with a persistent archive", () => {
     const ids = assignIssueIds([{ clusterKey: "910" }], [{ cluster_key: "old-key", issue_id: 910 }]);
     expect(ids.get("910")).not.toBe(910);
     expect(new Set(ids.values()).size).toBe(1);
+  });
+});
+
+describe("archive backfill safety", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const d1 = now - 2 * 86400;
+  const d2 = now - 86400;
+
+  it("rejects invalid bounds and budgets", async () => {
+    await expect(backfillIssueArchive(env.DB, { startAt: -1 })).rejects.toThrow("invalid_backfill_bound");
+    await expect(backfillIssueArchive(env.DB, { endAt: Number.NaN })).rejects.toThrow("invalid_backfill_bound");
+    await expect(backfillIssueArchive(env.DB, { sliceSeconds: 30 })).rejects.toThrow("invalid_slice_seconds");
+    await expect(backfillIssueArchive(env.DB, { maxSlices: 0 })).rejects.toThrow("invalid_slice_budget");
+  });
+
+  it("never overwrites a cached summary and never archives a live issue", async () => {
+    await cleanRange(60000, 69999);
+    await cleanRange(70000, 79999);
+    // Story X spans d1..d2 (climate); story L (live) is a distinct budget
+    // story publishing after d2 so the two never merge into one cluster.
+    await insertArticles([climate(70001, d1), climate(70002, d1 + 60), climate(70003, d2),
+      budget(70004, d2 + 3600), budget(70005, d2 + 3660)]);
+    await rebuildIssueClusters(env.DB, d2 + 3600);
+    const generation = await env.DB.prepare("SELECT generation_id FROM issue_generation_state WHERE singleton=1")
+      .first<{ generation_id: string }>();
+    const cached = await cachedBriefing();
+    await env.DB.prepare("UPDATE issue_generation_issues SET summary=?,summary_model=?,briefing_data=? WHERE generation_id=? AND issue_id=?")
+      .bind("보존된 백필 요약", "test/model", cached, generation!.generation_id, 70001).run();
+    // Retire X by moving past its window; L stays live.
+    await rebuildIssueClusters(env.DB, d2 + 3600 + 48 * 3600);
+    const archived = await env.DB.prepare("SELECT summary FROM archived_issues WHERE issue_id=70001").first<{ summary: string | null }>();
+    expect(archived?.summary).toBe("보존된 백필 요약");
+    expect((await env.DB.prepare("SELECT issue_id FROM archived_issues WHERE issue_id IN (70004,70005)").all()).results).toEqual([]);
+
+    const first = await backfillIssueArchive(env.DB, { sliceSeconds: 3600, startAt: d1, endAt: d2 + 7200 });
+    // L's cluster re-forms on-grid at the last two slices and must be skipped,
+    // not duplicated into the archive.
+    expect(first.skipped_live).toBe(2);
+    expect((await env.DB.prepare("SELECT issue_id FROM archived_issues WHERE issue_id=70004").all()).results).toEqual([]);
+    // Intermediate slices with different source sets must not NULL the cache.
+    const after = await env.DB.prepare("SELECT summary,summary_model,briefing_data FROM archived_issues WHERE issue_id=70001").first<{ summary: string | null; summary_model: string | null; briefing_data: string | null }>();
+    expect(after).toMatchObject({ summary: "보존된 백필 요약", summary_model: "test/model", briefing_data: cached });
+    const second = await backfillIssueArchive(env.DB, { sliceSeconds: 3600, startAt: d1, endAt: d2 + 7200 });
+    expect(second.formed).toBe(0);
+    expect((await env.DB.prepare("SELECT summary FROM archived_issues WHERE issue_id=70001").first<{ summary: string | null }>())?.summary).toBe("보존된 백필 요약");
+  });
+
+  it("resumes across invocations until the span completes and then clears the cursor", async () => {
+    await cleanRange(70000, 79999);
+    await insertArticles([climate(71001, d1), climate(71002, d1 + 60)]);
+    const partial = await backfillIssueArchive(env.DB, { sliceSeconds: 3600, startAt: d1, endAt: d1 + 4 * 3600, maxSlices: 2 });
+    expect(partial.slices).toBe(2);
+    expect(partial.resumable).toBe(false);
+    expect((await env.DB.prepare("SELECT cursor_at FROM backfill_state WHERE singleton=1").first<{ cursor_at: number }>())?.cursor_at).toBe(d1 + 3600);
+    const resumed = await backfillIssueArchive(env.DB, { sliceSeconds: 3600, startAt: d1, endAt: d1 + 4 * 3600 });
+    expect(resumed.slices).toBe(3);
+    expect(resumed.resumable).toBe(true);
+    expect((await env.DB.prepare("SELECT COUNT(*) count FROM backfill_state").first<{ count: number }>())?.count).toBe(0);
+    const links = await env.DB.prepare("SELECT COUNT(*) count FROM archived_issue_articles WHERE issue_id=71001").first<{ count: number }>();
+    expect(links?.count).toBe(2);
+  });
+});
+
+describe("pool paging and routing over archived issues", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const base = now - 86400;
+
+  async function seedArchivedIssues(startId: number, count: number, updatedAt: number): Promise<void> {
+    const statements = [] as D1PreparedStatement[];
+    for (let index = 0; index < count; index += 1) {
+      const issueId = startId + index;
+      const articleId = 900000 + issueId;
+      statements.push(env.DB.prepare(`INSERT INTO articles(id,url,title,provider,category,published_at,fetched_at,body,body_fetched_at)
+        VALUES(?,?,?,?,?,?,?,?,?)`)
+        .bind(articleId, `https://v.daum.net/v/${articleId}`, `풀 이슈 ${issueId}`, "Daum", "정치", iso(base), base, `풀 이슈 본문 ${issueId} 고유 근거 자료`, base));
+      statements.push(env.DB.prepare(`INSERT INTO archived_issues(issue_id,cluster_key,title,category,created_at,updated_at)
+        VALUES(?,?,?,?,?,?)`).bind(issueId, String(issueId), `풀 이슈 ${issueId}`, "정치", updatedAt, updatedAt));
+      statements.push(env.DB.prepare("INSERT INTO archived_issue_articles(issue_id,article_id) VALUES(?,?)").bind(issueId, articleId));
+    }
+    for (let offset = 0; offset < statements.length; offset += 80) await env.DB.batch(statements.slice(offset, offset + 80));
+  }
+
+  it("caps list pages at 150 issues and keeps home pages at 20 across the archive", async () => {
+    await cleanRange(80000, 89999);
+    await cleanRange(900000, 999999);
+    await seedArchivedIssues(80001, 151, base);
+    const list = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
+    const payload = await list.json() as { items: Array<{ id: number }> };
+    expect(mine(payload.items)).toHaveLength(150);
+    const secondPage = await (await worker.fetch!(new Request("https://example.com/v1/issues?offset=150"), env)).json() as { items: Array<{ id: number }> };
+    expect(mine(secondPage.items)).toHaveLength(2);
+
+    const feed = await worker.fetch!(new Request("https://example.com/v1/home?since=0"), env);
+    const home = await feed.json() as HomeFeed;
+    expect(home.items).toHaveLength(20);
+    expect(home.has_more).toBe(true);
+    const nextPage = await (await worker.fetch!(new Request("https://example.com/v1/home?since=0&offset=20"), env)).json() as HomeFeed;
+    expect(nextPage.items).toHaveLength(20);
+    expect(nextPage.items[0].id).not.toBe(home.items[0].id);
+  });
+
+  it("anchors comments and saved-issue cards on archived issues", async () => {
+    await cleanRange(85000, 85999);
+    await cleanRange(86000, 86999);
+    await cleanRange(910000, 919999);
+    await seedArchivedIssues(85001, 1, base);
+    const register = await worker.fetch!(new Request("https://example.com/v1/auth/register", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "archive-comments@example.org" },
+      body: JSON.stringify({ email: "archive-comments@example.org", password: "strong-passphrase-1" }),
+    }), { ...env, PASSWORD_HASH_LIMITER: { limit: async () => ({ success: true }) } });
+    expect(register.status).toBe(200);
+    const token = ((await register.json()) as { token: string }).token;
+
+    const posted = await worker.fetch!(new Request("https://example.com/v1/issues/85001/comments", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ body: "아카이브 이슈의 새 댓글" }),
+    }), env);
+    expect(posted.status).toBe(201);
+    const listed = await worker.fetch!(new Request("https://example.com/v1/issues/85001/comments"), env);
+    const comments = await listed.json() as { items: Array<{ body: string }> };
+    expect(comments.items.some(item => item.body === "아카이브 이슈의 새 댓글")).toBe(true);
+
+    const user = await env.DB.prepare("SELECT id FROM users WHERE email=?").bind("archive-comments@example.org").first<{ id: number }>();
+    await env.DB.prepare("INSERT INTO saved(user_id,article_id,issue_id,saved_at) VALUES(?,?,?,?)")
+      .bind(user!.id, 985001, 85001, now).run();
+    const saved = await worker.fetch!(new Request("https://example.com/v1/me/saved-issues", {
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+    const savedPayload = await saved.json() as { items: Array<{ id: number; articles: Array<{ id: number }>; briefing: unknown }> };
+    const card = savedPayload.items.find(item => item.id === 85001);
+    expect(card).toBeDefined();
+    expect(card!.articles.map(article => article.id)).toEqual([985001]);
   });
 });

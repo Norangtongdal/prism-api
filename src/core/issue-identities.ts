@@ -1,5 +1,5 @@
 export type IssueIdentityInput = { clusterKey: string };
-export type ExistingIssueIdentity = { cluster_key: string; issue_id: number };
+export type ExistingIssueIdentity = { cluster_key: string; issue_id: number; live?: boolean };
 
 // `existing` must carry every identity that is still addressable — the current
 // generation and the persistent archive — so a new cluster anchored on an

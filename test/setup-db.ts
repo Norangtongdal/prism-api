@@ -13,6 +13,7 @@ import opinionMapMigration from "../migrations/0013_opinion_map.sql?raw";
 import activityBriefingMigration from "../migrations/0014_activity_briefing.sql?raw";
 import publicProfileMigration from "../migrations/0015_public_profile.sql?raw";
 import issueArchiveMigration from "../migrations/0016_issue_archive.sql?raw";
+import backfillStateMigration from "../migrations/0017_backfill_state.sql?raw";
 
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -37,4 +38,5 @@ export async function initializeSchema(db: D1Database): Promise<void> {
   await db.batch(activityBriefingMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(publicProfileMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(issueArchiveMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(backfillStateMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 }

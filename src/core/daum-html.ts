@@ -126,9 +126,16 @@ export function parseDaumArticle(html: string, fallbackPublisher: string): DaumA
   return { title, publisher, publishedAt, body };
 }
 
+// Daum metadata sanity: og:regDate carries a 14-digit KST stamp; the year
+// must be a plausibly real news year so a corrupted stamp can neither flow
+// into the clustering window math nor fabricate ancient publish times.
+const MIN_YEAR = 1996;
+const MAX_YEAR = 2100;
+
 function validDaumDate(value: string): boolean {
   if (!/^\d{14}$/u.test(value)) return false;
   const year = Number(value.slice(0, 4));
+  if (year < MIN_YEAR || year > MAX_YEAR) return false;
   const month = Number(value.slice(4, 6));
   const day = Number(value.slice(6, 8));
   const hour = Number(value.slice(8, 10));

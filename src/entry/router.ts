@@ -1,7 +1,7 @@
 import type { Env } from "../types";
 import { CATEGORIES } from "../types";
 import { article, records } from "../adapters/db";
-import { getIssue, listIssues } from "../adapters/issues";
+import { anchorArticleForIssue, getIssue, issueIdForArticle, issuePoolHeader, listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
 import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, m07Phrases, nextPhrases } from "../adapters/comments_ai";
@@ -127,10 +127,9 @@ async function authRoute(request: Request, env: Env, path: string): Promise<Resp
 }
 
 async function articleCommentsRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
-  // Resolve the issue that owns this article, then delegate to the comments adapter.
-  const issueRow = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?")
-    .bind(articleId).first<{ issue_id: number }>();
-  const issueId = issueRow?.issue_id ?? null;
+  // Resolve the issue that owns this article (legacy mapping, archive or the
+  // live generation), then delegate to the comments adapter.
+  const issueId = await issueIdForArticle(env.DB, articleId);
 
   if (!issueId) {
     const user = await authenticate(request, env);
@@ -201,18 +200,18 @@ async function opinionMapRoute(request: Request, env: Env, articleId: number): P
   const hasAuthorization = request.headers.has("Authorization");
   const user = hasAuthorization ? await authenticate(request, env) : null;
   if (hasAuthorization && user === null) return reply(request, env, 401, { error: "login_required" });
-  const mapping = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(articleId).first<{ issue_id: number }>();
-  if (!mapping) return reply(request, env, 404, { error: "not_found" });
+  const issueId = await issueIdForArticle(env.DB, articleId);
+  if (issueId === null) return reply(request, env, 404, { error: "not_found" });
   const rawOffset = new URL(request.url).searchParams.get("comments_offset") ?? "0";
   const offset = /^\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request, env, 400, { error: "invalid_filter" });
-  const result = await opinionMap(env, mapping.issue_id, user, offset);
+  const result = await opinionMap(env, issueId, user, offset);
   return result ? reply(request, env, 200, result) : reply(request, env, 404, { error: "not_found" });
 }
 
 async function opinionMapIntersectionRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
-  const mapping = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(articleId).first<{ issue_id: number }>();
-  if (!mapping) return reply(request, env, 404, { error: "not_found" });
+  const issueId = await issueIdForArticle(env.DB, articleId);
+  if (issueId === null) return reply(request, env, 404, { error: "not_found" });
   const groupA = url.searchParams.get("group_a") ?? "";
   const groupB = url.searchParams.get("group_b") ?? "";
   const rawPage = url.searchParams.get("page") ?? "1";
@@ -220,7 +219,7 @@ async function opinionMapIntersectionRoute(request: Request, env: Env, url: URL,
   if (!groupA || !groupB || groupA.length > 30 || groupB.length > 30 || !Number.isSafeInteger(page) || page < 1 || page > 100) {
     return reply(request, env, 400, { error: "invalid_filter" });
   }
-  const result = await opinionIntersection(env, mapping.issue_id, groupA, groupB, page);
+  const result = await opinionIntersection(env, issueId, groupA, groupB, page);
   return result ? reply(request, env, 200, result) : reply(request, env, 404, { error: "not_found" });
 }
 
@@ -301,7 +300,7 @@ async function thoughtsRoute(request: Request, env: Env, user: number): Promise<
   if (!text || charCount(text) > 1000 || (articleId !== null && (!Number.isSafeInteger(articleId) || !await article(env.DB, articleId)))) {
     return reply(request, env, 400, { error: "invalid_input" });
   }
-  const mapping = articleId === null ? null : await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(articleId).first<{ issue_id: number }>();
+  const mapping = articleId === null ? null : { issue_id: await issueIdForArticle(env.DB, articleId) };
   const now = Math.floor(Date.now() / 1000);
   const inserted = await env.DB.prepare(`INSERT INTO thoughts(user_id,article_id,issue_id,body,created_at,updated_at) VALUES(?,?,?,?,?,?) RETURNING id`)
     .bind(user, articleId, mapping?.issue_id ?? null, text, now, now).first<{ id: number }>();
@@ -403,11 +402,10 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
     const parentId = data?.parent_id === null || data?.parent_id === undefined ? null : Number(data.parent_id);
     if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
     if (parentId !== null && (!Number.isSafeInteger(parentId) || parentId <= 0)) return reply(request, env, 400, { error: "invalid_input" });
-    const article = await env.DB.prepare("SELECT article_id FROM issue_articles WHERE issue_id=? ORDER BY article_id LIMIT 1")
-      .bind(issueId).first<{ article_id: number }>();
-    if (!article) return reply(request, env, 404, { error: "not_found" });
+    const articleId = await anchorArticleForIssue(env.DB, issueId);
+    if (articleId === null) return reply(request, env, 404, { error: "not_found" });
     try {
-      const comment = await createComment(env.DB, user, issueId, parentId, text, article.article_id);
+      const comment = await createComment(env.DB, user, issueId, parentId, text, articleId);
       return reply(request, env, 201, comment);
     } catch {
       return reply(request, env, 400, { error: "invalid_input" });
@@ -488,7 +486,7 @@ async function userRoute(request: Request, env: Env, url: URL, parts: string[]):
     if (blocked) return reply(request, env, 404, { error: "not_found" });
     const articleId = Number(url.searchParams.get("article_id") ?? "0");
     if (!Number.isSafeInteger(articleId) || articleId <= 0) return reply(request, env, 400, { error: "invalid_input" });
-    const mapping = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(articleId).first<{ issue_id: number }>();
+    const mapping = { issue_id: await issueIdForArticle(env.DB, articleId) };
     const stats = await profileStats(env.DB, id, mapping?.issue_id ?? 0);
     return reply(request, env, 200, stats);
   }
@@ -513,8 +511,8 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
   if (path === "/v1/ai/suggestions") {
     const articleId = data?.article_id;
     if (!Number.isSafeInteger(articleId) || Number(articleId) <= 0) return reply(request, env, 400, { error: "invalid_input" });
-    const issue = await env.DB.prepare("SELECT i.id issue_id,i.title,i.category FROM issue_articles ia JOIN issues i ON i.id=ia.issue_id WHERE ia.article_id=?")
-      .bind(Number(articleId)).first<{ issue_id: number; title: string; category: string }>();
+    const issueId = await issueIdForArticle(env.DB, Number(articleId));
+    const issue = issueId === null ? null : await issuePoolHeader(env.DB, issueId);
     if (!issue) return reply(request, env, 404, { error: "not_found" });
     const questions = await aiSuggestionsOpenRouter(env, `${issue.category}: ${issue.title}`);
     return reply(request, env, 200, { ...questions, phrases: nextPhrases(), m07: m07Phrases() });
@@ -562,9 +560,9 @@ async function mutateSaved(request: Request, env: Env, user: number, rawId: stri
   if (!Number.isSafeInteger(id) || !await article(env.DB, id)) return reply(request, env, 404, { error: "not_found" });
   if (request.method === "DELETE") await env.DB.prepare("DELETE FROM saved WHERE user_id=? AND article_id=?").bind(user, id).run();
   else {
-    const mapping = await env.DB.prepare("SELECT issue_id FROM issue_articles WHERE article_id=?").bind(id).first<{ issue_id: number }>();
+    const savedIssueId = await issueIdForArticle(env.DB, id);
     await env.DB.prepare("INSERT OR IGNORE INTO saved(user_id,article_id,issue_id,saved_at) VALUES(?,?,?,?)")
-      .bind(user, id, mapping?.issue_id ?? null, Math.floor(Date.now() / 1000)).run();
+      .bind(user, id, savedIssueId, Math.floor(Date.now() / 1000)).run();
   }
   return reply(request, env, 200, { items: await savedArticles(env.DB, user) });
 }
