@@ -1,13 +1,14 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-30
+updated: 2026-11-03
 ---
 
 # TODO
 
 ## High Priority
 
+- [ ] 원격 D1에 0016을 적용하고 운영 백필을 실행하며 Worker를 배포한다 — 승인 절차 필요(프로브 → 원격 apply → 백필 → 배포 → 스모크). DEC-013.
 - [ ] Confirm OpenRouter provides an enforceable per-request billing ceiling compatible with the `$20` monthly budget; until verified, treat D1 accounting as a soft reservation ledger and do not claim a hard billing cap.
 - [ ] Decide unsafe-link allowed domains, accumulated-report auto-hide thresholds, and report-result notifications; no Figma policy is specified.
 - [x] 2026-10-30 — Settings block-list route 구현 완료: `GET /v1/me/blocks`가 호출자 스코프로 차단 대상의 **공개 닉네임**을 반환하고(중립 기본값 폴백) `DELETE /v1/users/:id/block`이 멱등 해제를 제공한다 / DEC-011.
