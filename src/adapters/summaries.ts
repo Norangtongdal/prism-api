@@ -69,23 +69,35 @@ export async function clearSummaryAttempt(db: D1Database, kind: string, targetId
 }
 
 async function articleTargets(db: D1Database, nowSeconds: number): Promise<Target[]> {
-  const rows = await db.prepare(`SELECT id,substr(body,1,12000) body FROM articles WHERE body IS NOT NULL AND summary IS NULL
-    AND NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_ARTICLE}' AND b.target_id=articles.id
-      AND b.attempts>=? AND b.last_attempt>?)
-    ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_SUMMARIES_PER_RUN).all<Target>();
-  return rows.results;
+  // The backoff filter requires migration 0018; until it is applied remotely
+  // the query degrades to the unfiltered target selection (structured log)
+  // so the cron never fails on the missing table.
+  try {
+    return (await db.prepare(`SELECT id,substr(body,1,12000) body FROM articles WHERE body IS NOT NULL AND summary IS NULL
+      AND NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_ARTICLE}' AND b.target_id=articles.id
+        AND b.attempts>=? AND b.last_attempt>?)
+      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_SUMMARIES_PER_RUN).all<Target>()).results;
+  } catch {
+    console.warn(JSON.stringify({ event: "summary_backoff_unavailable", stage: "article", reason: "migration_0018_pending" }));
+    return (await db.prepare(`SELECT id,substr(body,1,12000) body FROM articles WHERE body IS NOT NULL AND summary IS NULL
+      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(MAX_SUMMARIES_PER_RUN).all<Target>()).results;
+  }
 }
 
 async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTarget[]> {
   const backoffFilter = (kind: string, idColumn: string) =>
     `NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${kind}' AND b.target_id=${idColumn}
       AND b.attempts>=${SUMMARY_BACKOFF_MAX_ATTEMPTS} AND b.last_attempt>${nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS})`;
-  const rows = await db.prepare(`SELECT i.issue_id id,i.generation_id,i.cluster_key,i.title,i.category,0 archived,i.updated_at
+  // The backoff filter needs migration 0018; until it is applied the query
+  // degrades to the unfiltered selection (structured log) so the cron never
+  // fails on the missing table. Hydration is shared by both branches.
+  const selectBase = (withBackoff: boolean) =>
+    `SELECT i.issue_id id,i.generation_id,i.cluster_key,i.title,i.category,0 archived,i.updated_at
     FROM issue_generation_issues i JOIN issue_generation_state state ON state.generation_id=i.generation_id
     WHERE state.singleton=1 AND i.briefing_data IS NULL
       AND EXISTS(SELECT 1 FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
         WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL)
-      AND ${backoffFilter(SUMMARY_BACKOFF_KIND_ISSUE, "i.issue_id")}
+      ${withBackoff ? "AND " + backoffFilter(SUMMARY_BACKOFF_KIND_ISSUE, "i.issue_id") : ""}
     UNION ALL
     SELECT a.issue_id,'' generation_id,a.cluster_key,a.title,a.category,1 archived,a.updated_at
     FROM archived_issues a WHERE a.briefing_data IS NULL
@@ -93,9 +105,9 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
         WHERE s.singleton=1 AND c.issue_id=a.issue_id)
       AND EXISTS(SELECT 1 FROM archived_issue_articles ia JOIN articles x ON x.id=ia.article_id
         WHERE ia.issue_id=a.issue_id AND x.body IS NOT NULL)
-      AND ${backoffFilter(SUMMARY_BACKOFF_KIND_ISSUE, "a.issue_id")}
-    ORDER BY updated_at DESC LIMIT ?`).bind(MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
-  return Promise.all(rows.results.map(async issue => {
+      ${withBackoff ? "AND " + backoffFilter(SUMMARY_BACKOFF_KIND_ISSUE, "a.issue_id") : ""}
+    ORDER BY updated_at DESC LIMIT ?`;
+  const hydrate = async (issue: Omit<IssueTarget, "sources" | "related">): Promise<IssueTarget> => {
     const [sources, related] = await Promise.all([
       issue.archived
         ? db.prepare(`SELECT a.id,a.title,a.provider,substr(a.body,1,2000) body FROM archived_issue_articles ia
@@ -115,7 +127,15 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
             ORDER BY a.fetched_at DESC,a.id DESC LIMIT 8`).bind(issue.category, issue.generation_id, issue.cluster_key).all<Omit<Article, "ai_generated">>(),
     ]);
     return { ...issue, sources: sources.results, related: related.results.map(item => ({ ...item, ai_generated: item.summary !== null })) };
-  }));
+  };
+  try {
+    const rows = await db.prepare(selectBase(true)).bind(MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
+    return await Promise.all(rows.results.map(hydrate));
+  } catch {
+    console.warn(JSON.stringify({ event: "summary_backoff_unavailable", stage: "issue", reason: "migration_0018_pending" }));
+    const rows = await db.prepare(selectBase(false)).bind(MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
+    return await Promise.all(rows.results.map(hydrate));
+  }
 }
 
 async function generateArticleSummary(env: Env, target: Target, month: string, nowSeconds: number, capMicros: number): Promise<"generated" | "skipped" | "budget_cap"> {
