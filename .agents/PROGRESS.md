@@ -7,6 +7,21 @@ updated: 2026-11-03
 # Progress
 
 
+## 2026-11-03 — develop fast-forward 통합과 원격 D1 0016·0017 (feat/issue-archive → develop)
+
+### Completed
+
+- `feat/issue-archive`(799ffda)를 `develop`으로 fast-forward 통합했다: develop@83d0bff → 799ffda(본 브랜치는 feat/activity 18f4353 위 재구성 — activity·리뷰 수정 전부 포함, ff-only 성공). 통합 결과 게이트 재실행: `npm run typecheck` clean, `npm test` 140 passed, `git diff --check` clean. 소멸된 prism-release/api worktree 등록은 `git worktree prune`으로 정리 후 develop을 본 저장소에서 checkout했다.
+- 원격: 승인된 `origin develop` push와 원격 D1 0016·0017 apply를 이 커밋 직후 승인된 단계로 실행한다(운영 백필·Worker 배포는 별도 승인 대기로 제외).
+
+### Blockers
+
+- None
+
+### Next
+
+- 운영 백필 실행 방식과 Worker 배포는 사용자 승인 대기다. 실행 시 순서: 운영 body 가용성 프로브 → `PRISM_BACKFILL_LOCAL=1` 백필(원격 트리거 방식 확정 후) → 배포 → 스모크.
+
 ## 2026-11-03 — 리뷰 결함 수정: 백필 안전 계약, pool 라우팅, activity 통합 (feat/issue-archive)
 
 ### Completed
