@@ -7,6 +7,25 @@ updated: 2026-11-03
 # Progress
 
 
+## 2026-11-03 — 승인된 운영 백필 실행·원복·최종 배포·스모크 (develop)
+
+### Completed
+
+- 승인된 "임시 크론 + 플래그 (Recommended)" 방식으로 운영 백필을 완료했다. 임시 커밋(b643a94, chore<ops>) 후 임시 배포 2회(버전 b674d0bb-…, a1bb998e-…): 첫 임시 크론 `2-58/2 * * * *`는 등록되었으나 Cloudflare 스케줄러가 발화하지 않아(tail로 05:02·05:04 부재 확인), 실행 보장 형태인 홀수 분 목록 크론(1,3,…,59)으로 교체 재배포했다. 이후 발화가 실제 백필을 실행했다(옛 표현이 늦게 발화하며 수집 로직을 실행한 이벤트 6건도 관찰 — 데이터 영향 없음, 크롤 dedupe·원자적 rebuild).
+- 백필 결과: 실행 2회(1차 ≈49 슬라이스 진행 후 CPU 상한 종료 추정, 2차 완주) — 총 117 슬라이스, `backfill_state` 커서 행 소멸(완료 신호), `archived_issues` 102행·`archived_issue_articles` 254행. per-run formed/updated 메트릭은 tail 창이 완료 전에 끝나 미캡처(진행은 커서·행 수로 실측).
+- 원복 커밋 71c602d(revert) 후 최종 배포: version `8e24e9e1-b1fd-44fd-a415-74dd4a96a21d`, triggers `["0 * * * *"]`만, `PRISM_BACKFILL_LOCAL` 부재 — 원복 설정 확인.
+- 스모크(https://prism.bdev.io): `GET /v1/issues?offset=0` 200(106건 pool, 아카이브 이슈 포함, body 필드 없음), `GET /v1/issues/1972` 200(아카이브 이슈 상세), `GET /v1/home?since=0` 200(20건 페이지, has_more true, body 필드 없음).
+- 게이트: `npm run typecheck` clean, `npm test` 140 passed, `git diff --check` clean.
+
+### Blockers
+
+- None
+
+### Next
+
+- 백필된 아카이브 이슈의 요약은 기존 시간당 4건 cron이 시간에 걸쳐 채운다(변경 없음). 이 문서의 docs 커밋은 로컬에만 있어 origin/develop이 1커밋 뒤쳐진다 — 다음 승인 push에서 동기화.
+- README의 백필 "local D1 only" 문구가 이제 과거형이 된다 — 별도 문서 정리 필요(이번 touch 범위 밖).
+
 ## 2026-11-03 — develop fast-forward 통합과 원격 D1 0016·0017 (feat/issue-archive → develop)
 
 ### Completed
