@@ -2,7 +2,8 @@
 import type { Env } from "../types";
 import { utcMonth } from "../core/summaries";
 import { reserveSummaryBudget, settleSummaryBudget } from "./summaries";
-import { generateCommentAI } from "./openrouter";
+import { generateCommentAI, settleCharge, type CommentAIResult } from "./openrouter";
+import { configuredCapMicros } from "./summaries";
 
 // ── AI helpers ──────────────────────────────────────────────────────────────
 // Rule-based fallbacks (no budget required)
@@ -59,7 +60,13 @@ async function storeCache(db: D1Database, key: string, kind: string, result: unk
 }
 
 async function reserveCommentAI(env: Env, now: number) {
-  return reserveSummaryBudget(env.DB, utcMonth(now), now);
+  return reserveSummaryBudget(env.DB, utcMonth(now), now, configuredCapMicros(env));
+}
+
+// Rejections release the reservation uncharged; uncertain outcomes keep the
+// conservative contract.
+function chargeFor(result: CommentAIResult): number | null {
+  return result.ok ? result.costMicros : settleCharge(result);
 }
 
 export async function aiToneCheckCached(env: Env, body: string): Promise<{ flagged: boolean; reason: string; toned: string | null; fallback: boolean }> {
@@ -74,13 +81,13 @@ export async function aiToneCheckCached(env: Env, body: string): Promise<{ flagg
     if (generated.ok) {
       const output = generated.output;
       if ("flagged" in output) {
-        await settleSummaryBudget(db, reservation, generated.costMicros);
+        await settleSummaryBudget(db, reservation, chargeFor(generated));
         const result = { flagged: output.flagged, reason: output.flagged ? "공격적인 표현이 포함되어 숨겨졌어요." : "", toned: output.flagged ? output.rewrite ?? null : null, fallback: false };
         await storeCache(db, key, "tone", result, now);
         return result;
       }
     }
-    await settleSummaryBudget(db, reservation, generated.costMicros);
+    await settleSummaryBudget(db, reservation, chargeFor(generated));
   }
   const rule = toneCheck(body);
   const result = { flagged: rule.flagged, reason: rule.reason, toned: rule.flagged ? tonedRewrite(body) : null, fallback: true };
@@ -101,13 +108,13 @@ export async function aiRewriteOpenRouter(env: Env, body: string): Promise<{ ok:
   }
   const generated = await generateCommentAI(env, body, "comment_rewrite", reservation.amount);
   if (!generated.ok) {
-    await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+    await settleSummaryBudget(env.DB, reservation, chargeFor(generated));
     const result = { ok: true, toned: tonedRewrite(body), fallback: true };
     await storeCache(env.DB, key, "rewrite", result, now);
     return result;
   }
   const result = { ok: true, toned: ("rewrite" in generated.output ? generated.output.rewrite : null) ?? tonedRewrite(body), fallback: false };
-  await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+  await settleSummaryBudget(env.DB, reservation, chargeFor(generated));
   await storeCache(env.DB, key, "rewrite", result, now);
   return result;
 }
@@ -124,7 +131,7 @@ export async function aiSuggestionsOpenRouter(env: Env, issueContext: string): P
   const reservation = await reserveCommentAI(env, now);
   if (reservation) {
     const generated = await generateCommentAI(env, issueContext, "comment_questions", reservation.amount);
-    await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+    await settleSummaryBudget(env.DB, reservation, chargeFor(generated));
     if (generated.ok && "questions" in generated.output) {
       const result = { ok: true, questions: generated.output.questions, fallback: false };
       await storeCache(env.DB, key, "questions", result, now);

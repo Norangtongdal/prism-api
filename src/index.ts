@@ -24,7 +24,7 @@ async function scheduledIngestion(env: Env): Promise<void> {
     failuresByType: {},
     clusters: 0,
     summaries: { generated: 0, skipped: 0 },
-    budget: { spentMicros: 0, capMicros: 20_000_000 },
+    budget: { spentMicros: 0, capMicros: 0 },
   };
   try {
     metrics.bodyRowsPruned = await pruneExpiredBodies(env.DB, nowSeconds, configuredRetentionDays(env.ARTICLE_BODY_RETENTION_DAYS));

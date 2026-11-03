@@ -9,8 +9,8 @@ import { initializeSchema } from "./setup-db";
 
 declare module "cloudflare:test" { interface ProvidedEnv extends Env {} }
 
-async function call(path: string, init: RequestInit = {}): Promise<Response> {
-  return worker.fetch!(new Request(`https://example.com${path}`, init), env);
+async function call(path: string, init: RequestInit = {}, envOverride?: Env): Promise<Response> {
+  return worker.fetch!(new Request(`https://example.com${path}`, init), envOverride ?? env);
 }
 
 async function signup(email: string): Promise<{ token: string; id: number }> {
@@ -133,7 +133,7 @@ describe("Opinion Map", () => {
     await addComments(issueId, userId, 5);
     vi.advanceTimersByTime(3600_000);
     const fetch = vi.spyOn(globalThis, "fetch");
-    const stale = await call(`/v1/articles/${articleId}/opinion-map`);
+    const stale = await call(`/v1/articles/${articleId}/opinion-map`, {}, { ...env, SUMMARY_MONTHLY_CAP_MICROS: "20000000" });
     const cached = await stale.json() as { state: string; cached: boolean; groups: Array<{ name: string }> };
     expect(cached.state).toBe("ready");
     expect(cached.cached).toBe(true);
@@ -148,7 +148,7 @@ describe("Opinion Map", () => {
     expect(JSON.parse(report!.note)).toMatchObject({ kind: "opinion_map_correction", current_group: "대기질·건강", requested_group: "도로 혼잡" });
     expect(report?.block_user).toBe(0);
     expect(cached.groups[0].name).toBe("대기질·건강");
-    const afterReport = await call(`/v1/articles/${articleId}/opinion-map`);
+    const afterReport = await call(`/v1/articles/${articleId}/opinion-map`, {}, { ...env, SUMMARY_MONTHLY_CAP_MICROS: "20000000" });
     expect((await afterReport.json() as { groups: Array<{ name: string }> }).groups[0].name).toBe("대기질·건강");
     fetch.mockRestore();
     vi.useRealTimers();
