@@ -8,7 +8,8 @@ updated: 2026-11-03
 
 ## High Priority
 
-- [ ] 원격 D1에 0016을 적용하고 운영 백필을 실행하며 Worker를 배포한다 — 승인 절차 필요(프로브 → 원격 apply → 백필 → 배포 → 스모크). DEC-013.
+- [ ] 아카이브 무증가 억제 결정: 공개 읽기 엔드포인트 rate limit 도입과 아카이브 보존 기간 정책을 사용자 승인으로 확정한다(기록된 제안, 비파괴 — 임의 삭제 금지). DEC-013 후속.
+- [ ] 원격 D1에 0016·0017을 적용하고 운영 백필을 실행하며 Worker를 배포한다 — 승인 절차 필요(프로브 → 원격 apply → 백필 → 배포 → 스모크). DEC-013.
 - [ ] Confirm OpenRouter provides an enforceable per-request billing ceiling compatible with the `$20` monthly budget; until verified, treat D1 accounting as a soft reservation ledger and do not claim a hard billing cap.
 - [ ] Decide unsafe-link allowed domains, accumulated-report auto-hide thresholds, and report-result notifications; no Figma policy is specified.
 - [x] 2026-10-30 — Settings block-list route 구현 완료: `GET /v1/me/blocks`가 호출자 스코프로 차단 대상의 **공개 닉네임**을 반환하고(중립 기본값 폴백) `DELETE /v1/users/:id/block`이 멱등 해제를 제공한다 / DEC-011.

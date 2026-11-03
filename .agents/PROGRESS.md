@@ -7,6 +7,32 @@ updated: 2026-11-03
 # Progress
 
 
+## 2026-11-03 — 리뷰 결함 수정: 백필 안전 계약, pool 라우팅, activity 통합 (feat/issue-archive)
+
+### Completed
+
+- 로컬 통합을 저장소 정책대로 정리했다: `feat/issue-archive`를 `feat/activity`(18f4353) 위로 rebase해 activity 작업(개인화 preference, 공개 닉네임, comments 변경 포함)과 아카이브 기능을 한 브랜치에 모았다. 이제 develop이 feat/activity를 fast-forward하면 본 브랜치도 fast-forward로 통합된다(원격 작업 없음).
+- 백필 안전 계약(`backfill.ts`) 재작성: 기존 아카이브 행의 cached summary/summary_model/briefing_data는 절대 덮어쓰지 않는다(중간 슬라이스의 소스셋 변화가 retire 이월 캐시를 NULL로 regression시키던 결함 제거 — 회귀 테스트). 라이브 이슈는 아카이브에 복제하지 않고 건너뛴다(`skipped_live`). 시작/끝/슬라이스/예산 경계를 검증하고, 실행당 최대 120 슬라이스로 `backfill_state` 커서(0017)에 진행을 저장해 재개 실행으로 전체 범위를 완수한다(요청된 과거 복구 범위 축소 없음). 이슈별 쓰기 그룹이 배치 경계에서 다른 이슈와 섞이지 않는다.
+- 생산 안전장치: 백필 cron은 `wrangler.jsonc` triggers에 없고 `PRISM_BACKFILL_LOCAL` 플래그도 기본 부재라, 플래그 없이는 실행이 `issue_archive_backfill_skipped`로 무시된다. 로컬 검증은 `--var PRISM_BACKFILL_LOCAL:1`로 수행.
+- 기사↔이슈 라우팅을 pool 인식으로 교체: legacy `issue_articles`는 0006 이전 행만 가져 어디에도 쓰이지 않던 dead-table 조회를 `issueIdForArticle`/`anchorArticleForIssue`(legacy ∪ archive ∪ live)로 통일 — 코멘트(기사·이슈), opinion map, 생각, 저장, AI suggestions가 아카이브 이슈에서도 동작. `savedIssues`도 pool을 읽어 저장 후 retire된 이슈 카드가 사라지지 않는다. opinion map 헤더도 pool(+legacy 하위)에서 해석.
+- 인덱스·쿼리 플랜 실측: 0017에 `idx_issue_generation_issues_issue_id` 추가. EXPLAIN QUERY PLAN 실측(로컬 D1): pool 읽기는 `SCAN a USING INDEX idx_archived_issues_updated`(LIMIT 조기 종료), 라이브 판정 프로브는 `SEARCH x USING COVERING INDEX ... (generation_id=? AND issue_id=?)`, countNewIssues는 `SEARCH a USING COVERING INDEX idx_archived_issues_updated (updated_at>?)` — 풀 테이블 스캔 없음. 증가 억제 제안(운영 비파괴): 공개 읽기 rate limit과 아카이브 보존 기간은 별도 사용자 결정으로 기록.
+- `validDaumDate`에 연도 상하한(1996–2100)을 추가해 파손된 og:regDate가 클러스터링 창 계산으로 흐르지 않게 했다.
+- 테스트: 기존 134건 유지 + 신규 6건(백필 경계 검증, 캐시 보존·라이브 스킵, 커서 재개, 150페이지·20페이지 경계, 아카이브 이슈 댓글 POST·saved-issues, 아카이브 브리핑 재생성) = 140 passed. `npm ci && npm run typecheck && npm test && git diff --check` 통과.
+- 로컬 D1 재검증: 0017 적용, 플래그 있는 백필 cron 실행(115 slices, 커서 완료 후 삭제), 플래그 없으면 skipped, 시간 cron retire 노출(`v1/issues`·`/v1/issues/9001` 200), 아카이브 이슈 댓글 POST 201 E2E.
+
+### Blockers
+
+- None
+
+### Notes
+
+- 계획 문서의 "API DEC-013"은 activity 브랜치의 번호 관례(DEC-005–010 선사용, DEC-011부터)를 따른 올바른 번호였다. 통합은 rebase로 정리됐고 원격 작업은 수행하지 않았다.
+- 아카이브 무증가 억제를 위한 운영 rate limit/보존 기간 도입은 사용자 승인이 필요한 별도 결정이다(기록만, 미실행).
+
+### Next
+
+- 승인 후 원격 적용(0016·0017)·운영 백필·배포·스모크를 진행한다.
+
 ## 2026-11-03 — 이슈 아카이브·백필·이슈 상세 on `feat/issue-archive`
 
 ### Completed
