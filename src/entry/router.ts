@@ -1,7 +1,7 @@
 import type { Env } from "../types";
 import { CATEGORIES } from "../types";
 import { article, records } from "../adapters/db";
-import { listIssues } from "../adapters/issues";
+import { getIssue, listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
 import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, m07Phrases, nextPhrases } from "../adapters/comments_ai";
@@ -79,6 +79,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (path === "/v1/me/saved-issues") return method === "GET";
   if (path === "/v1/me/thoughts") return ["GET", "POST"].includes(method);
   if (/^\/v1\/articles\/\d+$/.test(path)) return method === "GET";
+  if (/^\/v1\/issues\/\d+$/.test(path)) return method === "GET";
   if (/^\/v1\/articles\/\d+\/perspectives$/.test(path)) return method === "GET";
   if (/^\/v1\/articles\/\d+\/comments$/.test(path)) return ["GET", "POST"].includes(method);
   if (/^\/v1\/issues\/\d+\/comments$/.test(path)) return ["GET", "POST"].includes(method);
@@ -229,7 +230,7 @@ async function listArticles(request: Request, env: Env, url: URL): Promise<Respo
   const sort = url.searchParams.get("sort") ?? "newest";
   const rawOffset = url.searchParams.get("offset") ?? "0";
   const offset = /^[+-]?\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
-  if ((category && !validCategory(category)) || charCount(query) > 80 || !["newest", "recommended"].includes(sort) || !Number.isInteger(offset) || offset < 0 || offset > 1000) {
+  if ((category && !validCategory(category)) || charCount(query) > 80 || !["newest", "recommended"].includes(sort) || !Number.isInteger(offset) || offset < 0 || offset > 10000) {
     return reply(request, env, 400, { error: "invalid_filter" });
   }
   const order = sort === "newest" ? "fetched_at DESC" : "id DESC";
@@ -329,6 +330,19 @@ async function issueSavedRoute(request: Request, env: Env, issueId: number): Pro
   return reply(request, env, 200, { items: await savedIssues(env.DB, user) });
 }
 
+async function issuesRoute(request: Request, env: Env, url: URL): Promise<Response> {
+  const rawOffset = url.searchParams.get("offset") ?? "0";
+  const offset = /^\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request, env, 400, { error: "invalid_filter" });
+  return reply(request, env, 200, { items: await listIssues(env.DB, offset) });
+}
+
+async function issueDetailRoute(request: Request, env: Env, issueId: number): Promise<Response> {
+  if (!Number.isSafeInteger(issueId) || issueId <= 0) return reply(request, env, 404, { error: "not_found" });
+  const issue = await getIssue(env.DB, issueId);
+  return issue ? reply(request, env, 200, issue) : reply(request, env, 404, { error: "not_found" });
+}
+
 async function homeRoute(request: Request, env: Env, url: URL): Promise<Response> {
   const hasAuthorization = request.headers.has("Authorization");
   const user = hasAuthorization ? await authenticate(request, env) : null;
@@ -341,7 +355,7 @@ async function homeRoute(request: Request, env: Env, url: URL): Promise<Response
   const nowSeconds = Math.floor(Date.now() / 1000);
   const guestSince = rawSince === null ? null : /^\d+$/.test(rawSince) ? Number(rawSince) : Number.NaN;
   if ((category && !validCategory(category)) || !["recommended", "newest"].includes(sort)
-    || !Number.isSafeInteger(offset) || offset < 0 || offset > 1000
+    || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000
     || (rawSince !== null && (!Number.isSafeInteger(guestSince) || guestSince! < 0 || guestSince! > nowSeconds))
     || (user !== null && rawSince !== null)) {
     return reply(request, env, 400, { error: "invalid_filter" });
@@ -563,7 +577,8 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (!methodPathAllowed(path, method)) return reply(request, env, 404, { error: "not_found" });
   if (path === "/health") return reply(request, env, 200, { status: "ok" });
   if (path === "/v1/categories") return reply(request, env, 200, { items: CATEGORIES });
-  if (path === "/v1/issues") return reply(request, env, 200, { items: await listIssues(env.DB) });
+  if (path === "/v1/issues") return issuesRoute(request, env, url);
+  if (/^\/v1\/issues\/\d+$/.test(path)) return issueDetailRoute(request, env, Number(path.split("/")[3]));
   if (path === "/v1/home") return homeRoute(request, env, url);
   if (path === "/v1/auth/register" || path === "/v1/auth/login") return authRoute(request, env, path);
   if (path === "/v1/articles") return articleRoute(request, env, url, ["v1", "articles"]);

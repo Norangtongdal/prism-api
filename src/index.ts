@@ -1,9 +1,16 @@
 import { handle, reply } from "./entry/router";
 import { configuredRetentionDays, ingestDaum, pruneExpiredBodies } from "./adapters/daum-crawler";
+import { backfillIssueArchive } from "./adapters/backfill";
 import { rebuildIssueClusters } from "./adapters/issues";
 import { generatePendingSummaries } from "./adapters/summaries";
 import { pruneExpiredAuthData } from "./adapters/auth";
 import type { Env } from "./types";
+
+// Local-only backfill trigger: intentionally absent from wrangler.jsonc
+// triggers, so production crons can never fire it. Run locally with
+// `wrangler dev --test-scheduled` and
+// `curl "http://localhost:8787/__scheduled?cron=7+7+7+7+*"`.
+const BACKFILL_CRON = "7 7 7 7 *";
 
 async function scheduledIngestion(env: Env): Promise<void> {
   const nowSeconds = Math.floor(Date.now() / 1000);
@@ -54,7 +61,17 @@ export default {
       return reply(request, env, 500, { error: "internal_error" });
     }
   },
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (event.cron === BACKFILL_CRON) {
+      ctx.waitUntil(backfillIssueArchive(env.DB).then(metrics => {
+        console.info(JSON.stringify({ event: "issue_archive_backfill", status: "ok", ...metrics }));
+      }).catch(error => {
+        const errorType = error instanceof Error ? error.name : "unknown";
+        console.error(JSON.stringify({ event: "issue_archive_backfill_failed", error: errorType }));
+        throw error;
+      }));
+      return;
+    }
     ctx.waitUntil(scheduledIngestion(env).catch(error => {
       const errorType = error instanceof Error ? error.name : "unknown";
       console.error(JSON.stringify({ event: "scheduled_run_rejected", errorType }));

@@ -109,8 +109,8 @@ describe("Prism Worker data contracts", () => {
     const page = await call("/v1/articles");
     expect((await page.json() as { items: unknown[] }).items).toHaveLength(20);
     expect((await call("/v1/articles?offset=-1")).status).toBe(400);
-    expect((await call("/v1/articles?offset=1000")).status).toBe(200);
-    expect((await call("/v1/articles?offset=1001")).status).toBe(400);
+    expect((await call("/v1/articles?offset=10000")).status).toBe(200);
+    expect((await call("/v1/articles?offset=10001")).status).toBe(400);
     expect((await call(`/v1/articles?q=${"q".repeat(80)}`)).status).toBe(200);
     expect((await call(`/v1/articles?q=${"q".repeat(81)}`)).status).toBe(400);
   });

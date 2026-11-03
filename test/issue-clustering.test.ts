@@ -165,7 +165,8 @@ describe("deterministic issue clustering", () => {
       await rebuildIssueClusters(env.DB, now + 240);
       const completed = await worker.fetch!(new Request("https://example.com/v1/issues"), env);
       const payload = await completed.json() as { items: Array<{ articles: unknown[] }> };
-      expect(payload.items).toHaveLength(1);
+      // The rebuilt generation plus the issue retired into the archive pool.
+      expect(payload.items).toHaveLength(2);
       expect(payload.items[0].articles).toHaveLength(MAX_CLUSTER_INPUTS);
     } finally {
       await env.DB.prepare("DROP TRIGGER IF EXISTS fail_staged_issue_article").run();
