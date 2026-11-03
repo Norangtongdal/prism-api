@@ -7,6 +7,22 @@ updated: 2026-11-03
 # Progress
 
 
+## 2026-11-03 — 백필 재실행 커서 소진·원복 배포·문서 push (develop)
+
+### Completed
+
+- 승인("배포, 백필 재실행 전부 승인할게")에 따라 임시 크론(홀수 분 목록)으로 백필을 재실행해 잔여 커서를 소진했다. tail 캡처: `{"event":"issue_archive_backfill","status":"ok","slices":67,"formed":0,"updated":265,"skipped_live":7,"resumable":true,"span":{"start_at":1793011834,"end_at":1793683470}}` — 재개 실행이 잔여 67슬라이스 전체를 처리하고 `end_at`에 도달, `backfill_state` 행을 삭제했다. 로직 특성상 커서 없는 발화는 `min_at`부터 120슬라이스를 재처리하며 커서를 재생성하기 때문에 행 수가 0↔1로 플래핑한다(관측: 05:55 소진 → 05:57 재생성 → 05:59 소진 → 06:01 재생성 → 06:03 재생성 → 06:08:09 소진 확인). **06:08 소진 순간 원복 커밋(4a4db52)과 배포(version 020f0406-b7e1-49d2-b1e5-e1577cf4016c)를 즉시 실행해 스케줄을 `0 * * * *`만 남겼다.**
+- 최종 실측: `backfill_state` 0행(배포 후 유지), `archived_issues` 102·`archived_issue_articles` 254, 마지막 갱신 1793681434. 스모크: `/v1/issues?offset=0` 200(106건 — 아카이브+라이브), `/v1/home?since=0` 200(20건, has_more true).
+- 발화 불안정성의 원인과 권고: 커서 없는 발화가 전체 스팬을 재처리하는 설계는 임시 크론 제거 후에도 커서 재생성 위험을 남긴다 — `backfill.ts`의 무커서 경로가 최종 소진을 영구 판정하도록 하는 후속 개선을 권고한다(별도 과제).
+
+### Blockers
+
+- None
+
+### Next
+
+- origin push: 미push 커밋 5건(b643a94, 71c602d, 9265d9d, fb4bc6d, 9405f6d+원복 4a4db52)과 본 문서 커밋을 승인 범위 내에서 push한다.
+
 ## 2026-11-03 — README 운영 상태 동기화와 잔여 백필 커서 기록 (develop)
 
 ### Completed
