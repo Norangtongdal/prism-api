@@ -3,6 +3,7 @@ import { MIN_PUBLIC_COMMENTS, pairKey, shouldRegenerate, validateAndNormalizeDra
 import { utcMonth } from "../core/summaries";
 import { generateOpinionMapAI } from "./openrouter";
 import { reserveSummaryBudget, settleSummaryBudget } from "./summaries";
+import { issuePoolHeader } from "./issues";
 
 type CommentRow = { id: number; user_id: number; body: string; created_at: number };
 type AnalysisRow = { analyzed_at: number; public_comment_count: number; result: string };
@@ -21,25 +22,8 @@ async function publicComments(db: D1Database, issueId: number, viewerId: number 
 }
 
 async function header(db: D1Database, issueId: number): Promise<HeaderRow | null> {
-  // Pool-aware: the live generation first, then the archive, then the legacy
-  // `issues` table (which holds only pre-0006 rows that tests still target).
-  return db.prepare(`SELECT issue_title title,issue_category category,issue_updated_at updated_at,
-      (SELECT COUNT(*) FROM issue_generation_articles iga
-        JOIN issue_generation_issues i ON i.generation_id=iga.generation_id AND i.cluster_key=iga.cluster_key
-        JOIN issue_generation_state state ON i.generation_id=state.generation_id
-        WHERE state.singleton=1 AND i.issue_id=selected.issue_id) +
-      (SELECT COUNT(*) FROM archived_issue_articles WHERE issue_id=selected.issue_id) +
-      (SELECT COUNT(*) FROM issue_articles WHERE issue_id=selected.issue_id) source_count
-    FROM (
-      SELECT 2 live,i.issue_id,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at
-        FROM issue_generation_issues i JOIN issue_generation_state state ON i.generation_id=state.generation_id
-        WHERE state.singleton=1 AND i.issue_id=?
-      UNION ALL
-      SELECT 1,a.issue_id,a.title,a.category,a.updated_at FROM archived_issues a WHERE a.issue_id=?
-      UNION ALL
-      SELECT 0,i2.id,i2.title,i2.category,i2.updated_at FROM issues i2 WHERE i2.id=?
-    ) selected ORDER BY live DESC LIMIT 1`)
-    .bind(issueId, issueId, issueId).first<HeaderRow>();
+  // Shared pool resolver (live ∪ archive ∪ legacy) — single source of truth.
+  return issuePoolHeader(db, issueId);
 }
 
 async function cached(db: D1Database, issueId: number): Promise<AnalysisRow | null> {
