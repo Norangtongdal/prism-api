@@ -217,6 +217,68 @@ describe("AI comment draft", () => {
     delete env.OPENROUTER_API_KEY;
   });
 
+  it("never sends a key with inner whitespace or non-ASCII and logs flags only", async () => {
+    const token = await anonymous(DEVICE_A, "별빛");
+    const { issueId } = await issueWithArticle();
+    const secretKey = "sk-or-v1-abc\ndef-한글";
+    env.OPENROUTER_API_KEY = secretKey;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await call("/v1/ai/comment-draft", {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ issue_id: issueId, body: "버퍼 내용" }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ draft: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+    const lines = warn.mock.calls.map(call => String(call[0]));
+    expect(JSON.parse(lines.find(line => line.includes("provider_key_invalid"))!)).toEqual({
+      event: "provider_key_invalid",
+      length: secretKey.length,
+      trimmed_length: secretKey.length,
+      has_inner_whitespace: true,
+      has_control: false,
+      has_non_ascii: true,
+    });
+    expect(JSON.parse(lines.find(line => line.includes("comment_draft_skipped"))!)).toEqual({ event: "comment_draft_skipped", reason: "missing_key", billing: "unbilled" });
+    expect(lines.join("\n")).not.toContain("sk-or-v1");
+    expect(lines.join("\n")).not.toContain("한글");
+    warn.mockRestore();
+    delete env.OPENROUTER_API_KEY;
+  });
+
+  it("trims surrounding whitespace from the key before sending it", async () => {
+    const token = await anonymous(DEVICE_A, "별빛");
+    const { issueId } = await issueWithArticle();
+    env.OPENROUTER_API_KEY = "sk-or-v1-valid-0123456789abcdef\n";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      expect(headers.Authorization).toBe("Bearer sk-or-v1-valid-0123456789abcdef");
+      return Response.json({
+        model: env.OPENROUTER_MODEL,
+        usage: { cost: 0.0001 },
+        choices: [{ message: { content: JSON.stringify({ draft: "초안입니다." }) } }],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await call("/v1/ai/comment-draft", {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ issue_id: issueId, body: "버퍼 내용" }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ draft: "초안입니다." });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.map(call => String(call[0])).some(line => line.includes("provider_key_invalid"))).toBe(false);
+    warn.mockRestore();
+    delete env.OPENROUTER_API_KEY;
+  });
+
   it("requires authentication and rejects an unknown issue", async () => {
     expect((await call("/v1/ai/comment-draft", {
       method: "POST", body: JSON.stringify({ issue_id: 1, body: "내용" }),
