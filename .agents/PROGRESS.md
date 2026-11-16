@@ -6,6 +6,23 @@ updated: 2026-11-16
 
 # Progress
 
+## 2026-11-16 — 제공자 실패 진단 로그(status·OpenRouter error code·예외명) 배포 (develop)
+
+### Completed
+- `fix<api>` 커밋 `0fcd6fd`(develop push): 모든 제공자 실패 경로에서 `provider_request_failed`(kind·reason·phase·status·error_code·error_type)를 기록한다. phase는 `ceiling`·`transport`·`status`·`body`. 댓글 초안 실패는 `comment_draft_skipped`(reason·billing)를 기록한다. 실패 분류·청구 동작은 변하지 않는다.
+- 실패 응답은 error code 추출을 위해서만 읽는다(`failureText`, 읽기 실패·초과 시 빈 문자열). 본문·메시지·헤더·키는 로그하지 않는다.
+- 테스트 167 passed(`test/anonymous.test.ts` 신규 1건: 429 시 status·code 기록과 제공자 자유 텍스트 미노출 검증), `npm run typecheck` clean.
+- 배포: 롤백 기준 `015c06ab-6350-4e3f-9c2a-c67d24f55ac3` → 신규 version `52b39f93-497f-4317-b71b-65891a884dfe`. 라이브 확인: GET `/v1/issues` 200, GET `/v1/articles` 200.
+
+### Blockers
+- 근본 원인은 미확인. 다음 단계는 03:00 KST cron의 `provider_request_failed` 로그를 tail로 관찰해 status·error code 분포를 확인하는 것이다.
+
+### Notes
+- 로그 필드 설계상 `error_type`은 예외 이름 문자열만 허용하고, `error_code`는 정수 또는 `[A-Za-z0-9_.-]{1,40}` 토큰만 허용한다.
+
+### Next
+- 03:00 KST cron 로그로 root cause를 식별한 뒤 별도 배포로 근본 수정한다.
+
 ## 2026-11-16 — 익명 계정 API 운영 배포(version 015c06ab)·라이브 스모크 (develop)
 
 ### Completed
