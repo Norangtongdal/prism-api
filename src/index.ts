@@ -3,6 +3,7 @@ import { configuredRetentionDays, ingestDaum, pruneExpiredBodies } from "./adapt
 import { backfillIssueArchive } from "./adapters/backfill";
 import { rebuildIssueClusters } from "./adapters/issues";
 import { generatePendingSummaries } from "./adapters/summaries";
+import { generatePendingRewrites } from "./adapters/article-rewrites";
 import { pruneExpiredAuthData } from "./adapters/auth";
 import type { Env } from "./types";
 
@@ -24,6 +25,7 @@ async function scheduledIngestion(env: Env): Promise<void> {
     failuresByType: {},
     clusters: 0,
     summaries: { generated: 0, skipped: 0 },
+    rewrites: { reports: 0, rewrites: 0, skipped: 0 },
     budget: { spentMicros: 0, capMicros: 0 },
   };
   try {
@@ -39,6 +41,8 @@ async function scheduledIngestion(env: Env): Promise<void> {
     const summaries = await generatePendingSummaries(env, nowSeconds);
     metrics.summaries = { generated: summaries.generated, skipped: summaries.skipped };
     metrics.budget = { spentMicros: summaries.spentMicros, capMicros: summaries.capMicros };
+    const rewrites = await generatePendingRewrites(env, nowSeconds);
+    metrics.rewrites = { reports: rewrites.reports, rewrites: rewrites.rewrites, skipped: rewrites.skipped };
     metrics.status = "ok";
   } catch (error) {
     metrics.status = "failed";

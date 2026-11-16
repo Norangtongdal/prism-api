@@ -1,6 +1,6 @@
 import type { Env } from "../types";
 import { CATEGORIES } from "../types";
-import { article, records } from "../adapters/db";
+import { article, articleDetail, records } from "../adapters/db";
 import { anchorArticleForIssue, getIssue, issueIdForArticle, issuePoolHeader, listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
 import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
@@ -186,9 +186,14 @@ async function articleRoute(request: Request, env: Env, url: URL, parts: string[
   if (parts.length === 2) return listArticles(request, env, url);
   const id = Number(parts[2]);
   if (!Number.isSafeInteger(id)) return reply(request, env, 404, { error: "not_found" });
+  // The detail response is the only place the derived rewrite is exposed; the
+  // crawled body stays private and list responses keep their exact shape.
+  if (parts.length === 3) {
+    const detail = await articleDetail(env.DB, id);
+    return detail ? reply(request, env, 200, detail) : reply(request, env, 404, { error: "not_found" });
+  }
   const item = await article(env.DB, id);
   if (!item) return reply(request, env, 404, { error: "not_found" });
-  if (parts.length === 3) return reply(request, env, 200, item);
   if (parts[3] === "perspectives") return listPerspectives(request, env, item.category, id);
   if (parts[3] === "opinion-map") return parts[4] === "intersection"
     ? opinionMapIntersectionRoute(request, env, url, id)

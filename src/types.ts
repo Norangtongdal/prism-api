@@ -2,6 +2,12 @@ export const CATEGORIES = ["정치", "사회", "경제", "국제", "환경", "�
 export type Category = typeof CATEGORIES[number];
 export type Env = Cloudflare.Env;
 export type Article = { id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null };
+// Derived AI rewrite (DEC-261116-article-rewrite-pipeline-4a7e): the report is
+// generated from the 10%-removed copy, the body from report + cleaned original.
+// The crawled `body` itself is never part of a public response.
+export type ArticleReport = { summary: string; key_points: string[]; context: string; unconfirmed: string[] };
+export type ArticleRewrite = { report: ArticleReport; body: string[]; model: string; created_at: number; removed_sentences: number; eligible_sentences: number };
+export type ArticleDetail = Article & { rewrite: ArticleRewrite | null };
 export type BriefingPerspective = { name: string; keyword: string; claim: string; evidence: string; alternative: string | null; source_ref: number };
 export type BriefingData = { body: string[]; unconfirmed: string[]; perspectives: BriefingPerspective[]; related: Article[] };
 export type HomeIssue = {

@@ -9,9 +9,9 @@ const MAX_SUMMARIES_PER_RUN = 4;
 // Backoff: a target that failed this many consecutive provider attempts is
 // skipped until its last attempt is older than the cooldown, then retried
 // (one attempt per cooldown period) so failures never starve other targets
-// and never loop hourly.
-const SUMMARY_BACKOFF_MAX_ATTEMPTS = 5;
-const SUMMARY_BACKOFF_COOLDOWN_SECONDS = 86_400;
+// and never loop hourly. Exported so the rewrite pipeline shares one source.
+export const SUMMARY_BACKOFF_MAX_ATTEMPTS = 5;
+export const SUMMARY_BACKOFF_COOLDOWN_SECONDS = 86_400;
 const SUMMARY_BACKOFF_KIND_ARTICLE = "article";
 const SUMMARY_BACKOFF_KIND_ISSUE = "issue";
 
