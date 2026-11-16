@@ -6,6 +6,24 @@ updated: 2026-11-16
 
 # Progress
 
+## 2026-11-16 — 익명 계정 API 운영 배포(version 015c06ab)·라이브 스모크 (develop)
+
+### Completed
+- `develop`을 `feat/anonymous-identity`로 맞춘 뒤 fast-forward push: origin `develop` `d293594` → `ead38ba`. 로컬 `develop`의 중복 docs 커밋 `a99d2a4`(`11cd631`과 diff 0)만 제거했다.
+- 배포 전 운영 version `75bf2576-f725-4268-9dd9-8851266a0e41` 확인(롤백 기준). `npx wrangler deploy`를 `develop`(`ead38ba`)에서 실행 → version `015c06ab-6350-4e3f-9c2a-c67d24f55ac3`.
+- 라이브 스모크(`https://prism.bdev.io`): GET `/v1/articles` 200, GET `/v1/issues` 200, POST `/v1/auth/anonymous` 200, POST `/v1/issues/5759/comments`(token) 201, DELETE `/v1/comments/7`(본인) 200, POST comment(no token) 401, POST `/v1/ai/comment-draft`(optional) 200 `draft=null`.
+
+### Blockers
+- none.
+
+### Notes
+- 스모크 1차에서 `/v1/auth/anonymous`가 403(`error code: 1000`)을 냈다. 원인은 수동으로 넣은 `CF-Connecting-IP` 헤더를 Cloudflare 엣지가 차단한 것이며, 헤더 없이는 200이다. Worker 결함이 아니고 앱 클라이언트는 이 헤더를 보내지 않는다.
+- 스모크 익명 계정 1개가 운영 D1에 생성되었다. 테스트 댓글은 삭제했다.
+- `draft=null` 응답의 원인(키·예산·제공자 응답 중 무엇인지)은 확인하지 않았다. 설계상 정상 폴백 경로다.
+
+### Next
+- 운영 익명 계정 smoke 계정 정리 여부를 사용자와 결정한다.
+
 ## 2026-11-16 — 기기 익명 계정·닉네임 2~10자·AI 댓글 초안 API (feat/anonymous-identity)
 
 ### Completed

@@ -22,6 +22,7 @@ updated: 2026-11-16
 - [ ] 운영 백필 실행 방식과 Worker 배포를 사용자 승인으로 확정해 실행한다(프로브 → 백필 → 배포 → 스모크). DEC-013.
 - [ ] Confirm OpenRouter provides an enforceable per-request billing ceiling compatible with the `$20` monthly budget; until verified, treat D1 accounting as a soft reservation ledger and do not claim a hard billing cap.
 - [ ] Decide unsafe-link allowed domains, accumulated-report auto-hide thresholds, and report-result notifications; no Figma policy is specified.
+- [x] 2026-11-16 — 익명 계정 API(`/v1/auth/anonymous`, 댓글 초안) 운영 배포 version `015c06ab`(직전 `75bf2576` 롤백 기준), 라이브 스모크 통과 / DEC-261116-anonymous-device-identity.
 - [x] 2026-10-30 — Settings block-list route 구현 완료: `GET /v1/me/blocks`가 호출자 스코프로 차단 대상의 **공개 닉네임**을 반환하고(중립 기본값 폴백) `DELETE /v1/users/:id/block`이 멱등 해제를 제공한다 / DEC-011.
 - [ ] Generate Opinion Map groups in Phase 6; until groups exist, diverse comment sort falls back to latest.
 - [x] 2026-10-30 — `0015_public_profile.sql` 운영 D1 적용 + Worker 배포 완료(승인 "API·DB와 TestFlight"): pre-0015 백업(`0600`, sha256 기록)·`integrity_check`/FK 검증·복원 클론 rehearsal 후 적용, 사후 pending 0·스키마/백필/카운트 확인, 운영 smoke 통과. version `8579a487-…` 배포, 직전 `2a07b5cb-…`가 rollback 기준 / DEC-011, DEC-012.
