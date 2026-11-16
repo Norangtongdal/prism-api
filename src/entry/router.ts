@@ -4,7 +4,7 @@ import { article, articleDetail, records } from "../adapters/db";
 import { anchorArticleForIssue, getIssue, issueIdForArticle, issuePoolHeader, listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
 import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
-import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, m07Phrases, nextPhrases } from "../adapters/comments_ai";
+import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, aiCommentDraft, m07Phrases, nextPhrases } from "../adapters/comments_ai";
 import { limitAuth, login, logout, owner, register, anonymousLogin } from "../adapters/auth";
 import { charCount, emailPattern, validCategory, validDeviceKey, validNickname } from "../core/validation";
 import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
@@ -97,6 +97,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (path === "/v1/ai/tone-check") return method === "POST";
   if (path === "/v1/ai/toned-rewrite") return method === "POST";
   if (path === "/v1/ai/suggestions") return method === "POST";
+  if (path === "/v1/ai/comment-draft") return method === "POST";
   if (/^\/v1\/me\/saved\/\d+$/.test(path)) return ["POST", "DELETE"].includes(method);
   return false;
 }
@@ -537,6 +538,20 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
     if (!issue) return reply(request, env, 404, { error: "not_found" });
     const questions = await aiSuggestionsOpenRouter(env, `${issue.category}: ${issue.title}`);
     return reply(request, env, 200, { ...questions, phrases: nextPhrases(), m07: m07Phrases() });
+  }
+  if (path === "/v1/ai/comment-draft") {
+    // The private buffer is untrusted input; only its length is enforced here
+    // and the provider prompt wraps it as data. A null draft is a normal
+    // response: the composer keeps the user's own text and stays usable.
+    const issueId = data?.issue_id;
+    const buffer = typeof data?.body === "string" ? data.body.trim() : "";
+    if (!Number.isSafeInteger(issueId) || Number(issueId) <= 0 || charCount(buffer) > 1000) {
+      return reply(request, env, 400, { error: "invalid_input" });
+    }
+    const issue = await issuePoolHeader(env.DB, Number(issueId));
+    if (!issue) return reply(request, env, 404, { error: "not_found" });
+    const draft = await aiCommentDraft(env, { title: issue.title, category: issue.category }, buffer);
+    return reply(request, env, 200, { draft });
   }
   return reply(request, env, 404, { error: "not_found" });
 }

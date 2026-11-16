@@ -95,6 +95,30 @@ export async function aiToneCheckCached(env: Env, body: string): Promise<{ flagg
   return result;
 }
 
+/** Draft a public comment from the private buffer (MVP D9). A provider failure
+ *  is not an error state for the composer: the caller keeps the buffer and the
+ *  user may still post it unchanged, so this returns `null` instead of throwing
+ *  and never writes a failed attempt into the cache. */
+export async function aiCommentDraft(
+  env: Env,
+  issue: { title: string; category: string },
+  buffer: string,
+): Promise<string | null> {
+  const now = Math.floor(Date.now() / 1000);
+  const key = await cacheKey("draft", `${issue.category}:${issue.title}:${buffer}`);
+  const hit = await cached<{ draft: string }>(env.DB, key);
+  if (hit) return hit.draft;
+  const reservation = await reserveCommentAI(env, now);
+  if (!reservation) return null;
+  const input = JSON.stringify({ issue, buffer });
+  const generated = await generateCommentAI(env, input, "comment_draft", reservation.amount);
+  await settleSummaryBudget(env.DB, reservation, chargeFor(generated));
+  if (!generated.ok || !("draft" in generated.output)) return null;
+  const draft = generated.output.draft;
+  await storeCache(env.DB, key, "draft", { draft }, now);
+  return draft;
+}
+
 export async function aiRewriteOpenRouter(env: Env, body: string): Promise<{ ok: boolean; toned: string | null; fallback: boolean }> {
   const now = Math.floor(Date.now() / 1000);
   const key = await cacheKey("rewrite", body);
