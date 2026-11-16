@@ -44,7 +44,7 @@ describe("OpenRouter adapter", () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body));
       expect(init?.method).toBe("POST");
-      expect(init?.redirect).toBe("error");
+      expect(init?.redirect).toBe("manual");
       expect(body.response_format.json_schema).toMatchObject({ strict: true, schema: { additionalProperties: false } });
       expect(body.provider).toMatchObject({ data_collection: "deny", zdr: true, max_price: { request: 0.02, prompt: 1, completion: 1 } });
       expect(body.max_tokens).toBeLessThanOrEqual(256);

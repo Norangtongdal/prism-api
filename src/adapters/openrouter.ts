@@ -159,11 +159,18 @@ async function send(apiKey: string, model: string, models: string[], input: stri
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
+    // workerd rejects redirect: "error" before any request leaves the Worker, so
+    // redirects are surfaced with "manual" and never followed. A 3xx is a failed
+    // provider response: its body is discarded, not parsed.
     const response = await fetch(API_URL, {
-      method: "POST", redirect: "error", signal: controller.signal,
+      method: "POST", redirect: "manual", signal: controller.signal,
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: requestBody(model, models, input, kind, maxRequestUsd),
     });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel();
+      return { response, text: "" };
+    }
     return { response, text: response.ok ? await boundedText(response) : await failureText(response) };
   } finally {
     clearTimeout(timer);

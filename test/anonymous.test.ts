@@ -279,6 +279,60 @@ describe("AI comment draft", () => {
     delete env.OPENROUTER_API_KEY;
   });
 
+  it("sends with manual redirect handling that workerd accepts", async () => {
+    const token = await anonymous(DEVICE_A, "별빛");
+    const { issueId } = await issueWithArticle();
+    env.OPENROUTER_API_KEY = "sk-or-v1-valid-0123456789abcdef";
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      // Constructing the real Request runs workerd's init validation, which the
+      // mocked fetch would otherwise skip. redirect "error" fails here.
+      new Request(String(url), init);
+      expect(init?.redirect).toBe("manual");
+      return Response.json({
+        model: env.OPENROUTER_MODEL,
+        usage: { cost: 0.0001 },
+        choices: [{ message: { content: JSON.stringify({ draft: "리디렉션 검증 초안." }) } }],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await call("/v1/ai/comment-draft", {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ issue_id: issueId, body: "매뉴얼 리디렉션 버퍼" }),
+    });
+    expect(await response.json()).toEqual({ draft: "리디렉션 검증 초안." });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    delete env.OPENROUTER_API_KEY;
+  });
+
+  it("treats a redirect as a failed provider response and does not parse its body", async () => {
+    const token = await anonymous(DEVICE_A, "별빛");
+    const { issueId } = await issueWithArticle();
+    env.OPENROUTER_API_KEY = "sk-or-v1-valid-0123456789abcdef";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      model: env.OPENROUTER_MODEL,
+      usage: { cost: 0.0001 },
+      choices: [{ message: { content: JSON.stringify({ draft: "따르면 안 되는 초안." }) } }],
+    }), { status: 307, headers: { Location: "https://example.com/elsewhere" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await call("/v1/ai/comment-draft", {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ issue_id: issueId, body: "307 리디렉션 버퍼" }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ draft: null });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const lines = warn.mock.calls.map(call => String(call[0]));
+    expect(JSON.parse(lines.find(line => line.includes("provider_request_failed"))!)).toMatchObject({ reason: "http_error", phase: "status", status: 307, error_code: null });
+    expect(JSON.parse(lines.find(line => line.includes("comment_draft_skipped"))!)).toEqual({ event: "comment_draft_skipped", reason: "http_error", billing: "uncertain" });
+    warn.mockRestore();
+    delete env.OPENROUTER_API_KEY;
+  });
+
   it("requires authentication and rejects an unknown issue", async () => {
     expect((await call("/v1/ai/comment-draft", {
       method: "POST", body: JSON.stringify({ issue_id: 1, body: "내용" }),
