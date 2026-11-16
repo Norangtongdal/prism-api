@@ -1,10 +1,33 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-03
-decision_count: 8
-decisions: [DEC-014, DEC-013, DEC-012, DEC-011, DEC-004, DEC-002, DEC-001, DEC-003]
+updated: 2026-11-16
 ---
+
+## DEC-261116-article-rewrite-pipeline-4a7e — 크롤 본문에서 문장 10%를 제거한 파생 보고서·재작성 기사 파이프라인을 공개 계약으로 추가한다
+
+- **Date**: 2026-11-16
+- **Status**: Active
+
+### Context
+
+사용자가 "뉴스 기사를 안전하게(라이선스 문제 없이) 갖고올 수 있는 방안을 확보"했다고 전제하고 3단계를 요구했다: (1) 기사 작성자/라이선스 문구를 제외한 기사의 10%를 랜덤 제거, (2) 그 결과로 LLM [보고서] 생성, (3) [보고서] + 원본 뉴스(참조 유지)로 재작성된 기사 표출. 원문 크롤 본문은 이미 D1 `articles.body`에 비공개로 저장되어 있고(DEC-005, 30일 후 NULL), 요약/브리핑 cron과 DEC-014 원장·백오프가 존재한다. 사용자 결정: 소스는 "기존 Daum 크롤 본문", 제거 단위는 "문장 단위(문장 수의 10%, 올림, 최소 1)", 표출은 "API + prism-app 화면". 사용자는 원문 약관상 공개 노출 권리가 확보되지 않았다는 `[Risk]` 고지를 받고 진행을 선택했다.
+
+### Decision
+
+(1) 크롤 경로는 그대로 두고(`body` 불변, 파생 컬럼만 추가) 파이프라인 내부에서만 문장을 다룬다. 문장 분리는 단락 `\n\n` 기준 후 `.`/`!`/`?`/`。`/`！`/`？` 뒤 공백·닫는 따옴표·단락 끝에서 절단하며, 숫자 사이 마침표(`3.5%`)와 점약어(`U.S`)는 자르지 않는다. `isExcludedSentence`가 작성자/특파원/통신원/논설위원, 이메일, 저작권·라이선스 문구, `(지역)=연합뉴스` 형식 데이트라인, `사진=`/`자료=` 출처 표기를 제거해 `cleaned`를 만든다. (2) `degraded` = `cleaned`에서 `max(1, ceil(0.10 × eligible))`개 문장을 mulberry32 + `rewrite_seed`(0..2^32-1, 영속)로 제거한 일시 사본이며 저장하지 않는다. eligible < 2인 기사는 `rewrite_insufficient_sentences` 로그와 함께 제외하고 `rewrite_eligible_sentences`를 기록해 재선택을 막는다. (3) `degraded`만으로 OpenRouter kind `article_report`(strict schema `{summary 1..600, key_points 2..6×1..300, context 1..800, unconfirmed 0..8×1..240}`, `max_tokens` 1024, 입력 12,000바이트에서 문장 경계 절단)를 호출해 `articles.rewrite_report`에 검증된 JSON으로 저장한다. (4) `report` + `cleaned`로 kind `article_rewrite`(schema `{body 2..12×1..600}`, `max_tokens` 2048, 원문 24,000바이트 문장 경계 절단, 전체 32,000바이트 초과 시 `invalid_response`)를 호출해 `rewrite_body`(단락 `\n\n` 결합)·`rewrite_model`·`rewrite_created_at`을 저장한다. 두 프롬프트 모두 중립 한국어, 사실·이름·수치·인용 창작 금지, 원문 문장 복사 금지(3어절 이상 연속 금지), 작성자·이메일·저작권 문구 출력 금지를 지시하고 입력을 untrusted data로 취급한다. (5) 저장 전 중복 가드: 정규화한 원문 문장(30자 이상)이 그대로 등장하거나 재작성문의 5-gram containment ratio가 0.65를 넘으면 저장하지 않고 `rewrite_verbatim_rejected` 로그와 `summary_backoff`(kind `article_rewrite`)를 남긴다. (6) 예산·정산·백오프는 DEC-014 계약을 그대로 재사용하고(신규 kind `article_report`/`article_rewrite`만 추가), cron당 보고서 2건 + 재작성 2건으로 제한해 subrequest를 38건으로 유지한다. (7) 공개 계약은 `GET /v1/articles/:id`의 추가 필드 `rewrite: {report, body[], model, created_at, removed_sentences, eligible_sentences} | null` 하나이며, 목록·이슈 응답 스키마와 원문 `body` 비공개는 유지한다. 저장된 보고서는 응답 시점에 재검증해 손상 시 `null`로 강등한다. (8) prism-app은 기존 `ArticleSummary` 카드에 지연 로딩 접이식 섹션("AI 재작성 기사 보기")을 추가하고, `AI 보고서 보기` details와 기존 "원문 보기 ↗" 링크를 유지한다. 원본 제목은 그대로 쓴다.
+
+### Consequences
+
+원문 본문은 계속 비공개이고 파생물만 공개되지만, **`[Risk]` 원문 소스의 공개 노출 권리는 확보되지 않았다** — 사용자는 이 위험을 인지하고 진행을 선택했으며, 배포 전 재검토가 필요하다. 파생 재작성문도 원문의 파생물이므로 권리 판단은 파생물에도 적용된다. 크롤이 body를 갱신해도 rewrite 컬럼을 건드리지 않으므로 재작성 기사는 유지된다(본문이 바뀌면 재작성문이 실제 원문과 어긋날 수 있음 — 의도된 결정). 문장 10% 제거는 eligible 기준 올림·최소 1이라 짧은 기사에서 제거 비중이 커진다. 보고서·재작성 2단 호출로 기사당 provider 호출이 2회이며, 예약액 $0.04 상한 내에서 정산된다(1024/2048 토큰, 12k/32k 바이트 상한). 0019는 로컬 D1에만 적용했고 원격 적용·배포는 별도 승인 사항이다. 마이그레이션 미적용 환경에서는 `rewrite_migration_pending` 로그 후 대상 0건으로 동작한다.
+
+### Alternatives
+
+- 신규 라이선스 소스만 사용: 사용자가 "기존 Daum 크롤 본문"을 선택해 기각.
+- 단락 단위 제거: 사용자가 "문장 단위 (Recommended)"를 선택해 기각(문장 단위가 10% 비율을 정확히 맞출 수 있음).
+- 별도 ArticleDetail 화면 신설: 기존 `ArticleSummary` 카드 확장으로 충분해 기각.
+- degraded 사본 저장: 파생물 재현은 `body`+`rewrite_seed`로 충분하고 저장 비용·노출 면적만 늘어 기각.
+- 재작성 결과를 요약 컬럼에 덮어쓰기: 요약 계약과 `ai_generated` 의미가 충돌해 기각.
 
 ## DEC-014 — 요약 예산 정산을 실패 클래스별로 구분하고 월 상한을 설정값으로 전환한다
 

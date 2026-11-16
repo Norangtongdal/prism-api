@@ -1,10 +1,36 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-03
+updated: 2026-11-16
 ---
 
 # Progress
+
+## 2026-11-16 — 기사 재작성 파이프라인(문장 10% 제거 → 보고서 → 재작성) API·앱 계약과 배포
+
+### Completed
+
+- 3단계 파이프라인 구현: `src/core/article-rewrite.ts`(문장 분리·작성자/라이선스/데이트라인/출처 제외, `max(1, ceil(10%))` 제거, mulberry32 시드 결정성, 보고서·재작성 payload 검증, 5-gram containment 중복 가드), `src/adapters/article-rewrites.ts`(2-pass `generatePendingRewrites`, 보고서 2건 + 재작성 2건/cron), `src/adapters/openrouter.ts`(`article_report`/`article_rewrite` kind, 1024/2048 토큰, 12k/32k 바이트 상한), migration `0019_article_rewrites.sql`(파생 컬럼 7종 + 부분 인덱스).
+- 공개 계약: `GET /v1/articles/:id`에 `rewrite` 필드 추가(`articleDetail`, 저장 보고서 재검증 → 손상 시 null). 목록·이슈 응답 스키마와 원문 `body` 비공개 유지. cron metrics에 `rewrites {reports, rewrites, skipped}` 추가, 요약 이후 실행(총 subrequest 38).
+- 테스트: `test/rewrite.test.ts` 11건 신규(문장 분리·제외 규칙·10% 표·시드 결정성·입력 문장경계 절단·통합 2단 호출·짧은 기사 제외·중복 가드 거부+백오프·예산 상한 0호출·키 부재 0호출 무청구·verbatimRatio 단위), `test/sample-feed.test.ts` 상세 키 집합에 `rewrite` 추가. 게이트: `npm run typecheck` clean, `npm test` 156 passed.
+- 문서: README 계약 문장·파이프라인 절 갱신, DEC-261116-article-rewrite-pipeline-4a7e 신설(원문 공개 노출 권리 `[Risk]` 및 사용자 진행 결정 포함).
+- prism-app: `ArticleDetail`/`ArticleRewrite` 타입, `api::fetch_article`, `ArticleSummary`의 지연 로딩 접이식 재작성 섹션 + `AI 보고서 보기` details, CSS 토큰 재사용, UI 회귀 테스트 5건·README 표시 계약(`247d2c0`).
+- 커밋·배포(승인 "커밋 + 배포까지"): prism-api `a703b7d`(feat<api>), prism-app `247d2c0`(feat<ui>). 원격 D1 `0019_article_rewrites.sql` 적용 — 적용 전 `migrations list --remote`에서 0019만 pending 확인, 9 commands 실행, 적용 후 pending 없음. 이어 Worker version `75bf2576-f725-4268-9dd9-8851266a0e41`를 `develop`에서 배포했다. 라이브 스모크: `/v1/articles` 200(20건, `rewrite`·`body` 키 없음), `/v1/articles/5740`·`/v1/articles/5739`·`/v1/articles/1` 200(`rewrite` 키 존재, 값 `null`).
+
+### Blockers
+
+- None
+
+### Notes
+
+- `[Risk]` 원문 약관상 공개 노출 권리는 확보되지 않았고, 사용자가 위험을 인지하고 진행을 선택했다(DEC-261116-article-rewrite-pipeline-4a7e). 배포 전 재검토 필요.
+- 재작성 산출물은 아직 0건이다: provider `http_error`가 미해결이라 다음 `:00` cron은 `skipped`만 증가할 수 있다. `rewrite_migration_pending` degrade 경로는 이제 향후 마이그레이션 갭에서만 동작한다.
+
+### Next
+
+- 다음 `:00` cron의 `rewrites {reports, rewrites, skipped}` metrics와 재작성 생성 여부 확인.
+- provider 실패(`http_error`) 근본 원인 라운드는 계속 별도 진행.
+- prism-app 배포(iOS TestFlight)는 `scripts/release_ios.py` 경로로 별도 승인·서명 자격증명이 필요하다.
 
 
 ## 2026-11-03 — 요약 예산 회계 결함 수정·상한 설정화·백오프·폴백 교체·배포 (develop)
