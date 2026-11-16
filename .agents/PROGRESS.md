@@ -6,6 +6,24 @@ updated: 2026-11-16
 
 # Progress
 
+## 2026-11-16 — 키 헤더 안전성 검사 배포·말단 TypeError 가설 기각 (develop)
+
+### Completed
+- `fix<api>` `c800664`(develop push): `providerKey(env)`가 모든 제공자 호출 전에 키를 `Authorization: Bearer` 규칙으로 검사한다. 양끝 HTTP 공백을 제거한 뒤 가시 ASCII(0x21–0x7E)만 허용한다. 불가하면 키를 보내지 않고 `provider_key_invalid`(length·trimmed_length·has_inner_whitespace·has_control·has_non_ascii 플래그만)를 기록하고 unbilled `missing_key`로 실패한다. `send`는 검사된 키만 받는다.
+- 테스트 169 passed(신규 2건: 내부 개행·비ASCII 키는 fetch 미호출·로그에 키 미노출, 끝 개행 키는 trim 후 전송), `npm run typecheck` clean.
+- 배포: 롤백 기준 `52b39f93-497f-4317-b71b-65891a884dfe` → 신규 version `127b23ac-5e45-4769-9fd3-a872d8934819`.
+- 라이브 로그(`wrangler tail`, 익명 가입 200 → 댓글 초안 호출 200, `draft=null`): `provider_key_invalid` 없음(키는 헤더 검사를 통과). 대신 `{"event":"provider_request_failed","kind":"comment_draft","reason":"http_error","phase":"transport","status":null,"error_code":null,"error_type":"TypeError"}`와 `{"event":"comment_draft_skipped","reason":"http_error","billing":"uncertain"}`.
+
+### Blockers
+- 말단 `TypeError`(응답 전 transport 실패)의 원인은 미확인. 헤더 문자 오류 가설은 기각되었다(키가 가시 ASCII 검사를 통과했고 Workers 헤더 규칙상 값 오류라면 검사에서 걸렸어야 한다). 다음 후보는 `redirect: "error"`에 의한 리다이렉트 거부나 네트워크 수준 `fetch failed`이며, 미확인이다.
+
+### Notes
+- 이 TypeError는 요청이 전송되지 않았다고 증명할 수 없으므로 `uncertain` 청구를 유지했다. 미전송 증명이 없는 한 unbilled로 낮추지 않는다.
+- 사용자 예정 키 재설정은 헤더 검사를 통과한 현재 키에 대해 이 실패를 해결한다는 근거가 없다.
+
+### Next
+- 말단 TypeError의 원인(`fetch failed` 메시지 분류 또는 redirect/network)을 구분하는 진단을 별도 승인 후 추가하고, 그 근거로 근본 수정 여부를 결정한다.
+
 ## 2026-11-16 — 제공자 실패 진단 로그(status·OpenRouter error code·예외명) 배포 (develop)
 
 ### Completed
