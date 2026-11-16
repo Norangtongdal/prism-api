@@ -190,6 +190,33 @@ describe("AI comment draft", () => {
     expect(await response.json()).toEqual({ draft: null });
   });
 
+  it("logs status and error code for a provider failure without the provider text", async () => {
+    const token = await anonymous(DEVICE_A, "별빛");
+    const { issueId } = await issueWithArticle();
+    env.OPENROUTER_API_KEY = "test-key";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(
+      { error: { code: 429, message: "PROVIDER-FREE-TEXT-SHOULD-NOT-LOG" } },
+      { status: 429 },
+    )));
+
+    const response = await call("/v1/ai/comment-draft", {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ issue_id: issueId, body: "버퍼 내용" }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ draft: null });
+    const lines = warn.mock.calls.map(call => String(call[0]));
+    const failure = JSON.parse(lines.find(line => line.includes("provider_request_failed"))!);
+    expect(failure).toMatchObject({ event: "provider_request_failed", kind: "comment_draft", reason: "http_429", phase: "status", status: 429, error_code: 429 });
+    const skipped = JSON.parse(lines.find(line => line.includes("comment_draft_skipped"))!);
+    expect(skipped).toEqual({ event: "comment_draft_skipped", reason: "http_429", billing: "uncertain" });
+    expect(lines.join("\n")).not.toContain("PROVIDER-FREE-TEXT-SHOULD-NOT-LOG");
+    warn.mockRestore();
+    delete env.OPENROUTER_API_KEY;
+  });
+
   it("requires authentication and rejects an unknown issue", async () => {
     expect((await call("/v1/ai/comment-draft", {
       method: "POST", body: JSON.stringify({ issue_id: 1, body: "내용" }),

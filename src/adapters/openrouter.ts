@@ -144,9 +144,19 @@ async function send(env: Env, model: string, models: string[], input: string, ki
       headers: { Authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "Content-Type": "application/json" },
       body: requestBody(model, models, input, kind, maxRequestUsd),
     });
-    return { response, text: response.ok ? await boundedText(response) : "" };
+    return { response, text: response.ok ? await boundedText(response) : await failureText(response) };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// A failed response is read only for its diagnostic error code. An unreadable
+// or oversized body yields "" so the failure classification never depends on it.
+async function failureText(response: Response): Promise<string> {
+  try {
+    return await boundedText(response);
+  } catch {
+    return "";
   }
 }
 
@@ -173,6 +183,56 @@ async function boundedText(response: Response): Promise<string> {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
+// Failure diagnostics: the phase, HTTP status, OpenRouter error code and
+// exception name only. Response bodies, error messages, headers and keys are
+// never logged; the code is accepted only as a short token or an integer.
+type FailurePhase = "ceiling" | "transport" | "status" | "body";
+type FailureDetail = { phase: FailurePhase; status?: number; code?: string | number; errorType?: string };
+
+function safeCode(value: unknown): string | number | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  if (typeof value === "string" && /^[A-Za-z0-9_.-]{1,40}$/u.test(value)) return value;
+  return undefined;
+}
+
+function bodyErrorCode(text: string): string | number | undefined {
+  try {
+    return safeCode((JSON.parse(text) as { error?: { code?: unknown } } | null)?.error?.code);
+  } catch {
+    return undefined;
+  }
+}
+
+function logFailure(task: string, kind: ProviderFailure, detail: FailureDetail): void {
+  console.warn(JSON.stringify({
+    event: "provider_request_failed",
+    kind: task,
+    reason: kind,
+    phase: detail.phase,
+    status: detail.status ?? null,
+    error_code: detail.code ?? null,
+    error_type: detail.errorType ?? null,
+  }));
+}
+
+function ceilingFailure(task: string): ProviderFailureResult {
+  logFailure(task, "http_error", { phase: "ceiling" });
+  return providerFailure("http_error", 0);
+}
+
+function transportFailure(task: string, error: unknown): ProviderFailureResult {
+  const kind: ProviderFailure = error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error";
+  const errorType = error instanceof Error && /^[A-Za-z]{1,40}$/u.test(error.name) ? error.name : "unknown";
+  logFailure(task, kind, { phase: "transport", errorType });
+  return providerFailure(kind, null);
+}
+
+function statusResult(task: string, response: Response, text: string): ProviderFailureResult {
+  const kind = statusFailure(response.status);
+  logFailure(task, kind, { phase: "status", status: response.status, code: bodyErrorCode(text) });
+  return providerFailure(kind, null);
+}
+
 function statusFailure(status: number): ProviderFailure {
   if ([400, 401, 402, 404, 408, 429, 502, 503].includes(status)) return `http_${status}` as ProviderFailure;
   return "http_error";
@@ -189,7 +249,7 @@ export async function generateSummary(env: Env, input: string, kind: "article" |
   const attemptCeilingMicros = canRetry
     ? CONSERVATIVE_ATTEMPT_COST_MICROS
     : Math.max(0, Math.floor(maxTotalCostMicros));
-  if (attemptCeilingMicros < 1) return providerFailure("http_error", 0);
+  if (attemptCeilingMicros < 1) return ceilingFailure(kind);
   const maxRequestUsd = attemptCeilingMicros / 1_000_000;
   let retryChargeMicros = 0;
   let response: Response;
@@ -206,15 +266,18 @@ export async function generateSummary(env: Env, input: string, kind: "article" |
       responseText = sent.text;
     }
   } catch (error) {
-    return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null);
+    return transportFailure(kind, error);
   }
-  if (!response.ok) return providerFailure(statusFailure(response.status), null);
+  if (!response.ok) return statusResult(kind, response, responseText);
   let payload: unknown;
   try { payload = JSON.parse(responseText); } catch { return providerFailure("invalid_response", null); }
   if (!payload || typeof payload !== "object") return providerFailure("invalid_response", null);
   const record = payload as Record<string, any>;
   const cost = costMicros(record.usage?.cost);
-  if (record.error) return providerFailure("http_error", cost === null ? null : cost + retryChargeMicros);
+  if (record.error) {
+    logFailure(kind, "http_error", { phase: "body", code: safeCode(record.error?.code) });
+    return providerFailure("http_error", cost === null ? null : cost + retryChargeMicros);
+  }
   const content = record.choices?.[0]?.message?.content;
   if (typeof content !== "string") return providerFailure("invalid_response", cost === null ? null : cost + retryChargeMicros);
   let parsed: unknown;
@@ -229,14 +292,14 @@ export async function generateSummary(env: Env, input: string, kind: "article" |
 export async function generateCommentAI(env: Env, input: string, task: CommentAITask, maxCostMicros = 20_000): Promise<CommentAIResult> {
   if (!env.OPENROUTER_API_KEY) return providerFailure("missing_key", null);
   const ceiling = Math.min(maxCostMicros, 20_000);
-  if (ceiling < 1) return providerFailure("http_error", 0);
+  if (ceiling < 1) return ceilingFailure(task);
   let sent: { response: Response; text: string };
   try {
     sent = await send(env, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, task, ceiling / 1_000_000);
   } catch (error) {
-    return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null);
+    return transportFailure(task, error);
   }
-  if (!sent.response.ok) return providerFailure(statusFailure(sent.response.status), null);
+  if (!sent.response.ok) return statusResult(task, sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
   if (!parsed) return providerFailure("invalid_response", null);
   const output = validateCommentOutput(parsed.value, task);
@@ -246,11 +309,11 @@ export async function generateCommentAI(env: Env, input: string, task: CommentAI
 export async function generateOpinionMapAI(env: Env, issueContext: string, commentIds: number[], maxCostMicros: number): Promise<{ ok: true; output: OpinionMapAIOutput; costMicros: number } | ProviderFailureResult> {
   if (!env.OPENROUTER_API_KEY) return providerFailure("missing_key", null);
   const ceiling = Math.min(maxCostMicros, 100_000);
-  if (ceiling < 1) return providerFailure("http_error", 0);
+  if (ceiling < 1) return ceilingFailure("opinion_map");
   let sent: { response: Response; text: string };
   try { sent = await send(env, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), issueContext, "opinion_map", ceiling / 1_000_000); }
-  catch (error) { return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null); }
-  if (!sent.response.ok) return providerFailure(statusFailure(sent.response.status), null);
+  catch (error) { return transportFailure("opinion_map", error); }
+  if (!sent.response.ok) return statusResult("opinion_map", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
   if (!parsed) return providerFailure("invalid_response", null);
   const output = validateAndNormalizeDraft(parsed.value, commentIds);
@@ -261,11 +324,11 @@ export async function generateIssueBriefingAI(env: Env, input: string, sourceIds
   if (!env.OPENROUTER_API_KEY) return providerFailure("missing_key", null);
   if (new TextEncoder().encode(input).byteLength > OPINION_MAP_MAX_INPUT_BYTES) return providerFailure("invalid_response", 0);
   const ceiling = Math.min(maxCostMicros, 100_000);
-  if (ceiling < 1) return providerFailure("http_error", 0);
+  if (ceiling < 1) return ceilingFailure("issue_briefing");
   let sent: { response: Response; text: string };
   try { sent = await send(env, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "issue_briefing", ceiling / 1_000_000); }
-  catch (error) { return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null); }
-  if (!sent.response.ok) return providerFailure(statusFailure(sent.response.status), null);
+  catch (error) { return transportFailure("issue_briefing", error); }
+  if (!sent.response.ok) return statusResult("issue_briefing", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
   if (!parsed || !parsed.model) return providerFailure("invalid_response", parsed?.cost ?? null);
   const output = validateBriefingDraft(parsed.value, sourceIds, relatedIds);
@@ -277,11 +340,11 @@ export async function generateArticleReportAI(env: Env, input: string, maxCostMi
   if (!env.OPENROUTER_API_KEY) return providerFailure("missing_key", null);
   if (new TextEncoder().encode(input).byteLength > ARTICLE_REPORT_MAX_INPUT_BYTES) return providerFailure("invalid_response", 0);
   const ceiling = Math.min(maxCostMicros, 100_000);
-  if (ceiling < 1) return providerFailure("http_error", 0);
+  if (ceiling < 1) return ceilingFailure("article_report");
   let sent: { response: Response; text: string };
   try { sent = await send(env, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "article_report", ceiling / 1_000_000); }
-  catch (error) { return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null); }
-  if (!sent.response.ok) return providerFailure(statusFailure(sent.response.status), null);
+  catch (error) { return transportFailure("article_report", error); }
+  if (!sent.response.ok) return statusResult("article_report", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
   if (!parsed || !parsed.model) return providerFailure("invalid_response", parsed?.cost ?? null);
   const output = parseArticleReport(parsed.value);
@@ -296,11 +359,11 @@ export async function generateArticleRewriteAI(env: Env, input: string, maxCostM
   // a caller defect rather than something to cut mid-sentence here.
   if (new TextEncoder().encode(input).byteLength > ARTICLE_REWRITE_MAX_INPUT_BYTES) return providerFailure("invalid_response", 0);
   const ceiling = Math.min(maxCostMicros, 100_000);
-  if (ceiling < 1) return providerFailure("http_error", 0);
+  if (ceiling < 1) return ceilingFailure("article_rewrite");
   let sent: { response: Response; text: string };
   try { sent = await send(env, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "article_rewrite", ceiling / 1_000_000); }
-  catch (error) { return providerFailure(error instanceof Error && error.name === "AbortError" ? "timeout" : "http_error", null); }
-  if (!sent.response.ok) return providerFailure(statusFailure(sent.response.status), null);
+  catch (error) { return transportFailure("article_rewrite", error); }
+  if (!sent.response.ok) return statusResult("article_rewrite", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
   if (!parsed || !parsed.model) return providerFailure("invalid_response", parsed?.cost ?? null);
   const output = parseRewriteBody(parsed.value);
