@@ -6,6 +6,25 @@ updated: 2026-11-16
 
 # Progress
 
+## 2026-11-16 — OpenRouter 요청 실패 근본 원인(`redirect: "error"`) 수정·배포 (develop)
+
+### Completed
+- 근본 원인: `src/adapters/openrouter.ts`의 `redirect: "error"`를 workerd가 요청 전에 `TypeError: Invalid redirect value`로 거부했다(허용값 `follow`·`manual`). 9778b05부터 있던 옵션이라 OpenRouter 요청은 한 번도 나가지 않았다. 말단 `TypeError`(transport, status null)의 실체다.
+- 수정: `redirect: "manual"`로 바꾸고 3xx는 본문을 버린 뒤 기존 status 경로(`http_error`, `provider_request_failed`에 status 기록)로 실패 처리한다. 리디렉션은 따르지 않는다.
+- 회귀 테스트: 목 안에서 실제 `new Request(url, init)`을 만들어 workerd 검증을 통과시킨다. `redirect: "error"`로 되돌리면 실패함을 확인했다. 3xx 응답은 본문에 유효한 초안이 있어도 `draft: null`이며 `provider_request_failed`(phase status, status 307)를 기록한다. 기존 `openrouter.test.ts`의 `redirect` 기대값 `"error"`는 `"manual"`로 갱신했다(옛 계약 자체가 버그).
+- 테스트 171 passed, `npm run typecheck` clean.
+- 배포: 롤백 기준 `127b23ac-5e45-4769-9fd3-a872d8934819` → 신규 version(아래 라이브 검증 후 기록).
+
+### Blockers
+- 없음(라이브 검증 결과는 아래 Notes).
+
+### Notes
+- 이전 가설(키 헤더 문자 오류)은 기각되었다. 키 헤더 검사는 계속 유지한다.
+- 과거 `uncertain` 청구 기록은 그대로 둔다(원장 정정은 범위 밖).
+
+### Next
+- 라이브 댓글 초안 결과를 기록하고, 비-null 초안이 나오면 cron의 요약·리라이트 생성 성공률을 관찰한다.
+
 ## 2026-11-16 — 키 헤더 안전성 검사 배포·말단 TypeError 가설 기각 (develop)
 
 ### Completed

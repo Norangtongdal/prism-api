@@ -30,7 +30,9 @@ updated: 2026-11-04
 
 ## Gotchas
 
-- `http_error` 버킷은 {400,401,402,404,408,429,502,503} 밖의 모든 status와 fetch throw를 흡수한다 — `redirect:"error"`라 3xx도 `http_error`로 표출된다. 원인이 안 보이면 raw status를 로그하거나 실제 키로 프로브하라.
+- workerd는 `fetch` init의 `redirect: "error"`를 요청 전에 `TypeError: Invalid redirect value`로 거부한다(허용값은 `follow`·`manual`). 이 옵션은 9778b05부터 있었고 OpenRouter 요청은 한 번도 나가지 않았다. 외부 요청은 `redirect: "manual"`과 3xx 명시 처리를 쓴다(`daum-crawler.ts`와 같은 패턴).
+- `vi.stubGlobal("fetch", mock)`은 workerd의 init 검증을 건너뛰어 위 오류를 숨긴다. 회귀 테스트는 mock 안에서 실제 `new Request(url, init)`을 생성해 검증을 통과시켜야 한다(`test/anonymous.test.ts` "manual redirect handling").
+- `http_error` 버킷은 {400,401,402,404,408,429,502,503} 밖의 모든 status와 fetch throw를 흡수한다. 원인이 안 보이면 provider_request_failed 로그(status·error_code·error_type)를 먼저 확인하라.
 - `wrangler tail --format=json`은 커넥션 드롭(리커넥트 5회) 후 exit code 1을 보고도 jsonl에 이벤트를 캡처한 경우가 있다 — exit code만으로 판단하지 말고 파일을 확인하라.
 - Unsupported legacy article rows may have foreign-key dependents; migration must not silently delete user-owned records.
 - `users.nickname` exists only after `0015_public_profile.sql`: on a database without it, every path that selects `users.nickname` (comments, replies, profile-stats, block list) fails. Apply the migration locally before exercising those routes.
