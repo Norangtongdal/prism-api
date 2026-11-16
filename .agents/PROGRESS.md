@@ -13,10 +13,11 @@ updated: 2026-11-16
 - 수정: `redirect: "manual"`로 바꾸고 3xx는 본문을 버린 뒤 기존 status 경로(`http_error`, `provider_request_failed`에 status 기록)로 실패 처리한다. 리디렉션은 따르지 않는다.
 - 회귀 테스트: 목 안에서 실제 `new Request(url, init)`을 만들어 workerd 검증을 통과시킨다. `redirect: "error"`로 되돌리면 실패함을 확인했다. 3xx 응답은 본문에 유효한 초안이 있어도 `draft: null`이며 `provider_request_failed`(phase status, status 307)를 기록한다. 기존 `openrouter.test.ts`의 `redirect` 기대값 `"error"`는 `"manual"`로 갱신했다(옛 계약 자체가 버그).
 - 테스트 171 passed, `npm run typecheck` clean.
-- 배포: 롤백 기준 `127b23ac-5e45-4769-9fd3-a872d8934819` → 신규 version(아래 라이브 검증 후 기록).
+- 배포: 롤백 기준 `127b23ac-5e45-4769-9fd3-a872d8934819` → 신규 version `c6a0a10d-cdc5-4325-b533-2aedf1002c57`.
+- 라이브(`wrangler tail`, 익명 가입 200 → 댓글 초안 200, `draft=null`): `{"event":"provider_request_failed","kind":"comment_draft","reason":"http_401","phase":"status","status":401,"error_code":401,"error_type":null}`, `{"event":"comment_draft_skipped","reason":"http_401","billing":"unbilled"}`. 요청이 이제 OpenRouter에 도달하며, OpenRouter가 저장된 키를 401로 거부한다. 키 교체는 사용자 결정 사항이라 수행하지 않았다.
 
 ### Blockers
-- 없음(라이브 검증 결과는 아래 Notes).
+- 저장된 OpenRouter 키가 401로 거부된다(사용자 조치 필요: 키 재발급·재설정). 이 상태에서는 초안·요약·리라이트 생성이 계속 실패한다.
 
 ### Notes
 - 이전 가설(키 헤더 문자 오류)은 기각되었다. 키 헤더 검사는 계속 유지한다.
