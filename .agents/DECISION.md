@@ -4,6 +4,30 @@ created: 2026-10-27
 updated: 2026-11-16
 ---
 
+## DEC-261116-anonymous-device-identity-2d9c — 로그인 없는 기기 익명 계정: `POST /v1/auth/anonymous` + users 컬럼 추가만
+
+- **Date**: 2026-11-16
+- **Status**: Active
+
+### Context
+
+[Fact] prism-app의 MVP 피벗(앱 DEC-261116-mvp-rework-anonymous-identity-4db0)으로 앱은 로그인 화면 없이 "닉네임만 입력"으로 시작한다. 그런데 기존 쓰기 경로(댓글·생각·저장·차단·AI 호출)는 모두 `owner()`의 Bearer 세션을 요구하고, `users`는 `email TEXT UNIQUE NOT NULL`, `password_hash TEXT NOT NULL`이다. [Fact] `sessions(token_hash PK, user_id, expires_at)`와 `owner()`는 43자 base64url 토큰의 SHA-256 해시만 조회하므로 계정 생성 방식과 무관하다.
+
+### Decision
+
+(1) `POST /v1/auth/anonymous {device_id, nickname}`를 추가한다. `device_id`는 `[A-Za-z0-9_-]{16,64}`, `nickname`은 2~10 코드포인트(트림, 제어/포맷 문자 거부, ZWJ/ZWNJ 허용)이다. (2) migration `0020_anonymous_identity.sql`은 `users`에만 컬럼을 **추가**한다: `is_anonymous INTEGER NOT NULL DEFAULT 0`, `device_key TEXT`, 그리고 `WHERE device_key IS NOT NULL` 부분 UNIQUE 인덱스(SQLite는 기존 테이블에 UNIQUE 컬럼을 추가할 수 없음). (3) 첫 호출은 `email = anon+<uuid>@local.invalid`(비라우팅 주소)와 로그인에 쓸 수 없는 난수 43자 해시로 행을 만들고, 같은 `device_key` 재호출은 같은 user id + 새 세션 토큰을 반환한다(닉네임은 갱신). 기존 `sessions`·`owner()`·Bearer 계약은 그대로 재사용하므로 댓글/생각/본인 삭제/`mine` 로직은 무변경이다. (4) `NICKNAME_MIN=2`/`NICKNAME_MAX=10`을 `core/validation.ts`에 두고 `PUT /v1/me/profile`도 같은 함수를 쓰게 한다. (5) `POST /v1/ai/comment-draft {issue_id, body}`는 이미 설정된 최저가 모델(`OPENROUTER_MODEL`)을 새 kind `comment_draft`로 호출해 `{draft: string|null}`을 반환한다. 예산 예약·정산은 DEC-014 계약을 재사용하고, 실패·예산 초과는 정상 응답 `null`이며 캐시에 실패를 남기지 않는다.
+
+### Consequences
+
+[Risk] D1 `0020`은 로컬/테스트에만 적용했고 원격 적용·배포는 별도 승인이다. 합성 이메일은 `users.email` UNIQUE를 공유하므로 UUID로 충돌을 회피한다. 익명 계정도 이메일 로그인으로 인증될 수 없고(난수 해시가 `scrypt$` 패턴과 불일치) `register` 경로와 분리돼 있다. 닉네임 상한을 20→10으로 좁혀 11~20자 기존 닉네임은 다음 저장부터 400이 된다. `device_key`가 곧 계정 자격이므로 앱은 32바이트 난수(43자)를 키체인에 보관해야 하며 노출되면 계정을 탈취당한다 — 앱 측 저장 위치가 보안 경계다.
+
+### Alternatives
+
+- 이메일/비밀번호 없이 `users` 테이블을 재작성해 email/password_hash를 NULL 허용: SQLite 테이블 재작성과 모든 계정 쿼리 회귀 위험이 커 기각(컬럼 추가만 선택).
+- 익명 세션을 `sessions.user_id` nullable로 별도 테이블에: `owner()` 계약을 이중화해야 해 기각.
+- 기기 id를 해시해 저장: 조회마다 해시가 필요하고 재호출 시 원문 비교가 불가능해 기각(토큰은 이미 해시 저장).
+- AI 초안을 별도 모델/엔드포인트로 분리: 이미 설정된 최저가 모델 재사용이 비용·구성 최소라 기각.
+
 ## DEC-261116-article-rewrite-pipeline-4a7e — 크롤 본문에서 문장 10%를 제거한 파생 보고서·재작성 기사 파이프라인을 공개 계약으로 추가한다
 
 - **Date**: 2026-11-16

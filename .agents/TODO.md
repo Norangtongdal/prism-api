@@ -1,19 +1,24 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-03
+updated: 2026-11-16
 ---
 
 # TODO
 
 ## High Priority
 
+- [ ] D1 `0020_anonymous_identity.sql` 로컬·원격 적용 후 `POST /v1/auth/anonymous` 스모크(같은 device_id 재호출이 같은 user id + 새 토큰) — 완료 기준: 적용 후 200/동일 user 확인 / DEC-261116-anonymous-device-identity-2d9c.
+- [ ] 원격 배포 후 익명 토큰으로 댓글 게시·본인 삭제 라이브 확인 / 같은 DEC.
 - [ ] 아카이브 무증가 억제 결정: 공개 읽기 엔드포인트 rate limit 도입과 아카이브 보존 기간 정책을 사용자 승인으로 확정한다(기록된 제안, 비파괴 — 임의 삭제 금지). DEC-013 후속.
 - [x] 2026-11-03 — `feat/issue-archive`를 develop으로 ff 통합, 원격 push·D1 0016·0017 apply, 승인된 임시 크론+플래그 운영 백필(102행) 완료 후 원복·최종 배포(8e24e9e1)·스모크까지 실행했다. DEC-013.
 - [x] 2026-11-03 — 잔여 커서 소진 재실행 완료(tail 메트릭: slices 67 / updated 265 / skipped_live 7), 원복 배포(version 020f0406, `0 * * * *`만), 스모크 200 확인. DEC-013.
-- [ ] 수정본 배포 후 cron 관측으로 provider 실패 클래스(요청 형식/모델/키/크레딧)를 확정하고 근본 원인을 수정한다. DEC-013 후속.
+- [x] 2026-11-04 — 수정본(version 24d3a240) 배포 후 cron 관측으로 실패 클래스 확정: 8건 전부 `http_error`/`billing=uncertain`, 더미 키 프로브는 auth 게이트 HTTP 401(엔드포인트·요청 형식 정상). DEC-014 후속.
+- [ ] OpenRouter provider 근본 원인 수정: (a) `OPENROUTER_API_KEY` 프로브 또는 (b) 임시 raw status 로그 + 다음 cron 캡처로 실제 status(500/403/fetch throw 의심)를 확인한 뒤 status별로 수정(provider 제약/모델/redirect/자격증명). DEC-014 후속.
+- [ ] 2026-11 원장 정정: `summary_budget` 2026-11 `spent_micros`를 실제 청구액으로 설정(승인 "정정 승인" — 수정판 배포로 unbilled 실패는 charge 0이라 안전). DEC-014.
+- [ ] `origin/develop` push(7c27c95, d293594 — develop가 origin 대비 2커밋 ahead, 승인 대기). DEC-014.
 - [ ] 백필된 아카이브 이슈 요약은 시간당 4건 cron으로 순차 채워진다(모니터링). 2026-11 원장 정정은 별도 승인 단계. 무커서 발화의 커서 재생성(플래핑) 제거는 별도 코드 개선 과제. DEC-013.
-- [x] 2026-11-03 — 요약 예산 회계 결함 수정(실패 클래스별 정산), `SUMMARY_MONTHLY_CAP_MICROS` 설정화(무설정=무제한), budget_cap 로그, 백오프 테이블, 폴백 슬랙 교체; 145 passed·배포 완료. DEC-014.
+- [x] 2026-11-04 — 요약 예산 회계 결함 수정(실패 클래스별 정산), `SUMMARY_MONTHLY_CAP_MICROS` 설정화(무설정=무제한), budget_cap 로그, 백오프 테이블(0018 원격 적용), 폴백 슬랙 교체; 145 passed·배포 완료(version 24d3a240, 운영 capMicros 0 확인). DEC-014.
 - [ ] 운영 백필 실행 방식과 Worker 배포를 사용자 승인으로 확정해 실행한다(프로브 → 백필 → 배포 → 스모크). DEC-013.
 - [ ] Confirm OpenRouter provides an enforceable per-request billing ceiling compatible with the `$20` monthly budget; until verified, treat D1 accounting as a soft reservation ledger and do not claim a hard billing cap.
 - [ ] Decide unsafe-link allowed domains, accumulated-report auto-hide thresholds, and report-result notifications; no Figma policy is specified.

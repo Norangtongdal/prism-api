@@ -1,13 +1,14 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-10-30
+updated: 2026-11-04
 ---
 
 # Memory
 
 ## Patterns
 
+- Provider 실패는 `providerFailure()` 단일 생성점에서 `billing: "unbilled"`(charge 0) / `"uncertain"`(보수적 전액)으로 분류되고, UNBILLED = missing_key·HTTP 400/401/402/404다. 상한은 `SUMMARY_MONTHLY_CAP_MICROS` env(미설정/0=무제한)이며 wrangler.jsonc에는 넣지 않는다 (DEC-014).
 - `src/types.ts:CATEGORIES` is the shared source for category response and `validCategory`; crawler `SECTIONS` maps only verified Daum routes.
 - Database migrations are versioned under `migrations/` and local-only validation uses Wrangler D1 local state.
 - Account display identity is `users.nickname` (public, non-unique, neutral default `프리즘 사용자`); comment, reply, profile-stats and block-list responses serialize it and never derive a name from `users.email` (DEC-011).
@@ -19,6 +20,7 @@ updated: 2026-10-30
 
 ## Anti-patterns
 
+- 실패에도 예약 전액을 지출로 확정하지 마라 — billing 클래스 구분이 없으면 100% 실패·청구 0에도 원장이 정확히 $20 cap까지 소진됐다 (DEC-014).
 - Do not apply a local migration to remote D1 without separate user approval.
 - Do not call robots-disallowed/internal API paths to source categories.
 
@@ -28,6 +30,8 @@ updated: 2026-10-30
 
 ## Gotchas
 
+- `http_error` 버킷은 {400,401,402,404,408,429,502,503} 밖의 모든 status와 fetch throw를 흡수한다 — `redirect:"error"`라 3xx도 `http_error`로 표출된다. 원인이 안 보이면 raw status를 로그하거나 실제 키로 프로브하라.
+- `wrangler tail --format=json`은 커넥션 드롭(리커넥트 5회) 후 exit code 1을 보고도 jsonl에 이벤트를 캡처한 경우가 있다 — exit code만으로 판단하지 말고 파일을 확인하라.
 - Unsupported legacy article rows may have foreign-key dependents; migration must not silently delete user-owned records.
 - `users.nickname` exists only after `0015_public_profile.sql`: on a database without it, every path that selects `users.nickname` (comments, replies, profile-stats, block list) fails. Apply the migration locally before exercising those routes.
 - `validNickname` rejects Unicode `Cc`/`Cf` but must keep ZWJ/ZWNJ (U+200C/U+200D) allowed — rejecting them breaks legitimate Indic/Arabic and emoji names.

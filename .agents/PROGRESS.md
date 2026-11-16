@@ -6,6 +6,31 @@ updated: 2026-11-16
 
 # Progress
 
+## 2026-11-16 — 기기 익명 계정·닉네임 2~10자·AI 댓글 초안 API (feat/anonymous-identity)
+
+### Completed
+
+- migration `0020_anonymous_identity.sql`: `users`에 `is_anonymous`/`device_key` 추가 + `device_key` 부분 UNIQUE 인덱스(email/password_hash NOT NULL 계약 유지). 로컬 D1에는 아직 적용하지 않았다(원격·로컬 적용 모두 별도 단계).
+- `POST /v1/auth/anonymous`: device_key 기반 동일 사용자 재사용 + 새 세션 토큰, `limitAuth`(IP) + `PASSWORD_HASH_LIMITER`(device 키) 이중 제한, `validDeviceKey`/`validNickname` 검증. 기존 `owner()`/Bearer 계약 재사용.
+- 닉네임 계약 통일: `NICKNAME_MIN=2`, `NICKNAME_MAX=10`(20→10), `PUT /v1/me/profile`도 동일 함수.
+- `POST /v1/ai/comment-draft`: `comment_draft` kind(strict schema `{draft 1..1000}`)를 `OPENROUTER_MODEL`로 호출, 실패/예산 초과는 `{draft: null}`, 성공 초안만 `comment_ai_cache`에 저장.
+- 테스트: `test/anonymous.test.ts` 10건 신규(계정 생성·합성 이메일 비노출, 같은 기기 재호출, device/nickname 검증 경계, 익명 토큰으로 댓글 게시·타인 삭제 404·본인 삭제 200, 기기별 분리, 초안 성공/키 없음/인증·404·400). `test/setup-db.ts`에 0020 추가.
+- 게이트: `npm run typecheck` clean, `npm test` 166 passed(기존 156 + 신규 10).
+
+### Blockers
+
+- None.
+
+### Notes
+
+- 원격 D1 0020 적용·Worker 배포·push·커밋은 하지 않았다(요청 범위 밖). 마이그레이션 미적용 환경에서는 `device_key` 컬럼이 없어 `/v1/auth/anonymous`가 500이 된다 — 익명 로그인은 0020 적용 후에만 의미가 있다.
+- 이 파일과 `MEMORY.md`/`TODO.md`/`DECISION.md`/`README.md`에는 직전 작업(기사 재작성)의 미커밋 편집이 함께 있다.
+
+### Next
+
+- 원격/로컬 D1에 0020 적용 후 `/v1/auth/anonymous` 스모크.
+- 앱 E 단계에서 초안을 작성기로 적용.
+
 ## 2026-11-16 — 기사 재작성 파이프라인(문장 10% 제거 → 보고서 → 재작성) API·앱 계약과 배포
 
 ### Completed
@@ -31,6 +56,28 @@ updated: 2026-11-16
 - 다음 `:00` cron의 `rewrites {reports, rewrites, skipped}` metrics와 재작성 생성 여부 확인.
 - provider 실패(`http_error`) 근본 원인 라운드는 계속 별도 진행.
 - prism-app 배포(iOS TestFlight)는 `scripts/release_ios.py` 경로로 별도 승인·서명 자격증명이 필요하다.
+
+## 2026-11-04 — 요약 수정 배포(version 24d3a240)·첫 cron 관측·provider 실패 클래스 확정 (develop)
+
+### Completed
+
+- 그레이셜 디그레이데이션 보완 완료(`d293594`): `articleTargets`/`issueTargets`에서 migration 0018의 `summary_backoff` 테이블이 부재하면 선택을 무필터로 디그레이드하고 구조화 로그 `summary_backoff_unavailable`(stage article/issue, reason `migration_0018_pending`)를 남긴다. 게이트: `npm run typecheck` clean, `npm test` 145 passed, `git diff --check` clean.
+- 원격 D1 `0018_summary_backoff.sql` 적용(승인 "배포까지 ㄱ"): 적용 후 `migrations list --remote` pending 없음.
+- Worker 배포 version `24d3a240-bde2-43e4-8461-f2c9fccac021`(created 2026-11-04T03:00:10Z). 라이브 스모크: `/v1/issues?offset=0` 200, `/v1/home?since=0` 200, `/v1/issues/1972` 200.
+- 새 코드 첫 cron을 `wrangler tail`로 관측(커넥션 드롭 5회 후 exit code 1이나 89 이벤트 캡처): `scheduled_run` → `summaries {generated: 0, skipped: 8}`, `budget {spentMicros: 20640000, capMicros: 0}`(상한 해제 운영 확인), `status: ok`. 8건 전부 `summary_generation_skipped` `reason: http_error`, `billing: uncertain`(article 4 + issue 4) — 신설된 `http_401/402/404` 코드는 관찰되지 않음.
+- OpenRouter 더미 키 프로브(POST `/api/v1/chat/completions`): `HTTP 401 {"error":{"message":"Missing Authentication header","code":401}}` — 엔드포인트 도달 가능, 요청 형식이 auth 게이트에서 수용됨(malformed body 500 배제).
+- 패치 산출물: `summary-budget-cap.patch`(926줄, d990f30→HEAD, 16파일, origin/develop 대비 `git apply --check` clean).
+
+### Blockers
+
+- Provider 근본 원인 미분류: `http_error` = {400,401,402,404,408,429,502,503} 밖 status 또는 fetch throw(`redirect:"error"`로 3xx도 `http_error`로 표출). 500 / 403 / fetch throw 의심. 실제 키의 원본 응답 필요.
+
+### Next
+
+- 정확한 status 확정: (a) `OPENROUTER_API_KEY`로 프로브(secret_exec, 사용자 승인) 또는 (b) 임시 raw status 로그를 추가해 재배포 후 다음 `:00` cron 캡처.
+- 관찰된 status에 따라 근본 원인 수정(provider 제약 `zdr`/`data_collection`, 모델, redirect 정책, 자격증명).
+- 2026-11 원장 정정(승인 "정정 승인"): `summary_budget` 2026-11 `spent_micros`를 실제 청구액으로 설정 — 수정판 배포로 unbilled 실패가 charge 0이라 현재 시점에 안전(현재값 20,640,000, 약 8×40k/h 증가 중).
+- `origin/develop` push 대기(7c27c95, d293594 — develop가 origin 대비 2커밋 ahead).
 
 
 ## 2026-11-03 — 요약 예산 회계 결함 수정·상한 설정화·백오프·폴백 교체·배포 (develop)
