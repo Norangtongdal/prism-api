@@ -113,7 +113,11 @@ export async function aiCommentDraft(
   const input = JSON.stringify({ issue, buffer });
   const generated = await generateCommentAI(env, input, "comment_draft", reservation.amount);
   await settleSummaryBudget(env.DB, reservation, chargeFor(generated));
-  if (!generated.ok || !("draft" in generated.output)) return null;
+  if (!generated.ok) {
+    console.warn(JSON.stringify({ event: "comment_draft_skipped", reason: generated.kind, billing: generated.billing }));
+    return null;
+  }
+  if (!("draft" in generated.output)) return null;
   const draft = generated.output.draft;
   await storeCache(env.DB, key, "draft", { draft }, now);
   return draft;
