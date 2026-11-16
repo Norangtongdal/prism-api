@@ -16,6 +16,7 @@ import issueArchiveMigration from "../migrations/0016_issue_archive.sql?raw";
 import backfillStateMigration from "../migrations/0017_backfill_state.sql?raw";
 import summaryBackoffMigration from "../migrations/0018_summary_backoff.sql?raw";
 import articleRewritesMigration from "../migrations/0019_article_rewrites.sql?raw";
+import anonymousIdentityMigration from "../migrations/0020_anonymous_identity.sql?raw";
 
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -43,4 +44,5 @@ export async function initializeSchema(db: D1Database): Promise<void> {
   await db.batch(backfillStateMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(summaryBackoffMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(articleRewritesMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(anonymousIdentityMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 }
