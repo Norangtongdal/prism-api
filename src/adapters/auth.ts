@@ -69,6 +69,48 @@ export async function login(env: Env, email: string, password: string): Promise<
   return { kind: "authenticated", token };
 }
 
+export type AnonymousResult =
+  | { kind: "authenticated"; token: string; userId: number }
+  | { kind: "invalid" }
+  | { kind: "rate_limited" };
+
+/** Issue a session for a device-scoped anonymous account (MVP: no login).
+ *
+ *  A first call creates the row with a synthetic non-routable email and an
+ *  unusable random password hash, so `users.email`/`password_hash` keep their
+ *  NOT NULL contract and `verifyPassword` can never authenticate the account.
+ *  Re-calling with the same device key returns the same user id with a fresh
+ *  session token, which is what makes a reinstalled app keep its comments.
+ */
+export async function anonymousLogin(env: Env, deviceKey: string, nickname: string): Promise<AnonymousResult> {
+  if (!await allowPasswordHash(env, `device:${deviceKey}`)) return { kind: "rate_limited" };
+  const existing = await env.DB.prepare("SELECT id FROM users WHERE device_key=?")
+    .bind(deviceKey).first<{ id: number }>();
+  let userId = existing?.id ?? null;
+  if (userId === null) {
+    // A random 43-char base64url value never matches the scrypt hash pattern,
+    // so it is unusable for login while still costing nothing to generate.
+    const passwordHash = encode(crypto.getRandomValues(new Uint8Array(32)));
+    const email = `anon+${crypto.randomUUID()}@local.invalid`;
+    await env.DB.prepare(`INSERT OR IGNORE INTO users(email,password_hash,created_at,is_anonymous,device_key,nickname)
+      VALUES(?,?,?,1,?,?)`)
+      .bind(email, passwordHash, now(), deviceKey, nickname).run();
+    // A concurrent first call may have won the insert; the device key is
+    // unique, so re-reading resolves to the single row either way.
+    const created = await env.DB.prepare("SELECT id FROM users WHERE device_key=?")
+      .bind(deviceKey).first<{ id: number }>();
+    userId = created?.id ?? null;
+  }
+  if (userId === null) return { kind: "invalid" };
+  await env.DB.prepare("UPDATE users SET nickname=? WHERE id=?").bind(nickname, userId).run();
+  const token = encode(crypto.getRandomValues(new Uint8Array(32)));
+  const tokenHash = await digest(token);
+  await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)")
+    .bind(tokenHash, userId, now() + 86400)
+    .run();
+  return { kind: "authenticated", token, userId };
+}
+
 export async function owner(env: Env, request: Request): Promise<number | null> {
   const header = request.headers.get("Authorization") ?? "";
   const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(header)?.[1];

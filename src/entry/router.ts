@@ -5,8 +5,8 @@ import { anchorArticleForIssue, getIssue, issueIdForArticle, issuePoolHeader, li
 import { advanceHomeView, homeFeed } from "../adapters/home";
 import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, m07Phrases, nextPhrases } from "../adapters/comments_ai";
-import { limitAuth, login, logout, owner, register } from "../adapters/auth";
-import { charCount, emailPattern, validCategory, validNickname } from "../core/validation";
+import { limitAuth, login, logout, owner, register, anonymousLogin } from "../adapters/auth";
+import { charCount, emailPattern, validCategory, validDeviceKey, validNickname } from "../core/validation";
 import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
 import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
@@ -68,7 +68,7 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
 
 function methodPathAllowed(path: string, method: string): boolean {
   if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home"].includes(path)) return method === "GET";
-  if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout"].includes(path)) return method === "POST";
+  if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout", "/v1/auth/anonymous"].includes(path)) return method === "POST";
   if (path === "/v1/me/home-view") return method === "POST";
   if (path === "/v1/me/blocks") return method === "GET";
   if (path === "/v1/me/comments") return method === "GET";
@@ -103,6 +103,22 @@ function methodPathAllowed(path: string, method: string): boolean {
 
 async function authenticate(request: Request, env: Env): Promise<number | null> {
   return owner(env, request);
+}
+
+async function anonymousRoute(request: Request, env: Env): Promise<Response> {
+  if (!await limitAuth(env.DB, request.headers.get("CF-Connecting-IP") ?? "unknown")) {
+    return reply(request, env, 429, { error: "rate_limited" });
+  }
+  const data = await body(request);
+  const deviceId = data?.device_id;
+  const nickname = data?.nickname;
+  if (!validDeviceKey(deviceId) || !validNickname(nickname)) {
+    return reply(request, env, 400, { error: "invalid_input" });
+  }
+  const result = await anonymousLogin(env, deviceId, nickname.trim());
+  if (result.kind === "rate_limited") return reply(request, env, 429, { error: "rate_limited" });
+  if (result.kind === "invalid") return reply(request, env, 400, { error: "invalid_input" });
+  return reply(request, env, 200, { token: result.token });
 }
 
 async function authRoute(request: Request, env: Env, path: string): Promise<Response> {
@@ -584,6 +600,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (/^\/v1\/issues\/\d+$/.test(path)) return issueDetailRoute(request, env, Number(path.split("/")[3]));
   if (path === "/v1/home") return homeRoute(request, env, url);
   if (path === "/v1/auth/register" || path === "/v1/auth/login") return authRoute(request, env, path);
+  if (path === "/v1/auth/anonymous") return anonymousRoute(request, env);
   if (path === "/v1/articles") return articleRoute(request, env, url, ["v1", "articles"]);
   if (path.startsWith("/v1/articles/")) return articleRoute(request, env, url, path.split("/").filter(Boolean));
   if (/^\/v1\/issues\/\d+\/saved$/.test(path)) return issueSavedRoute(request, env, Number(path.split("/")[3]));

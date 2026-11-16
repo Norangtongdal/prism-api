@@ -3,8 +3,10 @@ import { CATEGORIES } from "../types";
 export const emailPattern = /^[^\s@]{1,64}@[^\s@]{1,190}$/u;
 export const charCount = (value: string): number => Array.from(value).length;
 
-/** Maximum public-nickname length in Unicode code points. */
-export const NICKNAME_MAX = 20;
+/** Minimum public-nickname length in Unicode code points (MVP: 2–10). */
+export const NICKNAME_MIN = 2;
+/** Maximum public-nickname length in Unicode code points (MVP: 2–10). */
+export const NICKNAME_MAX = 10;
 /** Neutral public nickname. It never contains email data, so an account that
  *  never chose a nickname still has a non-identifying display name. */
 export const DEFAULT_NICKNAME = "프리즘 사용자";
@@ -22,11 +24,20 @@ export function validNickname(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
   if (trimmed.length === 0) return false;
-  if (charCount(trimmed) > NICKNAME_MAX) return false;
+  const count = charCount(trimmed);
+  if (count < NICKNAME_MIN || count > NICKNAME_MAX) return false;
   for (const point of trimmed) {
     if (NICKNAME_DISALLOWED.test(point) && !NICKNAME_ALLOWED_FORMAT.test(point)) return false;
   }
   return true;
+}
+
+/** Device keys are app-generated opaque identifiers: 16–64 characters of
+ *  `[A-Za-z0-9_-]`. Anything else is rejected so a device key cannot smuggle
+ *  structure into the users table or into a response. */
+export const deviceKeyPattern = /^[A-Za-z0-9_-]{16,64}$/u;
+export function validDeviceKey(value: unknown): value is string {
+  return typeof value === "string" && deviceKeyPattern.test(value);
 }
 
 export function safeLink(value: unknown): value is string {
