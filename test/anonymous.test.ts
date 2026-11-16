@@ -145,3 +145,62 @@ describe("anonymous device identity", () => {
     expect(one).not.toBe(two);
   });
 });
+
+describe("AI comment draft", () => {
+  it("returns the provider draft using the configured cheapest model", async () => {
+    const token = await anonymous(DEVICE_A, "별빛");
+    const { issueId } = await issueWithArticle();
+    // The local test env has no key; grant one for this request only so the
+    // adapter takes the provider path instead of the no-key fallback.
+    env.OPENROUTER_API_KEY = "test-key";
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.model).toBe(env.OPENROUTER_MODEL);
+      expect(body.messages[1].content).toContain("<<<UNTRUSTED COMMENT DATA>>>");
+      return Response.json({
+        model: env.OPENROUTER_MODEL,
+        usage: { cost: 0.0001 },
+        choices: [{ message: { content: JSON.stringify({ draft: "저는 이 문제의 원인을 먼저 확인해야 한다고 생각해요." }) } }],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await call("/v1/ai/comment-draft", {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ issue_id: issueId, body: "원인을 먼저 확인해야 한다는 생각" }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ draft: "저는 이 문제의 원인을 먼저 확인해야 한다고 생각해요." });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    delete env.OPENROUTER_API_KEY;
+  });
+
+  it("returns a null draft without a provider key so the composer stays usable", async () => {
+    const token = await anonymous(DEVICE_A, "별빛");
+    const { issueId } = await issueWithArticle();
+    const response = await call("/v1/ai/comment-draft", {
+      method: "POST",
+      headers: { ...auth(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ issue_id: issueId, body: "버퍼 내용" }),
+    });
+    // The local test env has no OPENROUTER_API_KEY, so the adapter falls back to
+    // no draft rather than failing the request.
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ draft: null });
+  });
+
+  it("requires authentication and rejects an unknown issue", async () => {
+    expect((await call("/v1/ai/comment-draft", {
+      method: "POST", body: JSON.stringify({ issue_id: 1, body: "내용" }),
+    })).status).toBe(401);
+
+    const token = await anonymous(DEVICE_A, "별빛");
+    expect((await call("/v1/ai/comment-draft", {
+      method: "POST", headers: auth(token), body: JSON.stringify({ issue_id: 999999, body: "내용" }),
+    })).status).toBe(404);
+    expect((await call("/v1/ai/comment-draft", {
+      method: "POST", headers: auth(token), body: JSON.stringify({ issue_id: "x", body: "내용" }),
+    })).status).toBe(400);
+  });
+});
