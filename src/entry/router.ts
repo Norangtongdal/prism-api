@@ -4,7 +4,7 @@ import { article, articleDetail, records } from "../adapters/db";
 import { anchorArticleForIssue, getIssue, issueIdForArticle, issuePoolHeader, listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
 import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
-import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, aiCommentDraft, m07Phrases, nextPhrases } from "../adapters/comments_ai";
+import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, aiCommentDraft } from "../adapters/comments_ai";
 import { limitAuth, login, logout, owner, register, anonymousLogin } from "../adapters/auth";
 import { charCount, emailPattern, validCategory, validDeviceKey, validNickname } from "../core/validation";
 import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
@@ -536,8 +536,7 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
     const issueId = await issueIdForArticle(env.DB, Number(articleId));
     const issue = issueId === null ? null : await issuePoolHeader(env.DB, issueId);
     if (!issue) return reply(request, env, 404, { error: "not_found" });
-    const questions = await aiSuggestionsOpenRouter(env, `${issue.category}: ${issue.title}`);
-    return reply(request, env, 200, { ...questions, phrases: nextPhrases(), m07: m07Phrases() });
+    return reply(request, env, 200, await aiSuggestionsOpenRouter(env, `${issue.category}: ${issue.title}`));
   }
   if (path === "/v1/ai/comment-draft") {
     // The private buffer is untrusted input; only its length is enforced here
