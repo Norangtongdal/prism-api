@@ -6,6 +6,13 @@ updated: 2026-11-16
 
 # Progress
 
+## 2026-11-19 — `LATEST_APP_VERSION` 0.2.10·0.2.11 갱신과 재배포 (develop)
+
+### Completed
+- 0.2.10(11) 업로드에 맞춘 재배포: Current Version ID `40b41245-2f91-4c6d-87c2-c5856e9ba262`. 스모크: `/v1/app/version` 200 `{"latest":"0.2.10"}`, `/health` 200, `/v1/issues` 200(150건, `updates` 포함). PR `chore/latest-app-0.2.10`(#7).
+- 0.2.11(12) 업로드에 맞춘 재배포: Current Version ID `e2fb5b3e-987c-49a4-8dd1-f387422a1a94`. 스모크: `/v1/app/version` 200 `{"latest":"0.2.11"}`, `/health` 200, `/v1/issues` 200(150건, `updates` 포함). PR `chore/latest-app-0.2.11`(#8).
+- 원격 D1: 두 배포 전 `wrangler d1 migrations list prism-api --remote`가 `No migrations to apply!`였다. 스키마 변경 없음.
+
 ## 2026-11-19 — `LATEST_APP_VERSION` 0.2.7·0.2.8·0.2.9 갱신과 재배포 (develop)
 
 ### Completed
