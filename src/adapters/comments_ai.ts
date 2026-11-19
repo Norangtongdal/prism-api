@@ -147,26 +147,28 @@ export async function aiRewriteOpenRouter(env: Env, body: string): Promise<{ ok:
   return result;
 }
 
-export async function aiSuggestionsOpenRouter(env: Env, issueContext: string): Promise<{
-  ok: boolean;
-  questions: string[];
-  fallback: boolean;
-}> {
+// One AI request returns the issue-specific questions, connector phrases, and M07
+// starters together. Any provider failure yields the generic fallback copy with
+// fallback: true; the cache key is versioned so entries from the question-only
+// contract are never served as complete suggestions.
+export type CommentSuggestions = { ok: true; questions: string[]; phrases: string[]; m07: { label: string; text: string }[]; fallback: boolean };
+
+export async function aiSuggestionsOpenRouter(env: Env, issueContext: string): Promise<CommentSuggestions> {
   const now = Math.floor(Date.now() / 1000);
-  const key = await cacheKey("questions", issueContext);
-  const hit = await cached<{ ok: boolean; questions: string[]; fallback: boolean }>(env.DB, key);
+  const key = await cacheKey("suggestions-v2", issueContext);
+  const hit = await cached<CommentSuggestions>(env.DB, key);
   if (hit) return hit;
   const reservation = await reserveCommentAI(env, now);
   if (reservation) {
     const generated = await generateCommentAI(env, issueContext, "comment_questions", reservation.amount);
     await settleSummaryBudget(env.DB, reservation, chargeFor(generated));
     if (generated.ok && "questions" in generated.output) {
-      const result = { ok: true, questions: generated.output.questions, fallback: false };
-      await storeCache(env.DB, key, "questions", result, now);
+      const result: CommentSuggestions = { ok: true, questions: generated.output.questions, phrases: generated.output.phrases, m07: generated.output.m07, fallback: false };
+      await storeCache(env.DB, key, "suggestions", result, now);
       return result;
     }
   }
-  const result = { ok: true, questions: suggestionQuestions(), fallback: true };
-  await storeCache(env.DB, key, "questions", result, now);
+  const result: CommentSuggestions = { ok: true, questions: suggestionQuestions(), phrases: nextPhrases(), m07: m07Phrases(), fallback: true };
+  await storeCache(env.DB, key, "suggestions", result, now);
   return result;
 }
