@@ -10,7 +10,7 @@ updated: 2026-11-16
 
 ### Completed
 - 앱 TestFlight 업로드에 맞춰 `wrangler.jsonc`의 `LATEST_APP_VERSION`을 올리고 Worker를 재배포했다. 각 PR은 `chore/latest-app-0.2.7`(#3), `chore/latest-app-0.2.8`(#4), `chore/latest-app-0.2.9`(#5)다.
-- 배포 Current Version ID: 0.2.7 `c03b7bab-7d51-4485-b38e-cc7eaee98d9e`, 0.2.8 `d5cf7e0c-18d4-4310-9d12-e02fb19ff129`, 0.2.9는 이 PR 병합 후 배포 기록을 추가한다(아래 Notes 참조).
+- 배포 Current Version ID: 0.2.7 `c03b7bab-7d51-4485-b38e-cc7eaee98d9e`, 0.2.8 `d5cf7e0c-18d4-4310-9d12-e02fb19ff129`, 0.2.9 `ff0ad9b4-6c8b-4ea2-9b8f-91a2a7bc1a26`(smoke: `/v1/app/version` 200 `{"latest":"0.2.9"}`).
 - 스모크: `GET /health` 200, `GET /v1/app/version` 200 `{"latest":"…"}`, `GET /v1/issues` 200(150건, `updates` 포함).
 - 원격 D1: 배포 전 `wrangler d1 migrations list prism-api --remote`는 대기 migration이 없다고 답했고, 이 기간 스키마 변경은 없다.
 
