@@ -18,7 +18,7 @@ function mockedSummary(cost = 0.001): Response {
 function mockedBriefing(sourceId: number, cost = 0.001): Response {
   return Response.json({ model: "test/structured", usage: { cost }, choices: [{ message: { content: JSON.stringify({
     summary: "검증된 이슈 요약", body: ["지자체가 주말 통행 제한을 검토하고 있습니다."], unconfirmed: ["시행 구간은 아직 확인되지 않았습니다."],
-    perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 이동 수단을 먼저 보강해야 합니다.", evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }], related_refs: [],
+    perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 이동 수단을 먼저 보강해야 합니다.", evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }], concerns: ["상권 영향"], related_refs: [],
   }) } }] });
 }
 
@@ -53,6 +53,7 @@ describe("summary generation and public fields", () => {
     expect(issueJson).toContain('"ai_generated":true');
     expect(issueJson).toContain('"briefing":{"body":["지자체가 주말 통행 제한을 검토하고 있습니다."],"unconfirmed":["시행 구간은 아직 확인되지 않았습니다."]');
     expect(issueJson).toContain('"keyword":"이동 편의"');
+    expect(issueJson).toContain('"concerns":["상권 영향"]');
     expect(issueJson).not.toContain(bodyText);
   });
 

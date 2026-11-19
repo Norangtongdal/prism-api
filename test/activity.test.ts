@@ -34,7 +34,7 @@ async function createIssue(email: string): Promise<{ issueId: number; articleId:
   await env.DB.prepare("INSERT INTO issue_articles(issue_id,article_id) VALUES(?,?)").bind(issue!.id, article!.id).run();
   await env.DB.prepare(`INSERT INTO issue_generation_issues(generation_id,issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model,briefing_data)
     VALUES('legacy',?,?,?,?,?,?,?,?,?)`).bind(issue!.id, cluster, "주말 통행 제한 이슈", "사회", now, now + 60, "요약", "test/model",
-      JSON.stringify({ body: ["확인된 본문 문장입니다."], unconfirmed: [], perspectives: ["이동 편의", "대기질 개선"].map(keyword => ({ name: keyword, keyword, claim: `${keyword}에 대한 주장입니다.`, evidence: "확인된 근거입니다.", alternative: null, source_ref: article!.id })), related: [] })).run();
+      JSON.stringify({ body: ["확인된 본문 문장입니다."], unconfirmed: [], perspectives: ["이동 편의", "대기질 개선"].map(keyword => ({ name: keyword, keyword, claim: `${keyword}에 대한 주장입니다.`, evidence: "확인된 근거입니다.", alternative: null, source_ref: article!.id })), concerns: ["상권 영향"], related: [] })).run();
   await env.DB.prepare("INSERT INTO issue_generation_articles(generation_id,cluster_key,article_id) VALUES('legacy',?,?)").bind(cluster, article!.id).run();
   return { issueId: issue!.id, articleId: article!.id, owner };
 }
@@ -121,6 +121,20 @@ describe("Activity and M01 private records", () => {
     expect((await call(`/v1/me/thoughts/${thought.id}`, { method: "DELETE", headers: auth(owner.token) })).status).toBe(200);
     const listed = await call("/v1/me/thoughts", { headers: auth(owner.token) });
     expect((await listed.json() as { items: Array<{ q1: unknown }> }).items).toMatchObject([{ q1: null }]);
+  });
+
+  it("limits Q3 choices to the issue's AI concerns and keeps an already-saved choice editable", async () => {
+    const { issueId, owner } = await createIssue("activity-q3@example.org");
+    const payload = { issue_id: issueId, q1: null, q2_text: "대체 이동 수단을 함께 검토해야 해요.", q3: { kind: "choice", value: "상권 영향" } };
+    const created = await call("/v1/me/thoughts", { method: "POST", headers: auth(owner.token), body: JSON.stringify(payload) });
+    expect(created.status).toBe(201);
+    const thought = await created.json() as { id: number; q3_options: string[]; q3: unknown };
+    expect(thought).toMatchObject({ q3: { kind: "choice", value: "상권 영향" }, q3_options: ["상권 영향"] });
+    expect((await call("/v1/me/thoughts", { method: "POST", headers: auth(owner.token), body: JSON.stringify({ ...payload, q3: { kind: "choice", value: "상권 위축" } }) })).status).toBe(400);
+    await env.DB.prepare("UPDATE thoughts SET q3_json=? WHERE id=?").bind(JSON.stringify({ kind: "choice", value: "상권 위축" }), thought.id).run();
+    const kept = await call(`/v1/me/thoughts/${thought.id}`, { method: "PATCH", headers: auth(owner.token), body: JSON.stringify({ ...payload, q3: { kind: "choice", value: "상권 위축" } }) });
+    expect(kept.status).toBe(200);
+    expect((await call(`/v1/me/thoughts/${thought.id}`, { method: "PATCH", headers: auth(owner.token), body: JSON.stringify({ ...payload, q3: { kind: "choice", value: "주변 도로 혼잡" } }) })).status).toBe(400);
   });
 
   it("lists only the viewer's non-deleted comments with issue title", async () => {

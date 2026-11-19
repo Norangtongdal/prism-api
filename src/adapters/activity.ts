@@ -7,7 +7,7 @@ export type SavedIssue = PublicIssue & { issue_id: number | null; saved_at: numb
 export type ThoughtRecord = {
   id: number; issue_id: number | null; article_id: number | null; q1: { kind: "choice" | "custom"; value: string } | null;
   q2_text: string | null; q3: { kind: "choice" | "custom"; value: string } | null; body: string;
-  created_at: number; updated_at: number; title: string; q1_options: string[]; is_private: true;
+  created_at: number; updated_at: number; title: string; q1_options: string[]; q3_options: string[]; is_private: true;
 };
 export type ActivityComment = {
   id: number; issue_id: number | null; article_id: number; parent_id: number | null; issue_title: string; body: string; created_at: number;
@@ -133,11 +133,12 @@ export async function listThoughts(db: D1Database, userId: number): Promise<Thou
     LEFT JOIN issue_generation_state state ON state.singleton=1
     LEFT JOIN issue_generation_issues i ON i.generation_id=state.generation_id AND i.issue_id=t.issue_id
     LEFT JOIN articles a ON a.id=t.article_id WHERE t.user_id=? ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.id DESC LIMIT 100`)
-    .bind(userId).all<Omit<ThoughtRecord, "q1" | "q3" | "q2_text" | "updated_at" | "q1_options" | "is_private"> & { q1_json: string | null; q2_text: string | null; q3_json: string | null; updated_at: number | null; briefing_data: string | null; source_article_ids: string | null; related_article_ids: string | null }>();
+    .bind(userId).all<Omit<ThoughtRecord, "q1" | "q3" | "q2_text" | "updated_at" | "q1_options" | "q3_options" | "is_private"> & { q1_json: string | null; q2_text: string | null; q3_json: string | null; updated_at: number | null; briefing_data: string | null; source_article_ids: string | null; related_article_ids: string | null }>();
   return rows.results.map(row => {
     const briefing = parseCachedBriefing(row.briefing_data, parseSourceIds(row.source_article_ids), parseSourceIds(row.related_article_ids));
     return { ...row, q1: safeJsonAnswer(row.q1_json), q3: safeJsonAnswer(row.q3_json),
       q1_options: briefing?.perspectives.map(item => item.keyword) ?? [],
+      q3_options: briefing?.concerns ?? [],
       updated_at: row.updated_at ?? row.created_at, is_private: true };
   });
 }
@@ -150,7 +151,7 @@ function parseSourceIds(value: string | null): number[] {
   } catch { return []; }
 }
 
-async function thoughtContext(db: D1Database, issueId: number): Promise<{ articleId: number; title: string; keywords: string[] } | null> {
+async function thoughtContext(db: D1Database, issueId: number): Promise<{ articleId: number; title: string; keywords: string[]; concerns: string[] } | null> {
   const issue = await db.prepare(`SELECT i.title,i.briefing_data,ia.article_id,
       (SELECT json_group_array(source.article_id) FROM issue_generation_articles source WHERE source.generation_id=i.generation_id AND source.cluster_key=i.cluster_key) source_article_ids,
       (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=i.category AND related.body IS NOT NULL
@@ -163,7 +164,7 @@ async function thoughtContext(db: D1Database, issueId: number): Promise<{ articl
     .first<{ title: string; briefing_data: string | null; article_id: number; source_article_ids: string | null; related_article_ids: string | null }>();
   if (!issue) return null;
   const briefing = parseCachedBriefing(issue.briefing_data, parseSourceIds(issue.source_article_ids), parseSourceIds(issue.related_article_ids));
-  return { articleId: issue.article_id, title: issue.title, keywords: briefing?.perspectives.map(item => item.keyword) ?? [] };
+  return { articleId: issue.article_id, title: issue.title, keywords: briefing?.perspectives.map(item => item.keyword) ?? [], concerns: briefing?.concerns ?? [] };
 }
 
 export async function createThought(db: D1Database, userId: number, value: Record<string, unknown>): Promise<ThoughtRecord | "invalid" | "not_found"> {
@@ -171,7 +172,7 @@ export async function createThought(db: D1Database, userId: number, value: Recor
   if (!Number.isSafeInteger(issueId) || Number(issueId) <= 0) return "invalid";
   const context = await thoughtContext(db, Number(issueId));
   if (!context) return "not_found";
-  const thought = validateThoughtInput(value, Number(issueId), context.keywords);
+  const thought = validateThoughtInput(value, Number(issueId), context.keywords, context.concerns, null);
   if (!thought) return "invalid";
   const now = Math.floor(Date.now() / 1000);
   const result = await db.prepare(`INSERT INTO thoughts(user_id,article_id,issue_id,body,created_at,q1_json,q2_text,q3_json,updated_at)
@@ -183,8 +184,8 @@ export async function createThought(db: D1Database, userId: number, value: Recor
 }
 
 export async function updateThought(db: D1Database, userId: number, thoughtId: number, value: Record<string, unknown>): Promise<ThoughtRecord | "invalid" | "not_found"> {
-  const current = await db.prepare("SELECT issue_id,article_id FROM thoughts WHERE id=? AND user_id=?").bind(thoughtId, userId)
-    .first<{ issue_id: number | null; article_id: number | null }>();
+  const current = await db.prepare("SELECT issue_id,article_id,q3_json FROM thoughts WHERE id=? AND user_id=?").bind(thoughtId, userId)
+    .first<{ issue_id: number | null; article_id: number | null; q3_json: string | null }>();
   if (!current) return "not_found";
   if (current.issue_id === null && typeof value.body === "string") {
     if (!value.body.trim() || Array.from(value.body).length > 1000) return "invalid";
@@ -194,7 +195,8 @@ export async function updateThought(db: D1Database, userId: number, thoughtId: n
     if (value.issue_id !== current.issue_id) return "invalid";
     const context = current.issue_id === null ? null : await thoughtContext(db, current.issue_id);
     if (!context) return "not_found";
-    const thought = validateThoughtInput(value, current.issue_id!, context.keywords);
+    const storedQ3 = safeJsonAnswer(current.q3_json);
+    const thought = validateThoughtInput(value, current.issue_id!, context.keywords, context.concerns, storedQ3?.kind === "choice" ? storedQ3.value : null);
     if (!thought) return "invalid";
     const now = Math.floor(Date.now() / 1000);
     await db.prepare(`UPDATE thoughts SET body=?,q1_json=?,q2_text=?,q3_json=?,updated_at=? WHERE id=? AND user_id=?`)
