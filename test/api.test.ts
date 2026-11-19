@@ -61,6 +61,9 @@ describe("Prism Worker API and authentication", () => {
     expect(health.headers.get("Cache-Control")).toBe("no-store");
     expect(health.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(await (await call("/v1/categories")).json()).toEqual({ items: ["정치", "사회", "경제", "국제", "환경", "과학·기술", "교육", "문화"] });
+    // MVP G (8-14): the latest published version is public, non-secret config.
+    expect(await (await call("/v1/app/version")).json()).toEqual({ latest: env.LATEST_APP_VERSION?.trim() || null });
+    expect((await call("/v1/app/version", { method: "POST" })).status).toBe(404);
   });
 
   it("keeps unmapped Figma categories selectable for persisted interests", async () => {

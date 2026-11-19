@@ -67,7 +67,7 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
 }
 
 function methodPathAllowed(path: string, method: string): boolean {
-  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home"].includes(path)) return method === "GET";
+  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home", "/v1/app/version"].includes(path)) return method === "GET";
   if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout", "/v1/auth/anonymous"].includes(path)) return method === "POST";
   if (path === "/v1/me/home-view") return method === "POST";
   if (path === "/v1/me/blocks") return method === "GET";
@@ -611,6 +611,8 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (!methodPathAllowed(path, method)) return reply(request, env, 404, { error: "not_found" });
   if (path === "/health") return reply(request, env, 200, { status: "ok" });
   if (path === "/v1/categories") return reply(request, env, 200, { items: CATEGORIES });
+  // Public, non-secret: the app compares this with its own version (DEC for MVP G).
+  if (path === "/v1/app/version") return reply(request, env, 200, { latest: env.LATEST_APP_VERSION?.trim() || null });
   if (path === "/v1/issues") return issuesRoute(request, env, url);
   if (/^\/v1\/issues\/\d+$/.test(path)) return issueDetailRoute(request, env, Number(path.split("/")[3]));
   if (path === "/v1/home") return homeRoute(request, env, url);

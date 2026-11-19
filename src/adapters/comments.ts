@@ -72,7 +72,9 @@ export async function getReplies(db: D1Database, parentId: number, viewerId: num
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       0 reply_count
     FROM comments c JOIN users u ON u.id=c.user_id
-    WHERE c.parent_id=?`).bind(viewerId ?? -1, parentId).all<any>();
+    WHERE c.parent_id=?
+    ORDER BY c.created_at ASC, c.id ASC`).bind(viewerId ?? -1, parentId).all<any>();
+  // Oldest-first is the MVP reply order (5-6): the inline view takes the first two.
   let replies = rows.results.map(row => toComment(row, viewerId, blockedIds));
   if (viewerId !== null) replies = replies.filter(c => !blockedIds.includes(c.user_id));
   replies.sort((a, b) => a.created_at - b.created_at);

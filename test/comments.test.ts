@@ -66,6 +66,29 @@ describe("issue comments", () => {
     expect((await replies.json() as { items: Array<{ edited_at: number | null }> }).items[0].edited_at).toBeGreaterThan(0);
   });
 
+  it("orders replies oldest-first and inlines only the first two on the root", async () => {
+    const author = await signup("reply-order-root@example.org");
+    const replier = await signup("reply-order-reply@example.org");
+    const { issueId } = await issue();
+    const root = await (await call(`/v1/issues/${issueId}/comments`, {
+      method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "root" }),
+    })).json() as { id: number };
+    const ids: number[] = [];
+    for (const text of ["first", "second", "third"]) {
+      const created = await call(`/v1/issues/${issueId}/comments`, {
+        method: "POST", headers: auth(replier.token), body: JSON.stringify({ body: text, parent_id: root.id }),
+      });
+      ids.push((await created.json() as { id: number }).id);
+    }
+    const full = await call(`/v1/comments/${root.id}/replies`);
+    expect((await full.json() as { items: Array<{ id: number }> }).items.map(item => item.id)).toEqual(ids);
+    const roots = await call(`/v1/issues/${issueId}/comments?tone_filter=false`);
+    const rootItem = (await roots.json() as { items: Array<{ id: number; reply_count: number; replies: Array<{ id: number }> }> }).items
+      .find(item => item.id === root.id)!;
+    expect(rootItem.reply_count).toBe(3);
+    expect(rootItem.replies.map(item => item.id)).toEqual(ids.slice(0, 2));
+  });
+
   it("returns 404 for another author's edit/delete and keeps a deleted parent when replies exist", async () => {
     const author = await signup("comment-author@example.org");
     const other = await signup("comment-other@example.org");
