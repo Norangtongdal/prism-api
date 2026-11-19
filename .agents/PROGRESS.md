@@ -6,6 +6,22 @@ updated: 2026-11-16
 
 # Progress
 
+## 2026-11-19 — MVP 2~4순위·8-14 최신 버전·4-6 업데이트 이력 배포 (develop)
+
+### Completed
+- 답글 `created_at ASC, id ASC` 정렬(인라인 2개는 가장 오래된 두 개). 테스트 `test/comments.test.ts`.
+- `GET /v1/app/version` 추가(`LATEST_APP_VERSION` vars = `0.2.6`). 테스트 `test/api.test.ts`.
+- 이슈 `updates: [{at, source_count}]`(출처 `fetched_at` 시각별, 최신순 10개) 추가 — DEC-261119-issue-update-history-5e1a, 순수 함수 테스트 `test/issue-updates.test.ts`.
+- README: 0009–0012·0015 remote 상태를 2026-11-19 probe 기준으로 정정, 배포 명령(`npx wrangler deploy`)과 `LATEST_APP_VERSION` 갱신 절차 추가.
+- 검증: `npm run typecheck` clean, `vitest run` 175+ pass.
+- 원격: D1 `prism-api`(계정 `카라멜라`)는 `d1_migrations` 0001–0020 전부 적용 상태를 probe로 확인했고, 이번 변경은 migration이 없어 적용하지 않았다.
+
+### Notes
+- 배포 명령은 README 이전에 문서화되지 않았다(이전 배포 기록만 존재). 이번 배포는 `wrangler deploy`로 수행했다.
+
+### Next
+- `LATEST_APP_VERSION`은 앱 릴리스마다 갱신하고 재배포한다.
+
 ## 2026-11-16 — OpenRouter 요청 실패 근본 원인(`redirect: "error"`) 수정·배포 (develop)
 
 ### Completed

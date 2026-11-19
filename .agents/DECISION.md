@@ -4,6 +4,26 @@ created: 2026-10-27
 updated: 2026-11-16
 ---
 
+## DEC-261119-issue-update-history-5e1a — 이슈 업데이트 이력은 출처 수집 시각에서 파생한다
+
+- **Date**: 2026-11-19
+- **Status**: Active
+
+### Context
+Figma 8010:5292(4-6 출처·업데이트 시트)는 "업데이트" 이력(시각별 변경)을 요구한다. 이력 테이블과 생성 요약 문장은 아직 없다.
+
+### Decision
+`GET /v1/issues`와 `GET /v1/issues/{id}`의 각 이슈에 `updates: [{at, source_count}]`를 추가한다. 값은 이슈 출처 기사의 `articles.fetched_at`을 정각 시(hour) 단위로 묶은 것이며 최신순 최대 10개다. 새 migration이나 AI 생성 문장을 쓰지 않는다. 저장된 `saved-issues` 응답은 빈 배열을 준다(출처 시트를 열지 않음).
+
+### Consequences
+- 기존 필드는 그대로이며 응답에 키가 추가된다(additive). 앱은 `#[serde(default)]`로 파싱한다.
+- "변경 내용" 문장(예: 일정 추가 설명)은 제공하지 않는다. 앱은 `출처 N개 추가` + 시각으로 표시하며, Figma 문장과의 차이를 Gap으로 남긴다.
+- 수집 시각 기준이므로 기사 내용의 실제 변경이 아니라 "출처가 이슈에 더해진 시각"을 뜻한다.
+
+### Alternatives
+- 별도 `issue_updates` 테이블 기록: 생성 교체 경로마다 쓰기가 필요해 이번 범위에 비해 위험이 커서 기각.
+- 기사별 `published_at` 사용: 기사 게시 시각이지 이슈 업데이트 시각이 아니므로 기각.
+
 ## DEC-261119-mvp-tier2-4-api-7c2e — 답글은 오래된 순으로 주고, 최신 앱 버전은 설정 var로 공개한다
 
 - **Date**: 2026-11-19
