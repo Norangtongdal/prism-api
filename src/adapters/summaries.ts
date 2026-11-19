@@ -1,4 +1,4 @@
-import { generateIssueBriefingAI, generateSummary, settleCharge, type ProviderFailureResult } from "./openrouter";
+import { generateIssueBriefingAI, generateIssueChangeNoteAI, generateSummary, settleCharge, type ProviderFailureResult } from "./openrouter";
 import { utcMonth } from "../core/summaries";
 import type { Article, BriefingData, Env } from "../types";
 
@@ -14,6 +14,10 @@ export const SUMMARY_BACKOFF_MAX_ATTEMPTS = 5;
 export const SUMMARY_BACKOFF_COOLDOWN_SECONDS = 86_400;
 const SUMMARY_BACKOFF_KIND_ARTICLE = "article";
 const SUMMARY_BACKOFF_KIND_ISSUE = "issue";
+const SUMMARY_BACKOFF_KIND_CHANGE_NOTE = "change_note";
+const MAX_CHANGE_NOTES_PER_RUN = 2;
+// Source titles per update group fed to the change-note prompt (kept small on purpose).
+const CHANGE_NOTE_SOURCES_PER_GROUP = 4;
 
 // Monthly ledger cap from `SUMMARY_MONTHLY_CAP_MICROS` (decimal µs string).
 // Unset, empty, or invalid values mean unlimited: reservations are granted
@@ -217,7 +221,115 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
   return "generated";
 }
 
+/// The update marker: the crawl hour of the issue's newest source. Equal to the hour bucket the
+/// 업데이트 이력 groups by (API `updateHistory`), so a new marker means a new update entry.
+export function changeNoteMarker(latestFetchedAt: number): number {
+  return Math.floor(latestFetchedAt / 3600);
+}
+
+type ChangeNoteTarget = { id: number; generation_id: string; cluster_key: string; title: string; category: string; archived: boolean; latest_fetched: number };
+
+// Latest-update note selection (DEC-261119-article-image-change-note-6a4e): an issue is due only
+// when its newest source hour is newer than the stored marker. Identical crawls never re-trigger.
+async function changeNoteTargets(db: D1Database, nowSeconds: number): Promise<ChangeNoteTarget[]> {
+  const liveLatest = `(SELECT MAX(a.fetched_at) FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
+    WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key)`;
+  const archivedLatest = `(SELECT MAX(a.fetched_at) FROM archived_issue_articles ia JOIN articles a ON a.id=ia.article_id
+    WHERE ia.issue_id=x.issue_id)`;
+  const backoff = (idColumn: string) =>
+    `NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_CHANGE_NOTE}' AND b.target_id=${idColumn}
+      AND b.attempts>=${SUMMARY_BACKOFF_MAX_ATTEMPTS} AND b.last_attempt>${nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS})`;
+  const rows = await db.prepare(`SELECT * FROM (
+      SELECT i.issue_id id,i.generation_id,i.cluster_key,i.title,i.category,0 archived,${liveLatest} latest_fetched
+      FROM issue_generation_issues i JOIN issue_generation_state state ON state.generation_id=i.generation_id
+      WHERE state.singleton=1 AND ${liveLatest} IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM issue_change_notes n WHERE n.issue_id=i.issue_id AND n.marker>=CAST(${liveLatest}/3600 AS INTEGER))
+        AND ${backoff("i.issue_id")}
+      UNION ALL
+      SELECT x.issue_id,'' generation_id,x.cluster_key,x.title,x.category,1 archived,${archivedLatest} latest_fetched
+      FROM archived_issues x
+      WHERE ${archivedLatest} IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN issue_generation_state s ON s.generation_id=c.generation_id
+          WHERE s.singleton=1 AND c.issue_id=x.issue_id)
+        AND NOT EXISTS(SELECT 1 FROM issue_change_notes n WHERE n.issue_id=x.issue_id AND n.marker>=CAST(${archivedLatest}/3600 AS INTEGER))
+        AND ${backoff("x.issue_id")}
+    ) ORDER BY latest_fetched DESC LIMIT ?`).bind(MAX_CHANGE_NOTES_PER_RUN).all<ChangeNoteTarget>();
+  return rows.results;
+}
+
+// Source titles grouped by update hour: the newest hour's sources are the "latest update", the
+// rest are the earlier context. Titles only; article bodies are never sent for this note.
+async function changeNoteInput(db: D1Database, target: ChangeNoteTarget): Promise<string> {
+  const rows = await (target.archived
+    ? db.prepare(`SELECT a.title,a.fetched_at FROM archived_issue_articles ia JOIN articles a ON a.id=ia.article_id
+        WHERE ia.issue_id=? ORDER BY a.fetched_at DESC,a.id DESC LIMIT 12`).bind(target.id)
+    : db.prepare(`SELECT a.title,a.fetched_at FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
+        WHERE ia.generation_id=? AND ia.cluster_key=? ORDER BY a.fetched_at DESC,a.id DESC LIMIT 12`).bind(target.generation_id, target.cluster_key)
+  ).all<{ title: string; fetched_at: number }>();
+  const latestMarker = changeNoteMarker(target.latest_fetched);
+  const latest = rows.results.filter(row => changeNoteMarker(row.fetched_at) === latestMarker).map(row => row.title);
+  const earlier = rows.results.filter(row => changeNoteMarker(row.fetched_at) !== latestMarker).map(row => row.title);
+  return JSON.stringify({
+    issue: { title: target.title, category: target.category },
+    latest_update_sources: latest.slice(0, CHANGE_NOTE_SOURCES_PER_GROUP),
+    earlier_sources: earlier.slice(0, CHANGE_NOTE_SOURCES_PER_GROUP),
+  });
+}
+
+// One change note per issue per update marker. Budget and failures follow generateIssueBriefing:
+// reserve, call, settle with the real cost; a failure records a backoff attempt and stores nothing.
+async function generateIssueChangeNote(env: Env, target: ChangeNoteTarget, month: string, nowSeconds: number, capMicros: number): Promise<"generated" | "skipped" | "budget_cap"> {
+  const reservation = await reserveSummaryBudget(env.DB, month, nowSeconds, capMicros);
+  if (!reservation) {
+    console.warn(JSON.stringify({ event: "summary_budget_cap", kind: "change_note" }));
+    return "budget_cap";
+  }
+  const input = await changeNoteInput(env.DB, target);
+  let generated: Awaited<ReturnType<typeof generateIssueChangeNoteAI>>;
+  try {
+    generated = await generateIssueChangeNoteAI(env, input, reservation.amount);
+  } catch {
+    await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_CHANGE_NOTE, target.id, nowSeconds);
+    await settleSummaryBudget(env.DB, reservation, null);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "change_note", reason: "provider_failure" }));
+    return "skipped";
+  }
+  if (!generated.ok) {
+    await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_CHANGE_NOTE, target.id, nowSeconds);
+    await settleSummaryBudget(env.DB, reservation, settleCharge(generated));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "change_note", reason: generated.kind, billing: generated.billing }));
+    return "skipped";
+  }
+  if (generated.costMicros > reservation.amount) {
+    await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_CHANGE_NOTE, target.id, nowSeconds);
+    await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "change_note", reason: "provider_cost_exceeded_reservation" }));
+    return "skipped";
+  }
+  await env.DB.prepare(`INSERT INTO issue_change_notes(issue_id,change_note,change_note_model,marker,generated_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(issue_id) DO UPDATE SET change_note=excluded.change_note,change_note_model=excluded.change_note_model,
+    marker=excluded.marker,generated_at=excluded.generated_at`)
+    .bind(target.id, generated.output.change_note, generated.model, changeNoteMarker(target.latest_fetched), nowSeconds).run();
+  await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+  await clearSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_CHANGE_NOTE, target.id);
+  return "generated";
+}
+
 export type SummaryMetrics = { generated: number; skipped: number; spentMicros: number; capMicros: number };
+
+// Separate scheduled pass (run after the summaries): it shares the same monthly ledger and cap, but
+// keeping it out of generatePendingSummaries leaves the summary/briefing contract unchanged.
+export async function generatePendingChangeNotes(env: Env, nowSeconds: number): Promise<{ generated: number; skipped: number }> {
+  const month = utcMonth(nowSeconds);
+  const capMicros = configuredCapMicros(env);
+  const counts = { generated: 0, skipped: 0 };
+  for (const item of await changeNoteTargets(env.DB, nowSeconds)) {
+    const result = await generateIssueChangeNote(env, item, month, nowSeconds, capMicros);
+    if (result === "generated") counts.generated += 1;
+    else counts.skipped += 1;
+  }
+  return counts;
+}
 
 export async function generatePendingSummaries(env: Env, nowSeconds: number): Promise<SummaryMetrics> {
   const month = utcMonth(nowSeconds);
@@ -233,6 +345,7 @@ export async function generatePendingSummaries(env: Env, nowSeconds: number): Pr
     if (result === "generated") metrics.generated += 1;
     else metrics.skipped += 1;
   }
+
   const budget = await env.DB.prepare("SELECT spent_micros FROM summary_budget WHERE month=?").bind(month).first<{ spent_micros: number }>();
   metrics.spentMicros = budget?.spent_micros ?? 0;
   return metrics;

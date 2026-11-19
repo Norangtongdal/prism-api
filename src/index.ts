@@ -2,7 +2,7 @@ import { handle, reply } from "./entry/router";
 import { configuredRetentionDays, ingestDaum, pruneExpiredBodies } from "./adapters/daum-crawler";
 import { backfillIssueArchive } from "./adapters/backfill";
 import { rebuildIssueClusters } from "./adapters/issues";
-import { generatePendingSummaries } from "./adapters/summaries";
+import { generatePendingChangeNotes, generatePendingSummaries } from "./adapters/summaries";
 import { generatePendingRewrites } from "./adapters/article-rewrites";
 import { pruneExpiredAuthData } from "./adapters/auth";
 import type { Env } from "./types";
@@ -26,6 +26,7 @@ async function scheduledIngestion(env: Env): Promise<void> {
     clusters: 0,
     summaries: { generated: 0, skipped: 0 },
     rewrites: { reports: 0, rewrites: 0, skipped: 0 },
+    changeNotes: { generated: 0, skipped: 0 },
     budget: { spentMicros: 0, capMicros: 0 },
   };
   try {
@@ -43,6 +44,7 @@ async function scheduledIngestion(env: Env): Promise<void> {
     metrics.budget = { spentMicros: summaries.spentMicros, capMicros: summaries.capMicros };
     const rewrites = await generatePendingRewrites(env, nowSeconds);
     metrics.rewrites = { reports: rewrites.reports, rewrites: rewrites.rewrites, skipped: rewrites.skipped };
+    metrics.changeNotes = await generatePendingChangeNotes(env, nowSeconds);
     metrics.status = "ok";
   } catch (error) {
     metrics.status = "failed";

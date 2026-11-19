@@ -4,10 +4,10 @@ created: 2026-10-27
 updated: 2026-11-16
 ---
 
-## DEC-261119-article-image-change-note-6a4e — 기사 대표 이미지 수집 (변경 내용 생성은 다음 단계)
+## DEC-261119-article-image-change-note-6a4e — 기사 대표 이미지 수집과 4-6 변경 내용 생성
 
 - **Date**: 2026-11-19
-- **Status**: Active for the article image. The change-note generation (B) is NOT implemented in this release and does not yet supersede DEC-261119-visual-pass-factual-sources-5f3a. That supersession is recorded when B ships.
+- **Status**: Active. Supersedes DEC-261119-visual-pass-factual-sources-5f3a (factual-only 변경 내용) per the user decision "둘 다 Figma대로".
 
 ### Context
 [Fact] 앱 8010:156 홈 카드는 우측에 대표 사진을 둔다. [Fact] 실제 Daum 기사(`https://v.daum.net/v/20261119222124794`)의 `og:image`는 `https://img1.daumcdn.net/thumb/S1200x630/?fname=https://t1.daumcdn.net/news/…jpg`이다. 관측 호스트: `img1.daumcdn.net`(리사이저), `t1.daumcdn.net`(원본).
@@ -29,6 +29,15 @@ updated: 2026-11-16
 
 ### Alternatives
 - 이미지 프록시·캐시: 저작권 위험과 저장 용량이 늘어 기각. 모든 호스트 허용: 와일드카드 CSP가 되어 기각.
+
+### Change note (B): 4-6 변경 내용
+
+1. **생성 대상**: 이슈마다 최신 업데이트에 대한 AI 문장 한 개. 최신 업데이트의 표식(`marker`) = 가장 최근 출처의 크롤 시각을 시간 단위로 내림한 값(`floor(fetched_at/3600)`). 표식이 이전 저장값보다 커질 때, 즉 새 시간대에 새 출처가 생겼을 때만 다시 만든다. 같은 크롤이나 `updated_at`만 바뀐 경우에는 다시 만들지 않는다(사용자 결정 Q1).
+2. **저장**: migration `0022_issue_change_notes.sql`의 별도 테이블 `issue_change_notes(issue_id PK, change_note, change_note_model, marker, generated_at)`. **사용자가 요청한 `issues` 컬럼 대신 별도 테이블을 쓴다**: 시간별 재생성 스왑이 `issue_generation_issues`를 다시 만들고 그때 요약 열을 옮기는 경로가 여러 곳이라, 열을 추가하면 원자적 스왑을 건드려야 한다. 테이블은 안정적인 `issue_id`로 스왑을 넘어 유지된다(DEC-022).
+3. **생성 경로**: 별도 정기 패스 `generatePendingChangeNotes`(`src/adapters/summaries.ts`, 스케줄 실행에서 요약·재작성 다음에 호출). 기존 `summary_budget` 원장과 월 상한을 공유하며 `reserveSummaryBudget`/`settleSummaryBudget`으로 예약·정산한다. `AIRequestKind`에 `issue_change_note`를 추가했고 엄격한 JSON 스키마(`change_note` 문자열)를 쓴다. 입력은 최신 업데이트 출처 제목과 이전 출처 제목(본문 미사용)이다.
+4. **검증과 실패**: 공백 정리 후 1~120자만 저장한다(`validateChangeNoteDraft`). 빈 값, 과장 길이, 비문자열은 저장하지 않는다. 예산 초과·제공자 실패는 백오프 기록 후 아무것도 저장하지 않고, 응답의 `change_note`는 `null`이다.
+5. **API**: `GET /v1/issues`, `GET /v1/issues/{id}`의 각 이슈에 `change_note`(string | null). 저장된 이슈 응답은 `null`이다(빼기 목록, 제외).
+6. **[Risk]** 생성 문장은 AI 생성 내용이다. 사실 확인 대신 제목 목록만 근거로 하며, 문장은 "추가했어요" 형태로 최신 업데이트만 설명한다.
 
 ## DEC-261119-issue-update-history-5e1a — 이슈 업데이트 이력은 출처 수집 시각에서 파생한다
 
