@@ -63,7 +63,7 @@ export async function savedIssues(db: D1Database, userId: number): Promise<Saved
     if (!item) {
       item = { id: row.id, issue_id: row.issue_id, title: row.title, category: row.category, updated_at: row.updated_at,
         summary: row.summary, ai_generated: row.summary !== null, summary_model: row.summary_model,
-        comment_count: row.comment_count, recommendation_interest: null, articles: [], briefing: null,
+        comment_count: row.comment_count, recommendation_interest: null, articles: [], briefing: null, updates: [],
         saved_at: row.saved_at, is_new: issueIsNew(row.updated_at, row.saved_at, row.last_viewed_at) };
       byIssue.set(row.id, item);
       briefingByIssue.set(row.id, row.briefing_data);
@@ -83,7 +83,7 @@ export async function savedIssues(db: D1Database, userId: number): Promise<Saved
       published_at: row.published_at, summary: row.summary, ai_generated: row.summary !== null, summary_model: row.summary_model };
     return { id: row.article_id, issue_id: null, title: row.title, category: row.category, updated_at: row.fetched_at,
       summary: row.summary, ai_generated: row.summary !== null, summary_model: row.summary_model, comment_count: 0,
-      recommendation_interest: null, articles: [article], briefing: null, saved_at: row.saved_at, is_new: false };
+      recommendation_interest: null, articles: [article], briefing: null, updates: [], saved_at: row.saved_at, is_new: false };
   });
   return [...byIssue.values(), ...legacy].sort((a, b) => (b.saved_at ?? 0) - (a.saved_at ?? 0));
 }

@@ -19,7 +19,27 @@ export type PublicIssue = {
   recommendation_interest: string | null;
   articles: Article[];
   briefing: BriefingData | null;
+  // MVP tier 2 (4-6 업데이트 이력): when sources were added, grouped by crawl hour.
+  updates: IssueUpdate[];
 };
+
+export type IssueUpdate = { at: number; source_count: number };
+
+const MAX_ISSUE_UPDATES = 10;
+
+/// Groups source fetch times into crawl-hour buckets, newest first. A bucket
+/// is "sources added in that hour"; no generated copy is involved.
+export function updateHistory(fetchedAt: number[]): IssueUpdate[] {
+  const buckets = new Map<number, number>();
+  for (const at of fetchedAt) {
+    const hour = Math.floor(at / 3600) * 3600;
+    buckets.set(hour, (buckets.get(hour) ?? 0) + 1);
+  }
+  return [...buckets]
+    .map(([at, source_count]) => ({ at, source_count }))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, MAX_ISSUE_UPDATES);
+}
 
 type CarriedSummary = { summary: string | null; summary_model: string | null; briefing_data: string | null };
 
@@ -255,6 +275,7 @@ type IssueRow = {
   related_article_ids: string | null;
   article_summary: string | null;
   article_model: string | null;
+  article_fetched_at: number;
 };
 
 // The read pool is the live generation plus the archive, excluding archive rows
@@ -278,7 +299,8 @@ const ISSUE_ROW_SQL = `
         (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM active) AND cluster_key=selected.cluster_key
          UNION SELECT article_id FROM archived_issue_articles WHERE issue_id=selected.issue_id)
       ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
-    a.id article_id,a.url,a.title,a.provider,a.category,a.published_at,a.summary article_summary,a.summary_model article_model
+    a.id article_id,a.url,a.title,a.provider,a.category,a.published_at,a.summary article_summary,a.summary_model article_model,
+    a.fetched_at article_fetched_at
   FROM selected
   LEFT JOIN issue_generation_articles la ON selected.live=1 AND la.generation_id=(SELECT generation_id FROM active) AND la.cluster_key=selected.cluster_key
   LEFT JOIN archived_issue_articles aa ON selected.live=0 AND aa.issue_id=selected.issue_id
@@ -305,6 +327,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
   const issues = new Map<number, PublicIssue>();
   const briefingByIssue = new Map<number, string | null>();
   const relatedIdsByIssue = new Map<number, number[]>();
+  const fetchedByIssue = new Map<number, number[]>();
   for (const row of rows) {
     let issue = issues.get(row.issue_id);
     if (!issue) {
@@ -320,11 +343,13 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
         recommendation_interest: null,
         articles: [],
         briefing: null,
+        updates: [],
       };
       issues.set(issue.id, issue);
       briefingByIssue.set(issue.id, row.issue_briefing_data);
       relatedIdsByIssue.set(issue.id, parseIds(row.related_article_ids));
     }
+    fetchedByIssue.set(issue.id, [...(fetchedByIssue.get(issue.id) ?? []), row.article_fetched_at]);
     issue.articles.push({
       id: row.article_id,
       url: row.url,
@@ -339,6 +364,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
   }
   for (const issue of issues.values()) {
     issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? []);
+    issue.updates = updateHistory(fetchedByIssue.get(issue.id) ?? []);
   }
   return [...issues.values()];
 }
