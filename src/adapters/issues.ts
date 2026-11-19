@@ -23,6 +23,8 @@ export type PublicIssue = {
   updates: IssueUpdate[];
   // MVP 8010:156 representative photo: see earliestImage for the deterministic rule.
   image_url: string | null;
+  // 4-6 변경 내용: one AI sentence for the latest update, or null (omitted).
+  change_note: string | null;
 };
 
 /// The issue's representative photo is the image of its earliest-published article that has a
@@ -294,6 +296,7 @@ type IssueRow = {
   article_model: string | null;
   article_fetched_at: number;
   article_image_url: string | null;
+  issue_change_note: string | null;
 };
 
 // The read pool is the live generation plus the archive, excluding archive rows
@@ -301,12 +304,13 @@ type IssueRow = {
 const ISSUE_POOL_SQL = `WITH active AS (SELECT generation_id FROM issue_generation_state WHERE singleton=1),
   pool AS (
     SELECT 1 live,i.issue_id,i.cluster_key,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at,
-      i.summary issue_summary,i.summary_model issue_model,i.briefing_data issue_briefing_data
+      i.summary issue_summary,i.summary_model issue_model,i.briefing_data issue_briefing_data,cn.change_note issue_change_note
     FROM issue_generation_issues i JOIN active ON i.generation_id=active.generation_id
+    LEFT JOIN issue_change_notes cn ON cn.issue_id=i.issue_id
     UNION ALL
     SELECT 0 live,a.issue_id,a.cluster_key,a.title issue_title,a.category issue_category,a.updated_at issue_updated_at,
-      a.summary issue_summary,a.summary_model issue_model,a.briefing_data issue_briefing_data
-    FROM archived_issues a WHERE NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN active ON c.generation_id=active.generation_id
+      a.summary issue_summary,a.summary_model issue_model,a.briefing_data issue_briefing_data,cn.change_note issue_change_note
+    FROM archived_issues a LEFT JOIN issue_change_notes cn ON cn.issue_id=a.issue_id WHERE NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN active ON c.generation_id=active.generation_id
       WHERE c.issue_id=a.issue_id)
   )`;
 
@@ -364,6 +368,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
         briefing: null,
         updates: [],
         image_url: null,
+        change_note: row.issue_change_note ?? null,
       };
       issues.set(issue.id, issue);
       briefingByIssue.set(issue.id, row.issue_briefing_data);
