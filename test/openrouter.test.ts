@@ -46,8 +46,9 @@ describe("OpenRouter adapter", () => {
       expect(init?.method).toBe("POST");
       expect(init?.redirect).toBe("manual");
       expect(body.response_format.json_schema).toMatchObject({ strict: true, schema: { additionalProperties: false } });
-      expect(body.provider).toMatchObject({ data_collection: "deny", zdr: true, max_price: { request: 0.02, prompt: 1, completion: 1 } });
-      expect(body.max_tokens).toBeLessThanOrEqual(256);
+      expect(body.provider).toMatchObject({ data_collection: "deny", max_price: { request: 0.02, prompt: 1, completion: 1 } });
+      expect(body.provider).not.toHaveProperty("zdr");
+      expect(body.max_tokens).toBe(1024);
       expect(body.messages[1].content).toContain("<<<UNTRUSTED SOURCE TEXT>>>");
       expect(body.messages[1].content).not.toContain("test-key");
       return success();
