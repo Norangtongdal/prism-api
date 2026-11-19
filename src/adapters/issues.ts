@@ -21,7 +21,24 @@ export type PublicIssue = {
   briefing: BriefingData | null;
   // MVP tier 2 (4-6 업데이트 이력): when sources were added, grouped by crawl hour.
   updates: IssueUpdate[];
+  // MVP 8010:156 representative photo: see earliestImage for the deterministic rule.
+  image_url: string | null;
 };
+
+/// The issue's representative photo is the image of its earliest-published article that has a
+/// valid image (ties broken by article id). `null` when no article in the issue has one.
+export function earliestImage(articles: { published_at: string; image_url: string | null; id: number }[]): string | null {
+  let best: { at: number; id: number; url: string } | null = null;
+  for (const article of articles) {
+    if (!article.image_url) continue;
+    const at = Date.parse(article.published_at);
+    if (Number.isNaN(at)) continue;
+    if (!best || at < best.at || (at === best.at && article.id < best.id)) {
+      best = { at, id: article.id, url: article.image_url };
+    }
+  }
+  return best ? best.url : null;
+}
 
 export type IssueUpdate = { at: number; source_count: number };
 
@@ -276,6 +293,7 @@ type IssueRow = {
   article_summary: string | null;
   article_model: string | null;
   article_fetched_at: number;
+  article_image_url: string | null;
 };
 
 // The read pool is the live generation plus the archive, excluding archive rows
@@ -300,7 +318,7 @@ const ISSUE_ROW_SQL = `
          UNION SELECT article_id FROM archived_issue_articles WHERE issue_id=selected.issue_id)
       ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
     a.id article_id,a.url,a.title,a.provider,a.category,a.published_at,a.summary article_summary,a.summary_model article_model,
-    a.fetched_at article_fetched_at
+    a.fetched_at article_fetched_at,a.image_url article_image_url
   FROM selected
   LEFT JOIN issue_generation_articles la ON selected.live=1 AND la.generation_id=(SELECT generation_id FROM active) AND la.cluster_key=selected.cluster_key
   LEFT JOIN archived_issue_articles aa ON selected.live=0 AND aa.issue_id=selected.issue_id
@@ -328,6 +346,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
   const briefingByIssue = new Map<number, string | null>();
   const relatedIdsByIssue = new Map<number, number[]>();
   const fetchedByIssue = new Map<number, number[]>();
+  const imagesByIssue = new Map<number, { id: number; published_at: string; image_url: string | null }[]>();
   for (const row of rows) {
     let issue = issues.get(row.issue_id);
     if (!issue) {
@@ -344,12 +363,14 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
         articles: [],
         briefing: null,
         updates: [],
+        image_url: null,
       };
       issues.set(issue.id, issue);
       briefingByIssue.set(issue.id, row.issue_briefing_data);
       relatedIdsByIssue.set(issue.id, parseIds(row.related_article_ids));
     }
     fetchedByIssue.set(issue.id, [...(fetchedByIssue.get(issue.id) ?? []), row.article_fetched_at]);
+    imagesByIssue.set(issue.id, [...(imagesByIssue.get(issue.id) ?? []), { id: row.article_id, published_at: row.published_at, image_url: row.article_image_url }]);
     issue.articles.push({
       id: row.article_id,
       url: row.url,
@@ -365,6 +386,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
   for (const issue of issues.values()) {
     issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? []);
     issue.updates = updateHistory(fetchedByIssue.get(issue.id) ?? []);
+    issue.image_url = earliestImage(imagesByIssue.get(issue.id) ?? []);
   }
   return [...issues.values()];
 }

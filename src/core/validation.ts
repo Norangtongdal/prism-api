@@ -40,6 +40,27 @@ export function validDeviceKey(value: unknown): value is string {
   return typeof value === "string" && deviceKeyPattern.test(value);
 }
 
+// Representative article photos (MVP 8010:156). Only the hosts observed in a live Daum article's
+// og:image are accepted: img1.daumcdn.net (resizer) and t1.daumcdn.net (origin), both https.
+// A photo from any other host is dropped at the crawl boundary (no image shown), not proxied.
+export const IMAGE_HOSTS = ["img1.daumcdn.net", "t1.daumcdn.net"];
+const IMAGE_URL_LIMIT = 1000;
+
+export function safeImageUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > IMAGE_URL_LIMIT || /[\x00-\x1f\s]/.test(value)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:"
+      && IMAGE_HOSTS.includes(parsed.hostname.toLowerCase())
+      && !parsed.username
+      && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
 export function safeLink(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 2048 || /[\x00-\x1f]/.test(value)) {
     return false;
