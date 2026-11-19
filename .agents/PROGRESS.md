@@ -1,11 +1,24 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-16
+updated: 2026-11-19
 ---
 
 # Progress
 
+## 2026-11-19 — 변경 내용·이미지 수집 실시간 검증과 문서 정리 (Round 12, docs only)
+
+### Verified (read-only, 사용자 확인)
+- B `change_note` 실시간 동작: cron `0 * * * *`(`wrangler.jsonc:12`). B Worker 배포(약 13:43 UTC) 후 첫 실행은 14:00 UTC다. Round 11의 "행 없음"은 실패가 아니라 타이밍이었다. 14:00 실행 후 `issue_change_notes` 2행(6530, 6606, `openai/gpt-6-luna`, marker 498638), `summary_budget` 2026-11 spent 118589014 → 118597440.
+- 기사 대표 이미지 실시간 동작: `articles.image_url` non-null 15건. `/v1/issues?offset=0` 150건 중 2건이 `image_url`(img1.daumcdn.net), 2건이 `change_note`를 가진다.
+
+### Open
+- 변경 내용 문체 불일치(6530 "말했다.", 6606 "추가했습니다.", 샘플 해요체). 프롬프트에 해요체를 고정해야 한다. TODO 완료 기준 참조.
+- 월 예산 상한 미설정 유지(DEC-261119-no-monthly-cap-7d3b [Risk]).
+- 저장 이슈의 `image_url`·`change_note`는 `null`(빼기 목록).
+
+### Deploy state (unchanged this round)
+- prism-api develop `c302954`, Worker `351428b8-56c3-404f-a28b-595e654e26af`, `LATEST_APP_VERSION` 0.2.15. 스키마 변경 없음.
 ## 2026-11-19 — 0.2.14 배포와 원격 마이그레이션 0021·0022 (develop, 사용자 확인)
 
 ### Completed
