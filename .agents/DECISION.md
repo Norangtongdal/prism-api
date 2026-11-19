@@ -4,6 +4,25 @@ created: 2026-10-27
 updated: 2026-11-16
 ---
 
+## DEC-261119-mvp-tier2-4-api-7c2e — 답글은 오래된 순으로 주고, 최신 앱 버전은 설정 var로 공개한다
+
+- **Date**: 2026-11-19
+- **Status**: Active
+
+### Context
+Figma MVP 2순위 5-6 답글 인라인은 "오래된 순 2개"를 요구하나 `getReplies` SQL에 정렬이 없어 순서가 보장되지 않았다. 8-14 버전 정보는 앱이 최신 여부를 알 방법이 필요했다(앱 DEC-261119-mvp-tier2-4-7c2e).
+
+### Decision
+1. `getReplies`는 `ORDER BY created_at ASC, id ASC`로 정렬한다. 루트 목록의 인라인 답글은 기존 `slice(0, 2)`로 앞 2개(가장 오래된 것)를 받고, `/v1/comments/{id}/replies`는 전체를 준다.
+2. `GET /v1/app/version`(공개, GET 전용)은 `{ latest }`를 반환한다. 값은 `LATEST_APP_VERSION` wrangler vars(비밀 아님)이며 미설정이면 `null`. 릴리스마다 vars를 갱신하고 재배포해야 한다.
+
+### Consequences
+- 로컬 테스트: 답글 3개 중 인라인 2개가 가장 오래된 두 개이고 전체 목록이 생성 순서를 따른다(`test/comments.test.ts`). 버전 응답은 `test/api.test.ts`에 고정했다.
+- 스키마 변경 없음. 이 DEC는 원격 migration을 요구하지 않는다.
+
+### Alternatives
+- 앱에서 정렬: API 계약이 불명확해져 기각. 최신 여부를 외부 저장소에서 조회: 운영 의존 증가로 기각.
+
 ## DEC-261116-anonymous-device-identity-2d9c — 로그인 없는 기기 익명 계정: `POST /v1/auth/anonymous` + users 컬럼 추가만
 
 - **Date**: 2026-11-16
