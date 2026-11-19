@@ -6,6 +6,17 @@ updated: 2026-11-16
 
 # Progress
 
+## 2026-11-19 — 0.2.14 배포와 원격 마이그레이션 0021·0022 (develop, 사용자 확인)
+
+### Completed
+- 원격 D1 `prism-api`: migration 0021_article_image.sql, 0022_issue_change_notes.sql 적용(`migrations list`: ✅ 두 개, 이후 `No migrations to apply!`). 적용 전 백업: `/private/var/folders/dc/jl2vnvjx7wg294hnm6lfxj7c0000gn/T/opencode/prism-api-pre-0021-0022-20261119.sql`(43,218,331 bytes, `CREATE TABLE` 27개). 롤백 기준은 이 백업이다. 0021·0022는 추가형이므로 목표 역전 migration은 없다.
+- Worker 배포: `dc1cd7ba-f993-4377-9b5e-95a89f454cad`(이미지·변경 내용 코드), `7acff453-7081-45d4-b02a-0cbb91464c5e`(`LATEST_APP_VERSION` 0.2.14). 스모크: `/v1/app/version` 200 `{"latest":"0.2.14"}`, `/v1/issues` 200 150건, `image_url`·`change_note` 필드 존재, 두 값 모두 non-null 0건(다음 크롤·생성 주기 전이므로 정상).
+- 사용자 확인: 원격 develop `bf5c210`, live `{"latest":"0.2.14"}`.
+- 운영 예산: 월 상한 미설정(무제한) 유지. DEC-261119-no-monthly-cap-7d3b.
+
+### Notes
+- PR: prism-api #12(B 기능), #13(LATEST 0.2.14). prism-app #16(B 앱), #17(버전 0.2.14 (15)).
+
 ## 2026-11-19 — `LATEST_APP_VERSION` 0.2.10·0.2.11 갱신과 재배포 (develop)
 
 ### Completed

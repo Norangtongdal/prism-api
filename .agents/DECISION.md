@@ -4,6 +4,31 @@ created: 2026-10-27
 updated: 2026-11-16
 ---
 
+## DEC-261119-no-monthly-cap-7d3b — 운영은 월 AI 예산 상한 없이 실행한다 (사용자 결정, 원 DEC-007 상한 대체)
+
+- **Date**: 2026-11-19
+- **Status**: Active. Amends the monthly-cap assumption of the summary and change-note ledger. The original $20/month cap (DEC-002/DEC-004 direction, DEC-007 ledger) is NOT in force in production.
+
+### Context
+[Fact] `SUMMARY_MONTHLY_CAP_MICROS`는 `wrangler.jsonc`와 운영 secret 목록(`OPENROUTER_API_KEY`만 존재)에 설정되어 있지 않다. `configuredCapMicros`는 미설정을 무제한으로 취급한다(`src/adapters/summaries.ts`).
+[Fact] D1 `summary_budget` 관측값(2026-11-19 확인): 2026-11 `spent_micros` = 118589014(약 $118.59), 2026-10 `spent_micros` = 20000000(약 $20.00).
+[Fact] 설정 시 $20 상한은 11월 나머지 기간의 요약과 변경 내용 생성을 즉시 멈춘다.
+
+### Decision
+사용자 답변 원문(2026-11-19): "ㄱㅊ 그대로놔둬". `SUMMARY_MONTHLY_CAP_MICROS`는 미설정으로 둔다. 운영 환경은 변경하지 않는다.
+
+### [Risk]
+- [Risk] 상한이 없으므로 요약·기사 재작성·변경 내용·이슈 브리핑의 월 비용이 제한되지 않는다. 11월 누적은 이미 $118.59로 $20 목표를 넘었다. 비용 상승은 사용자가 수용했다.
+- [Risk] `summary-budget-cap.patch`(prism-api 루트, 추적되지 않음, 미적용)는 상한 구현 초안이다. 이번 결정으로 적용하지 않는다. 적용하려면 새 사용자 결정이 필요하다.
+- [Risk] 예산 초과를 막는 장치가 없으므로, 월별 원장(`summary_budget`)을 주기적으로 관측해야 한다.
+
+### Consequences
+- 변경 내용(DEC-261119-article-image-change-note-6a4e §Change note)과 요약은 같은 원장을 쓰며, 둘 다 상한 없이 실행된다.
+- 상한을 되돌리려면 `SUMMARY_MONTHLY_CAP_MICROS`를 설정하고 새 DEC로 기록한다.
+
+### Alternatives
+- $20 상한 즉시 설정: 11월 생성을 중단하므로 사용자가 기각. 패치 적용: 별도 결정 필요.
+
 ## DEC-261119-article-image-change-note-6a4e — 기사 대표 이미지 수집과 4-6 변경 내용 생성
 
 - **Date**: 2026-11-19
