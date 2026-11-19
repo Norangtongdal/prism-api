@@ -13,6 +13,7 @@ import type { Env } from "../types";
 const API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const REQUEST_TIMEOUT_MS = 25_000;
 const MAX_TOKENS = 256;
+const ARTICLE_SUMMARY_MAX_TOKENS = 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const OPINION_MAP_MAX_INPUT_BYTES = 48_000;
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
@@ -65,6 +66,7 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
     : kind === "comment_draft" ? "Draft one respectful Korean public comment (2-3 sentences) that states the reader's own view on the issue. Use only the supplied issue context and the reader's buffer text; never invent facts, names, numbers, or quotes, and never attack another person or group."
     : kind === "article_report" ? "Write a neutral Korean analysis report of the supplied untrusted article text. Never invent facts, names, numbers, or quotes that are absent from the text, and list every gap or unverifiable detail under unconfirmed. Key points must each be one sentence."
     : kind === "article_rewrite" ? "Rewrite the supplied untrusted article as a Korean news article. Never copy source sentences: no verbatim run of three or more words, restructure and paraphrase instead. Never output bylines, reporter names, emails, or copyright/licence text. Add no fact that is absent from the supplied sources."
+    : kind === "article" ? "Summarize this article in Korean in 2-3 sentences."
     : `Summarize this ${kind} in Korean.`;
   const schema = kind === "comment_check"
     ? { name: "comment_check", strict: true, schema: { type: "object", properties: { flagged: { type: "boolean" }, rewrite: { type: "string" } }, required: ["flagged", "rewrite"], additionalProperties: false } }
@@ -119,10 +121,11 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
       { role: "user", content: userContent },
     ],
     response_format: { type: "json_schema", json_schema: schema },
-    provider: { data_collection: "deny", zdr: true, sort: "price", max_price: { request: maxRequestUsd, prompt: 1, completion: 1 } },
+    provider: { data_collection: "deny", sort: "price", max_price: { request: maxRequestUsd, prompt: 1, completion: 1 } },
     max_tokens: kind === "opinion_map" || kind === "issue_briefing" ? 8192
-      : kind === "article_report" ? 1024
-      : kind === "article_rewrite" ? 2048
+      : kind === "article_report" ? 3072
+      : kind === "article_rewrite" ? 6144
+      : kind === "article" ? ARTICLE_SUMMARY_MAX_TOKENS
       : MAX_TOKENS,
     temperature: 0.1,
   });

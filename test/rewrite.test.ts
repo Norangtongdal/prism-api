@@ -190,10 +190,10 @@ describe("article rewrite pipeline", () => {
     expect(metrics).toEqual({ reports: 1, rewrites: 1, skipped: 0 });
     expect(bodies.map(entry => entry.kind)).toEqual(["article_report", "article_rewrite"]);
     const reportRequest = bodies[0].request;
-    expect(reportRequest.max_tokens).toBe(1024);
+    expect(reportRequest.max_tokens).toBe(3072);
     expect(new TextEncoder().encode(reportRequest.messages[1].content).byteLength).toBeLessThanOrEqual(12_000);
     const rewriteRequest = bodies[1].request;
-    expect(rewriteRequest.max_tokens).toBe(2048);
+    expect(rewriteRequest.max_tokens).toBe(6144);
     expect(new TextEncoder().encode(rewriteRequest.messages[1].content).byteLength).toBeLessThanOrEqual(32_000);
 
     const row = await env.DB.prepare(`SELECT rewrite_report,rewrite_body,rewrite_model,rewrite_created_at,rewrite_seed,
