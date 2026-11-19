@@ -103,6 +103,7 @@ describe("Daum source fixture parsing", () => {
       publisher: "연합뉴스",
       publishedAt: "2026-10-27T00:02:04+09:00",
       body: "첫 번째 본문 문장 & 설명입니다.\n\n두 번째 본문 문장입니다.",
+      image: null,
     });
     expect(plainText("<script>ignore me</script><p>A &amp; B</p>", 20)).toBe("A & B");
     const malicious = parseDaumArticle(maliciousArticleHtml, "언론사");

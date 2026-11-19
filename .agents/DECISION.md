@@ -4,6 +4,32 @@ created: 2026-10-27
 updated: 2026-11-16
 ---
 
+## DEC-261119-article-image-change-note-6a4e — 기사 대표 이미지 수집 (변경 내용 생성은 다음 단계)
+
+- **Date**: 2026-11-19
+- **Status**: Active for the article image. The change-note generation (B) is NOT implemented in this release and does not yet supersede DEC-261119-visual-pass-factual-sources-5f3a. That supersession is recorded when B ships.
+
+### Context
+[Fact] 앱 8010:156 홈 카드는 우측에 대표 사진을 둔다. [Fact] 실제 Daum 기사(`https://v.daum.net/v/20261119222124794`)의 `og:image`는 `https://img1.daumcdn.net/thumb/S1200x630/?fname=https://t1.daumcdn.net/news/…jpg`이다. 관측 호스트: `img1.daumcdn.net`(리사이저), `t1.daumcdn.net`(원본).
+
+### Decision
+1. 수집: 기존 기사 파싱(`src/core/daum-html.ts` `parseDaumArticle`)이 `og:image`를 함께 읽는다. 추가 요청은 없다.
+2. 검증 경계: `src/core/validation.ts` `safeImageUrl`은 https, 길이 1000 이하, 제어·공백 없음, 사용자 정보 없음, 호스트가 `IMAGE_HOSTS`에 속할 때만 통과한다. 실패하면 `image_url`은 NULL.
+3. 저장: migration `0021_article_image.sql`이 `articles.image_url TEXT`를 추가한다. 기존 행은 다음 정기 크롤에서만 채워지며 백필 쓰기는 없다.
+4. 이슈 대표 이미지 규칙: 이슈 기사 중 `published_at`이 가장 이른 기사의 `image_url`. 같은 시각이면 기사 id가 작은 쪽. 없으면 `null`. 구현 `src/adapters/issues.ts` `earliestImage`.
+5. API: `GET /v1/issues`, `GET /v1/issues/{id}`의 각 이슈에 `image_url`(string | null). 저장된 이슈 응답(`activity.ts`)은 이번 릴리스에서 `null`(Gap).
+
+### [Risk]
+- [Risk] 언론사 대표 사진 표시의 저작권 위험. **사용자가 이 위험을 수용했다**("기사 대표 이미지 수집"). 원본 호스트에서 직접 로드하며 앱이 저장·재배포하지 않는다.
+- [Risk] 관측된 두 호스트 밖의 언론사 이미지는 표시되지 않는다. 호스트를 늘리려면 이 DEC와 앱 CSP를 함께 바꾼다.
+
+### Consequences
+- 원격 적용은 migration 0021과 Worker 배포가 필요하다. 배포 전 라이브 응답에는 `image_url` 필드가 없다.
+- 실제 사진 수는 다음 크롤 후 확인된다.
+
+### Alternatives
+- 이미지 프록시·캐시: 저작권 위험과 저장 용량이 늘어 기각. 모든 호스트 허용: 와일드카드 CSP가 되어 기각.
+
 ## DEC-261119-issue-update-history-5e1a — 이슈 업데이트 이력은 출처 수집 시각에서 파생한다
 
 - **Date**: 2026-11-19

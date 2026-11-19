@@ -1,8 +1,9 @@
+import { safeImageUrl } from "./validation";
 import { decodeHTML } from "entities";
 import type { Category } from "../types";
 
 export type DaumCandidate = { url: string; title: string; publisher: string; category: Category };
-export type DaumArticle = { title: string; publisher: string; publishedAt: string; body: string };
+export type DaumArticle = { title: string; publisher: string; publishedAt: string; body: string; image: string | null };
 
 const TITLE_LIMIT = 400;
 const PUBLISHER_LIMIT = 120;
@@ -123,7 +124,9 @@ export function parseDaumArticle(html: string, fallbackPublisher: string): DaumA
     .filter(Boolean);
   const body = Array.from(paragraphs.join("\n\n")).slice(0, BODY_LIMIT).join("");
   if (!body) throw new Error("article_body_missing");
-  return { title, publisher, publishedAt, body };
+  const ogImage = metaContent(html, "og:image");
+  const image = safeImageUrl(ogImage) ? ogImage : null;
+  return { title, publisher, publishedAt, body, image };
 }
 
 // Daum metadata sanity: og:regDate carries a 14-digit KST stamp; the year

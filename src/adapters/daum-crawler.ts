@@ -153,7 +153,7 @@ function publisherLabel(publisher: string): string {
   return publisher ? `Daum · ${publisher}`.slice(0, 160) : "Daum";
 }
 
-async function fetchCandidate(candidate: DaumCandidate, robots: RobotsPolicy, budget: CrawlBudget): Promise<{ url: string; title: string; provider: string; category: Category; publishedAt: string; body: string } | null> {
+async function fetchCandidate(candidate: DaumCandidate, robots: RobotsPolicy, budget: CrawlBudget): Promise<{ url: string; title: string; provider: string; category: Category; publishedAt: string; body: string; image: string | null } | null> {
   const url = articleUrlAllowed(candidate.url, robots);
   if (!url) return null;
   const response = await responseText(url.href, MAX_ARTICLE_BYTES, budget);
@@ -166,6 +166,7 @@ async function fetchCandidate(candidate: DaumCandidate, robots: RobotsPolicy, bu
     category: candidate.category,
     publishedAt: article.publishedAt,
     body: article.body,
+    image: article.image,
   };
 }
 
@@ -223,11 +224,11 @@ export async function ingestDaum(env: Env, nowSeconds = Math.floor(Date.now() / 
         try {
           const item = await fetchCandidate(candidate, articleRobots, budget);
           if (!item) { fail("article_unavailable"); continue; }
-          statements.push(env.DB.prepare(`INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at)
-            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title,provider=excluded.provider,
+          statements.push(env.DB.prepare(`INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at,image_url)
+            VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title,provider=excluded.provider,
             category=excluded.category,published_at=excluded.published_at,fetched_at=excluded.fetched_at,
-            body=excluded.body,body_fetched_at=excluded.body_fetched_at`)
-            .bind(item.url, item.title, item.provider, item.category, item.publishedAt, nowSeconds, item.body, nowSeconds));
+            body=excluded.body,body_fetched_at=excluded.body_fetched_at,image_url=excluded.image_url`)
+            .bind(item.url, item.title, item.provider, item.category, item.publishedAt, nowSeconds, item.body, nowSeconds, item.image));
           metrics.categories[section.category].stored += 1;
         } catch (error) {
           const errorType = error instanceof Error ? error.name : "unknown";
