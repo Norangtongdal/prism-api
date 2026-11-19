@@ -14,6 +14,7 @@ export type BriefingDraft = {
   body: string[];
   unconfirmed: string[];
   perspectives: BriefingPerspectiveDraft[];
+  concerns: string[];
   related_refs: number[];
 };
 
@@ -25,6 +26,9 @@ function text(value: unknown, max: number): value is string {
   return typeof value === "string" && value.trim().length > 0 && Array.from(value).length <= max;
 }
 
+// Same bound as perspective keywords: each concern is a short Korean noun phrase used as a chip.
+const CONCERN_MAX_CHARS = 32;
+
 function sentences(value: string): number {
   return (value.match(/[.!?。！？](?:["'”’)]*)/gu) ?? []).length;
 }
@@ -32,11 +36,12 @@ function sentences(value: string): number {
 export function validateBriefingDraft(value: unknown, sourceIds: number[], relatedIds: number[]): BriefingDraft | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).sort().join(",") !== "body,perspectives,related_refs,summary,unconfirmed") return null;
+  if (Object.keys(raw).sort().join(",") !== "body,concerns,perspectives,related_refs,summary,unconfirmed") return null;
   if (!text(raw.summary, 1000) || !Array.isArray(raw.body) || raw.body.length < 1 || raw.body.length > 8) return null;
   if (!raw.body.every(item => text(item, 600) && sentences(item) >= 1 && sentences(item) <= 2)) return null;
   if (!Array.isArray(raw.unconfirmed) || raw.unconfirmed.length > 10 || !raw.unconfirmed.every(item => text(item, 240))) return null;
   if (!Array.isArray(raw.perspectives) || raw.perspectives.length > 8) return null;
+  if (!Array.isArray(raw.concerns) || raw.concerns.length > 4 || !raw.concerns.every(item => text(item, CONCERN_MAX_CHARS))) return null;
   const sources = new Set(sourceIds);
   const perspectives: BriefingPerspectiveDraft[] = [];
   for (const item of raw.perspectives) {
@@ -58,7 +63,8 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   if (!related.every(id => Number.isSafeInteger(id) && relatedSet.has(id as number)) || new Set(related).size !== related.length) return null;
   return {
     summary: raw.summary.trim(), body: (raw.body as string[]).map(item => item.trim()),
-    unconfirmed: (raw.unconfirmed as string[]).map(item => item.trim()), perspectives, related_refs: related as number[],
+    unconfirmed: (raw.unconfirmed as string[]).map(item => item.trim()), perspectives,
+    concerns: [...new Set((raw.concerns as string[]).map(item => item.trim()))], related_refs: related as number[],
   };
 }
 
@@ -68,8 +74,10 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     const raw: unknown = JSON.parse(value);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const data = raw as Record<string, unknown>;
-    if (Object.keys(data).sort().join(",") !== "body,perspectives,related,unconfirmed"
-      || !Array.isArray(data.body) || data.body.length < 1 || data.body.length > 8
+    // Briefings cached before `concerns` existed stay valid and read as no concerns; no regeneration is needed.
+    const keys = Object.keys(data).sort().join(",");
+    if (keys !== "body,perspectives,related,unconfirmed" && keys !== "body,concerns,perspectives,related,unconfirmed") return null;
+    if (!Array.isArray(data.body) || data.body.length < 1 || data.body.length > 8
       || !data.body.every(item => text(item, 600) && sentences(item) >= 1 && sentences(item) <= 2)
       || !Array.isArray(data.unconfirmed) || data.unconfirmed.length > 10 || !data.unconfirmed.every(item => text(item, 240))
       || !Array.isArray(data.perspectives) || data.perspectives.length > 8
@@ -79,7 +87,8 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     if (!data.perspectives.every(item => cachedPerspective(item, allowedSources)) || !data.related.every(cachedArticle)
       || !data.related.every(item => allowedRelated.has(item.id) && !allowedSources.has(item.id))
       || new Set(data.related.map(item => item.id)).size !== data.related.length) return null;
-    return data as unknown as StoredBriefingData;
+    if (data.concerns !== undefined && (!Array.isArray(data.concerns) || data.concerns.length > 4 || !data.concerns.every(item => text(item, CONCERN_MAX_CHARS)))) return null;
+    return { ...data, concerns: (data.concerns as string[] | undefined) ?? [] } as unknown as StoredBriefingData;
   } catch { return null; }
 }
 
