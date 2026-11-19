@@ -58,7 +58,7 @@ GitHub Actions repeats these dependency, typecheck, and test checks without secr
 
 ## Endpoints
 
-`GET /health`, `GET /v1/categories`, `GET /v1/articles` (`category`, `q`, `sort`, `offset`), `GET /v1/articles/{id}`, `GET /v1/articles/{id}/perspectives`, `GET /v1/issues` (`offset`), `GET /v1/issues/{id}`, `GET /v1/home` (`category`, `sort`, `offset`, guest `since`), `POST /v1/me/home-view` (`snapshot_at`; authenticated), `POST /v1/auth/register`, `POST /v1/auth/login`, `POST /v1/auth/logout`, `GET/PUT /v1/me/interests`, `GET/PUT /v1/me/profile` (`nickname`; authenticated), `GET/PUT /v1/me/recommendation` (`personalization`; authenticated), `GET /v1/me/saved`, `POST/DELETE /v1/me/saved/{id}`, `GET/POST /v1/articles/{id}/comments`, and `GET/POST /v1/me/thoughts`. Authenticated routes require `Authorization: Bearer <token>`.
+`GET /health`, `GET /v1/categories`, `GET /v1/app/version` (`{latest}`; the non-secret `LATEST_APP_VERSION` var, `null` when unset), `GET /v1/articles` (`category`, `q`, `sort`, `offset`), `GET /v1/articles/{id}`, `GET /v1/articles/{id}/perspectives`, `GET /v1/issues` (`offset`), `GET /v1/issues/{id}`, `GET /v1/home` (`category`, `sort`, `offset`, guest `since`), `POST /v1/me/home-view` (`snapshot_at`; authenticated), `POST /v1/auth/register`, `POST /v1/auth/login`, `POST /v1/auth/logout`, `GET/PUT /v1/me/interests`, `GET/PUT /v1/me/profile` (`nickname`; authenticated), `GET/PUT /v1/me/recommendation` (`personalization`; authenticated), `GET /v1/me/saved`, `POST/DELETE /v1/me/saved/{id}`, `GET/POST /v1/articles/{id}/comments`, and `GET/POST /v1/me/thoughts`. Authenticated routes require `Authorization: Bearer <token>`.
 
 ## Issue archive, detail, and backfill (API DEC-013)
 
