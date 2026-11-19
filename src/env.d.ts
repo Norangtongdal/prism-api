@@ -10,6 +10,9 @@ declare namespace Cloudflare {
     // Unset, empty, or zero means unlimited: reservations skip the cap check.
     // Deliberately absent from wrangler.jsonc.
     SUMMARY_MONTHLY_CAP_MICROS?: string;
+    // Non-secret latest published app version (e.g. "0.2.6") returned by
+    // GET /v1/app/version. Operators bump it in wrangler.jsonc vars per release.
+    LATEST_APP_VERSION?: string;
     // Absent from wrangler.jsonc on purpose: the archive backfill trigger
     // stays inert in production even if the unregistered cron were added.
     // Local verification passes `--var PRISM_BACKFILL_LOCAL:1`.
