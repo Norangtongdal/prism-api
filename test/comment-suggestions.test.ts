@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
 import { env } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { m07Phrases, nextPhrases, suggestionQuestions } from "../src/adapters/comments_ai";
+import { m07Phrases, nextPhrases } from "../src/adapters/comments_ai";
 import type { Env } from "../src/types";
 import worker from "../src/index";
 import { initializeSchema } from "./setup-db";
@@ -79,7 +79,7 @@ describe("comment suggestions", () => {
     expect(sent.response_format.json_schema.schema.required).toEqual(["questions", "phrases", "m07"]);
   });
 
-  it("falls back to the generic copy with fallback true when the provider fails", async () => {
+  it("returns no questions and generic connectors and M07 with fallback true when the provider fails", async () => {
     env.OPENROUTER_API_KEY = "test-key";
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const articleId = await articleForIssue(`제안 실패 ${crypto.randomUUID()}`);
@@ -88,8 +88,28 @@ describe("comment suggestions", () => {
     const response = await suggest(articleId);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      ok: true, questions: suggestionQuestions(), phrases: nextPhrases(), m07: m07Phrases(), fallback: true,
+      ok: true, questions: [], phrases: ["왜냐하면", "다만", "만약"], m07: m07Phrases(), fallback: true,
     });
+  });
+
+  it("does not cache a failed result, so the next request calls the provider again", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const title = `제안 재시도 ${crypto.randomUUID()}`;
+    const articleId = await articleForIssue(title);
+
+    // First attempt: no provider key, so the request fails without a provider call.
+    const failed = await suggest(articleId);
+    expect(await failed.json()).toMatchObject({ questions: [], fallback: true });
+
+    // Second attempt on the same issue: the provider now succeeds and must be called.
+    env.OPENROUTER_API_KEY = "test-key";
+    const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json({
+      model: env.OPENROUTER_MODEL, usage: { cost: 0.0001 }, choices: [{ message: { content: JSON.stringify(aiOutput) } }],
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const retried = await suggest(await articleForIssue(title));
+    expect(await retried.json()).toEqual({ ok: true, ...aiOutput, fallback: false });
+    expect(fetchMock).toHaveBeenCalled();
   });
 
   it("rejects a provider reply with the wrong phrase count and uses the fallback", async () => {
@@ -102,6 +122,6 @@ describe("comment suggestions", () => {
     })));
 
     const response = await suggest(articleId);
-    expect(await response.json()).toMatchObject({ fallback: true, phrases: nextPhrases() });
+    expect(await response.json()).toMatchObject({ questions: [], fallback: true, phrases: nextPhrases() });
   });
 });
