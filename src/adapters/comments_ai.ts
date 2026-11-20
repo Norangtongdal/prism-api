@@ -22,12 +22,9 @@ export function tonedRewrite(body: string): string {
   return body.replace(/바보/g, "어리석은").replace(/멍청/g, "미숙한");
 }
 
-export function suggestionQuestions(): string[] {
-  return ["통행 제한, 누구에게 어떤 변화가 생길까요?", "대기질 개선을 위해 무엇이 먼저 필요할까요?"];
-}
-
+// Generic connectors only: topic words would leak one issue's sample into every issue's fallback.
 export function nextPhrases(): string[] {
-  return ["왜냐하면", "다만", "만약", "그래서", "혹시", "버스 배차", "대기질", "주변 도로"];
+  return ["왜냐하면", "다만", "만약"];
 }
 
 export function m07Phrases(): { label: string; text: string }[] {
@@ -148,9 +145,11 @@ export async function aiRewriteOpenRouter(env: Env, body: string): Promise<{ ok:
 }
 
 // One AI request returns the issue-specific questions, connector phrases, and M07
-// starters together. Any provider failure yields the generic fallback copy with
-// fallback: true; the cache key is versioned so entries from the question-only
-// contract are never served as complete suggestions.
+// starters together. Only a successful AI result is cached. A provider failure,
+// invalid output, or exhausted budget returns the generic fallback (no questions,
+// generic connectors and M07 copy, fallback: true) and is NOT cached, so the next
+// request calls the provider again. The cache key is versioned so entries from the
+// question-only contract are never served as complete suggestions.
 export type CommentSuggestions = { ok: true; questions: string[]; phrases: string[]; m07: { label: string; text: string }[]; fallback: boolean };
 
 export async function aiSuggestionsOpenRouter(env: Env, issueContext: string): Promise<CommentSuggestions> {
@@ -168,7 +167,5 @@ export async function aiSuggestionsOpenRouter(env: Env, issueContext: string): P
       return result;
     }
   }
-  const result: CommentSuggestions = { ok: true, questions: suggestionQuestions(), phrases: nextPhrases(), m07: m07Phrases(), fallback: true };
-  await storeCache(env.DB, key, "suggestions", result, now);
-  return result;
+  return { ok: true, questions: [], phrases: nextPhrases(), m07: m07Phrases(), fallback: true };
 }
