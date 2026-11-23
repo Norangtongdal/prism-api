@@ -13,7 +13,7 @@ updated: 2026-11-23
 - dashboard, 신고 종결, 사용자 검색·정지, 크롤 이슈 숨김/pin/briefing 재생성, 팀 이슈 draft/publish/delete, 공지 API, append-only audit log를 구현했다. README에 전체 계약과 prism-admin 연동 표를 작성했다.
 - prism-app 0.3.0의 알 수 없는 403 코드는 일반 오류로 처리되며 새 JSON 필드를 거부하지 않는다. prism-app은 변경하지 않는다.
 - `npm run typecheck`, `npm test`(21 files, 202 tests), `git diff --check` 통과.
-- 로컬 커밋 `10e1a439e1e4623e776d6d7affee0d74c46b6fff` 완료.
+- 로컬 커밋 `10e1a439e1e4623e776d6d7affee0d74c46b6fff`, `b0085e387dfb8b5b06758d2fb3fa2462dcd1caed` 완료.
 
 ### Blockers
 - None for local implementation.
