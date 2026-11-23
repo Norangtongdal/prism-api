@@ -6,6 +6,23 @@ updated: 2026-11-23
 
 # Progress
 
+## 2026-11-23 — 관리자 기능 운영 반영
+
+### Completed
+- `feat/admin-extended`를 `develop`에 fast-forward 통합하고 `npm run typecheck`, `npm test` 통과(21 files, 202 tests) 후 `origin/develop`에 push했다.
+- 원격 migration 사전 목록에 `0024_admin_extended.sql`만 pending이었고, 승인된 0024 적용 후 목록에서 pending migration이 없음을 확인했다.
+- `prism-api` Worker version `a7838857-9478-4b5e-96fa-f7490216a9e7` 배포 및 공개 smoke 완료.
+
+### Blockers
+- 인증된 dashboard smoke는 보호된 로컬 token file을 찾지 못해 생략했다. secret 값은 읽거나 출력하지 않았다.
+
+### Notes
+- `/health` 200, `/v1/notices` 200과 `{"items":[]}`, 토큰 없는 `/admin/api/dashboard` 401, `/v1/home` 20 items를 확인했다.
+- `LATEST_APP_VERSION`는 `0.3.0` 유지. 0024 migration 이외의 D1 데이터 변경은 없으며 prism-app/prism-admin은 수정하지 않았다.
+
+### Next
+- prism-admin과 prism-app의 API·공지 연동은 별도 세션에서 진행한다.
+
 ## 2026-11-23 — 관리자 기능 확장
 
 ### Completed

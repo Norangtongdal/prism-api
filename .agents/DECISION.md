@@ -19,7 +19,7 @@ updated: 2026-11-23
 기존 `ADMIN_TOKEN` Bearer 인증 아래 `/admin/api` JSON 계약을 확장한다. 오늘 지표는 Asia/Seoul 자정 경계, AI 비용은 기존 UTC 월 `summary_budget` 원장을 사용한다. 스케줄 실행 결과는 최근 100건으로 제한해 저장하며, 저장 실패는 크론 결과에 영향을 주지 않는다. 신고는 `processed|rejected`와 고정 actor `ADMIN`으로 종결한다. 정지된 계정의 UGC 쓰기는 `403 user_suspended`로 거부한다. 크롤 이슈 숨김·pin 메타데이터는 stable `issue_id`로 별도 보관하고 pin은 최대 3개, position 순서로 노출한다. 브리핑 재생성은 briefing cache를 지우고 기존 hourly summary 경로의 해당 backoff 행을 삭제한다. 새 팀 이슈는 비공개 draft가 기본이며 기존 행은 게시 상태로 마이그레이션한다. 공지사항은 API에서 공개 게시물만 newest-first로 반환한다. 모든 관리 작업 기록은 append-only이고 actor는 항상 `ADMIN`이다.
 
 ### Consequences
-새 원격 migration `0024_admin_extended.sql` 적용이 필요하다. 앱은 이번 prism-api 작업에서 변경하지 않는다. 새 공지 API를 앱에서 가져오고 렌더링하려면 별도 prism-app 변경과 릴리스가 필요하다. API 구현은 로컬 브랜치에서만 수행하며 원격 DB, secret, 배포를 변경하지 않는다.
+새 원격 migration `0024_admin_extended.sql` 적용이 필요하며, 사용자 승인에 따라 2026-11-23 원격 D1에 적용하고 Worker version `a7838857-9478-4b5e-96fa-f7490216a9e7`을 배포했다. 앱은 이번 prism-api 작업에서 변경하지 않는다. 새 공지 API를 앱에서 가져오고 렌더링하려면 별도 prism-app 변경과 릴리스가 필요하다.
 
 ### Alternatives
 운영자별 계정·actor, 크롤 이슈 자체의 정체성/생성 의미 변경, UI를 prism-api에 포함하는 방식은 사용자가 정한 scope와 맞지 않아 제외한다. 재생성 전용 AI 실행 경로는 새 비용/백오프 정책을 만들므로 기존 hourly 경로 재사용을 선택했다.
