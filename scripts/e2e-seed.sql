@@ -5,7 +5,7 @@ VALUES
   (91002,'e2e-two@local.invalid','mock-hash',1,'E2E 둘',1,'e2e-device-00000002');
 INSERT OR IGNORE INTO articles(id,url,title,provider,category,published_at,fetched_at,image_url,summary,summary_model)
 VALUES
-  (91101,'https://e2e.local/photo','사진 있는 테스트 이슈 자료','E2E','사회','2026-11-24',1,'https://example.org/e2e.jpg',NULL,NULL),
+  (91101,'https://e2e.local/photo','사진 있는 테스트 이슈 자료','E2E','사회','2026-11-24',1,'https://img1.daumcdn.net/thumb/S1200x630/?fname=https://t1.daumcdn.net/news/202611/19/hani/20261119222125521fagf.jpg',NULL,NULL),
   (91102,'https://e2e.local/no-photo','사진 없는 테스트 이슈 자료','E2E','사회','2026-11-24',1,NULL,NULL,NULL),
   (91103,'https://e2e.local/no-summary','관점 요약 없는 테스트 자료','E2E','사회','2026-11-24',1,NULL,NULL,NULL),
   (91104,'https://e2e.local/many-comments','의견 지도 테스트 자료','E2E','사회','2026-11-24',1,NULL,NULL,NULL),
