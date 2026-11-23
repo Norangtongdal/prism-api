@@ -4,6 +4,25 @@ created: 2026-10-27
 updated: 2026-11-23
 ---
 
+## DEC-261123-admin-team-issues-c159 — 관리자 API와 영구 팀 이슈 저장소를 분리한다
+
+- **Date**: 2026-11-23
+- **Status**: Active
+
+### Context
+[Fact] 크롤 이슈는 시간 세대 교체와 archive 생명주기를 따르며, 댓글 공개 목록과 Opinion Map은 별도 조회 경로를 사용한다. 별도 관리 UI는 `prism-admin` Worker(`aprism.bdev.io`)에서 만들며 Service Binding으로 API를 호출하기로 했다.
+[Fact] 기존 앱은 `/v1/issues`, `/v1/issues/:id`, `/v1/home`에서 기존 `Issue`/`HomeIssue` 필드를 소비한다.
+[Fact] 사용자는 이미지 attribution을 앱이 아닌 API에만 두기로 선택했다: "API에만 두기". 현재 앱은 이 필드를 표시하지 않는다.
+
+### Decision
+팀 이슈는 `team_issues`와 `team_issue_sources`에 영구 저장하고 기존 공개 응답에 additive 방식으로 투영한다. 크롤 generation/archive에서는 분리하며 크롤 이슈 ID 할당 시 팀 이슈 ID를 예약한다. 관리자 JSON API는 Worker secret `ADMIN_TOKEN`의 Bearer 값을 constant-time 비교한다. secret 미설정 시 관리자 경로는 404로 비활성화한다. 댓글 숨김은 복구 가능한 `admin_hidden_at`을 사용하고 공개 댓글 목록·답글·카운트·Opinion Map에서 제외한다. prism-api는 관리자 HTML을 제공하지 않고 CORS 허용 목록을 변경하지 않는다. 이미지 attribution은 API 데이터에 보존·반환하되 prism-app에서는 표시하지 않는다.
+
+### Consequences
+새 마이그레이션 적용, Worker secret 설정, 배포가 필요하다. 팀 이슈 본문·출처·이미지 attribution·생각 칩은 기존 이슈 응답에 추가 필드와 Briefing body로 제공된다. source 기사에는 공개 API의 기존 Article 필드도 유지한다.
+
+### Alternatives
+크롤 generation/archive 테이블에 팀 이슈를 섞는 방법은 크론 교체/보관 의미를 변경하므로 선택하지 않았다. 관리자 HTML을 prism-api에 함께 제공하는 방법은 별도 `prism-admin` Worker로 분리하라는 사용자 결정을 따르지 않으므로 제외했다.
+
 ## DEC-261123-daum-research-window-a695 — 연구 허가 기간에 한해 Daum 기사 robots 제한을 우회한다
 
 - **Date**: 2026-11-23

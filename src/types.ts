@@ -1,7 +1,7 @@
 export const CATEGORIES = ["정치", "사회", "경제", "국제", "환경", "과학·기술", "교육", "문화"] as const;
 export type Category = typeof CATEGORIES[number];
 export type Env = Cloudflare.Env;
-export type Article = { id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null };
+export type Article = { id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null; attribution?: string };
 // Derived AI rewrite (DEC-261116-article-rewrite-pipeline-4a7e): the report is
 // generated from the 10%-removed copy, the body from report + cleaned original.
 // The crawled `body` itself is never part of a public response.
@@ -21,6 +21,11 @@ export type HomeIssue = {
   comment_count: number;
   recommendation_interest: Category | null;
   articles: Article[];
+  kind?: "team";
+  body?: string;
+  image_url?: string | null;
+  image_attribution?: string | null;
+  thought_chips?: { important: string[]; opposing_concerns: string[] };
 };
 export type HomeFeed = {
   items: HomeIssue[];

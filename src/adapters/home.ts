@@ -1,4 +1,5 @@
 import type { Article, Category, HomeFeed, HomeIssue } from "../types";
+import { listTeamIssues } from "./admin";
 
 const HOME_PAGE_SIZE = 20;
 
@@ -52,11 +53,33 @@ export async function homeFeed(
   // ordering and the interest reason. `추천순`/`최신순` themselves are untouched:
   // with personalization off, 추천순 falls back to the plain recency order.
   const personalizedSort = sort === "recommended" && personalized;
-  const count = await countNewIssues(db, lastHomeViewAt);
+  const [count, teamIssues] = await Promise.all([
+    countNewIssues(db, lastHomeViewAt),
+    offset === 0 ? listTeamIssues(db) : Promise.resolve([]),
+  ]);
   const rows = await fetchHomePage(db, userId, category, personalizedSort, offset);
   // The reason depends on the personalization setting, not on the sort: `최신순`
   // still labels an interest-matched issue, but opting out removes the reason.
   const issues = groupHomeRows(rows, matchedInterests, personalized);
+  for (const team of teamIssues) {
+    if (category && team.category !== category) continue;
+    const commentCount = await db.prepare("SELECT COUNT(*) AS count FROM comments WHERE issue_id=? AND deleted_at IS NULL AND admin_hidden_at IS NULL")
+      .bind(team.id).first<CountRow>();
+    issues.push({
+      id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
+      summary: team.summary, ai_generated: false, summary_model: null, comment_count: commentCount?.count ?? 0,
+      recommendation_interest: personalized && matchedInterests.includes(team.category) ? team.category : null,
+      articles: team.sources.map(source => ({
+        id: source.article_id, url: source.url, title: source.title, provider: source.provider,
+        category: team.category, published_at: source.published_at, summary: null,
+        ai_generated: false, summary_model: null, attribution: source.attribution,
+      })),
+      kind: "team", body: team.body, image_url: team.image_url,
+      image_attribution: team.image_attribution, thought_chips: team.thought_chips,
+    });
+  }
+  issues.sort((a, b) => (personalizedSort ? Number(b.recommendation_interest !== null) - Number(a.recommendation_interest !== null) : 0)
+    || b.updated_at - a.updated_at || b.id - a.id);
   const hasMore = issues.length > HOME_PAGE_SIZE;
   return {
     items: issues.slice(0, HOME_PAGE_SIZE),
@@ -76,6 +99,8 @@ export async function countNewIssues(db: D1Database, since: number | null): Prom
     UNION ALL
     SELECT a.updated_at FROM archived_issues a WHERE NOT EXISTS(SELECT 1 FROM issue_generation_state s
       JOIN issue_generation_issues c ON c.generation_id=s.generation_id WHERE s.singleton=1 AND c.issue_id=a.issue_id)
+    UNION ALL
+    SELECT team.updated_at FROM team_issues team
   ) pool WHERE pool.updated_at>?`).bind(since).first<CountRow>();
   return row?.count ?? 0;
 }
@@ -123,7 +148,7 @@ async function fetchHomePage(
     SELECT selected.*,
       article.id article_id,article.url,article.title,article.provider,article.category,
       article.published_at,article.summary article_summary,article.summary_model article_model,
-      (SELECT COUNT(*) FROM comments comment WHERE comment.article_id IN
+      (SELECT COUNT(*) FROM comments comment WHERE comment.admin_hidden_at IS NULL AND comment.deleted_at IS NULL AND comment.article_id IN
         (SELECT link.article_id FROM issue_generation_articles link
           WHERE link.generation_id=(SELECT generation_id FROM active) AND link.cluster_key=selected.cluster_key AND selected.live=1
          UNION ALL SELECT link.article_id FROM archived_issue_articles link

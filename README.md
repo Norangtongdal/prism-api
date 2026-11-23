@@ -62,6 +62,53 @@ GitHub Actions repeats these dependency, typecheck, and test checks without secr
 
 `GET /health`, `GET /v1/categories`, `GET /v1/app/version` (`{latest}`; the non-secret `LATEST_APP_VERSION` var, `null` when unset), `GET /v1/articles` (`category`, `q`, `sort`, `offset`), `GET /v1/articles/{id}`, `GET /v1/articles/{id}/perspectives`, `GET /v1/issues` (`offset`), `GET /v1/issues/{id}`, `GET /v1/home` (`category`, `sort`, `offset`, guest `since`), `POST /v1/me/home-view` (`snapshot_at`; authenticated), `POST /v1/auth/register`, `POST /v1/auth/login`, `POST /v1/auth/logout`, `GET/PUT /v1/me/interests`, `GET/PUT /v1/me/profile` (`nickname`; authenticated), `GET/PUT /v1/me/recommendation` (`personalization`; authenticated), `GET /v1/me/saved`, `POST/DELETE /v1/me/saved/{id}`, `GET/POST /v1/articles/{id}/comments`, and `GET/POST /v1/me/thoughts`. Authenticated routes require `Authorization: Bearer <token>`.
 
+## Admin API — prism-admin Service Binding
+
+The separate `prism-admin` Worker at `aprism.bdev.io` calls these JSON routes over a Cloudflare Service Binding and sends `Authorization: Bearer <ADMIN_TOKEN>`. Set `ADMIN_TOKEN` only as a Worker secret (`npx wrangler secret put ADMIN_TOKEN`); it is deliberately absent from `wrangler.jsonc` vars. The API compares bearer tokens in constant time. If the secret is unset, every admin route returns `404 {"error":"not_found"}`; a missing or invalid bearer with the secret configured returns `401 {"error":"unauthorized"}`. The admin routes do not require a CORS allowlist entry; do not add `aprism.bdev.io` to `PRISM_CORS_ORIGIN`.
+
+Team issues live in `team_issues`/`team_issue_sources` and are not part of crawler generation or archive pruning. Their source links are represented as existing Article records (without crawled body text) and are returned in the normal issue/feed `articles` list. Public issue/detail and home-feed responses additionally include `kind:"team"`, `body`, `image_attribution`, and `thought_chips`; `briefing.body` carries the hand-written body for clients already consuming the structured briefing. Team issue IDs are allocated above IDs in the active/archive crawler pools and are reserved by later crawler ID allocation.
+
+Issue request JSON (POST and full-replacement PUT):
+
+```json
+{
+  "category": "사회",
+  "title": "운영 등록 이슈",
+  "summary": "요약",
+  "body": "본문",
+  "image_url": "https://example.org/image.jpg",
+  "image_attribution": "공공누리 제1유형, 기관 제공",
+  "thought_chips": {
+    "important": ["중요하게 보는 점"],
+    "opposing_concerns": ["다른 입장의 우려"]
+  },
+  "sources": [{
+    "provider": "기관명",
+    "title": "자료 제목",
+    "published_at": "2026-11-23T09:00:00Z",
+    "url": "https://example.org/source",
+    "attribution": "기관명, 자료 제목, 2026-11-23"
+  }]
+}
+```
+
+Validation: category must be one of the eight API categories; title ≤160, summary ≤1000, body ≤32,000 Unicode code points; `image_url` is null or credential-free HTTP(S) URL ≤2048 chars and image attribution is null or ≤240 chars, and those two image fields must be both null or both supplied. `thought_chips` has exactly `important` and `opposing_concerns`, each up to 8 non-empty strings of ≤120 chars. Provide 1–8 sources; provider ≤80, title ≤300, parseable `published_at` (≤64 chars), credential-free HTTP(S) URL ≤2048, attribution ≤240. Duplicate source URLs in one issue are rejected. Invalid JSON/fields return `400 {"error":"invalid_input"}`.
+
+| Method | Path | Request | Success response | Errors |
+| --- | --- | --- | --- | --- |
+| GET | `/admin/api/comments?status=recent&limit=50&offset=0` | `status` is `recent` (default) or `reported`; limit 1–100 (default 50); offset 0–10,000 (default 0) | `200 {"items":[{"id":1,"issue_id":2,"article_id":3,"parent_id":null,"author_id":4,"body":"...","created_at":123,"deleted_at":null,"admin_hidden_at":null,"reports":[{"reason":"스팸·광고","note":null,"created_at":124}]}]}` | `400 invalid_input`; `401 unauthorized`; `404 not_found` when secret absent |
+| POST | `/admin/api/comments/{id}/hide` | No body | `200 {"status":"ok","hidden":true}` | `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/comments/{id}/unhide` | No body | `200 {"status":"ok","hidden":false}` | `401 unauthorized`; `404 not_found` |
+| DELETE | `/admin/api/comments/{id}` | No body; physically removes comments without replies, otherwise tombstones them | `200 {"status":"ok"}` | `401 unauthorized`; `404 not_found` |
+| GET | `/admin/api/issues` | No body | `200 {"items":[TeamIssue]}`; newest updated first | `401 unauthorized`; `404 not_found` when secret absent |
+| POST | `/admin/api/issues` | Full TeamIssue request JSON above | `201 {"item":TeamIssue}`; item adds integer `id`, `created_at`, `updated_at`; each source response adds integer `article_id` | `400 invalid_input`; `401 unauthorized`; `404 not_found` when secret absent |
+| GET | `/admin/api/issues/{id}` | No body | `200 {"item":TeamIssue}` | `401 unauthorized`; `404 not_found` |
+| PUT | `/admin/api/issues/{id}` | Full TeamIssue request JSON above (not a partial patch) | `200 {"item":TeamIssue}`; item adds integer `id`, `created_at`, `updated_at`; each source response adds integer `article_id` | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+
+Hidden comments remain visible to administrators with `admin_hidden_at` set, but are omitted from public comment/reply lists, visible counts and Opinion Map input. `unhide` is reversible until the comment is deleted. The routes return JSON only; no admin HTML is served by prism-api.
+
+Go-live requires (in order): set `ADMIN_TOKEN` as a Worker secret; with explicit approval, apply pending D1 migrations (`npx wrangler d1 migrations apply prism-api --remote`); deploy the Worker (`npx wrangler deploy`). The migration and secret/deploy have not been applied as part of the local implementation.
+
 ## Issue archive, detail, and backfill (API DEC-013)
 
 Issues older than the 48h clustering window persist in `archived_issues`/`archived_issue_articles` (migrations `0016_issue_archive.sql`, `0017_backfill_state.sql`). The hourly generation swap retires the previous generation verbatim (summary, `summary_model`, `briefing_data` carried per DEC-004) before the cascade delete; a cluster key that re-forms returns to the same `issue_id` and removes its archive row, so an issue id lives in at most one pool. Same-source re-formation reuses the archived cached summary; changed source sets go back to NULL and the existing hourly summarizer regenerates them under the unchanged ledger, 4-per-hour and retry semantics (`issueTargets` reads both pools). Reads join the live generation with the archive (live ids take precedence): `GET /v1/issues` accepts `offset` (cap 10,000) and pages by issue — a page holds at most 150 issues and never splits one across pages — and `GET /v1/issues/{id}` returns one issue including its parsed `briefing` (public scope unchanged: no article `body` field). Each issue also carries `updates: [{at, source_count}]`, the source-add history grouped by crawl hour (`articles.fetched_at`), newest first and capped at 10; it is derived with no new migration and no generated text (MVP 4-6 업데이트 이력). `/v1/home`, `/v1/articles`, and `/v1/issues` accept offsets up to 10,000; backfilled timestamps predate a recent view, so they never inflate the new-issue badge.

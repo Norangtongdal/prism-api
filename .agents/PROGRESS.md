@@ -6,6 +6,23 @@ updated: 2026-11-23
 
 # Progress
 
+## 2026-11-23 — 관리자 API 및 팀 이슈 등록
+
+### Completed
+- `feat/admin-tools`에서 Worker secret `ADMIN_TOKEN`으로 보호하는 관리자 JSON API, 댓글 운영 기능, 영구 팀 이슈 CRUD 및 공개 feed/detail 투영을 구현했다.
+- `0023_admin_tools.sql`과 회귀 테스트를 추가했다. 관리자 HTML은 별도 `prism-admin` Worker 소유이며 prism-api CORS는 변경하지 않았다.
+- `npm run typecheck`와 `npm test` 통과(21 files, 195 tests). 원격 작업은 하지 않았다.
+
+### Blockers
+- None
+
+### Notes
+- 팀 이슈는 크롤 generation/archive와 분리하고 크롤러 ID 할당에서 ID를 예약한다.
+- 사용자는 이미지 attribution을 API에만 두기로 결정했다("API에만 두기"). prism-app은 변경하지 않는다.
+
+### Next
+- prism-app 호환성을 확인하고 관리자 기능과 `fix/change-note-haeyo`를 develop에 통합·검증·push한 뒤, 승인된 secret/migration/deploy/smoke 절차를 완료한다.
+
 ## 2026-11-23 — `invalid_response` 단계 진단 로그
 
 ### Completed

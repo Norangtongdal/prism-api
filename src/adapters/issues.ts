@@ -2,6 +2,7 @@ import { clusterArticles, ISSUE_WINDOW_SECONDS, MAX_CLUSTER_INPUTS, type Cluster
 import { assignIssueIds, type ExistingIssueIdentity } from "../core/issue-identities";
 import { parseCachedBriefing } from "../core/briefing";
 import type { Article, BriefingData } from "../types";
+import { listTeamIssues, getTeamIssue, type TeamIssue } from "./admin";
 
 const MAX_D1_BATCH_STATEMENTS = 90;
 // Per-page cap on issues returned by listIssues; offset walks the pool back.
@@ -25,6 +26,10 @@ export type PublicIssue = {
   image_url: string | null;
   // 4-6 변경 내용: one AI sentence for the latest update, or null (omitted).
   change_note: string | null;
+  kind?: "team";
+  body?: string;
+  image_attribution?: string | null;
+  thought_chips?: { important: string[]; opposing_concerns: string[] };
 };
 
 /// The issue's representative photo is the image of its earliest-published article that has a
@@ -116,14 +121,15 @@ export async function rebuildIssueClusters(db: D1Database, nowSeconds: number): 
 // generation, so a cluster key present in both keeps the live id. `live`
 // marks the current generation for callers that must not touch live issues.
 export async function issueIdentities(db: D1Database): Promise<ExistingIssueIdentity[]> {
-  const [archived, live] = await Promise.all([
+  const [archived, live, team] = await Promise.all([
     db.prepare("SELECT cluster_key,issue_id FROM archived_issues").all<ExistingIssueIdentity>(),
     db.prepare(`SELECT i.cluster_key,i.issue_id FROM issue_generation_state state
       JOIN issue_generation_issues i ON i.generation_id=state.generation_id WHERE state.singleton=1`)
       .all<ExistingIssueIdentity>(),
+    db.prepare("SELECT 'team:' || id AS cluster_key,id AS issue_id FROM team_issues").all<ExistingIssueIdentity>(),
   ]);
   for (const identity of live.results) identity.live = true;
-  return [...archived.results, ...live.results];
+  return [...archived.results, ...live.results, ...team.results];
 }
 
 // DEC-004: an archived issue re-formed with an unchanged source set keeps its
@@ -176,7 +182,8 @@ export async function issueIdForArticle(db: D1Database, articleId: number): Prom
       JOIN issue_generation_issues i ON i.generation_id=iga.generation_id AND i.cluster_key=iga.cluster_key
       JOIN issue_generation_state state ON i.generation_id=state.generation_id
       WHERE state.singleton=1 AND iga.article_id=?
-  ) LIMIT 1`).bind(articleId, articleId, articleId).first<{ issue_id: number }>();
+    UNION ALL SELECT issue_id FROM team_issue_sources WHERE article_id=?
+  ) LIMIT 1`).bind(articleId, articleId, articleId, articleId).first<{ issue_id: number }>();
   return row?.issue_id ?? null;
 }
 
@@ -190,7 +197,8 @@ export async function anchorArticleForIssue(db: D1Database, issueId: number): Pr
         WHERE state.singleton=1 AND i.issue_id=?
     UNION ALL SELECT article_id FROM archived_issue_articles WHERE issue_id=?
     UNION ALL SELECT article_id FROM issue_articles WHERE issue_id=?
-  ) ORDER BY article_id LIMIT 1`).bind(issueId, issueId, issueId).first<{ article_id: number }>();
+    UNION ALL SELECT article_id FROM team_issue_sources WHERE issue_id=?
+  ) ORDER BY article_id LIMIT 1`).bind(issueId, issueId, issueId, issueId).first<{ article_id: number }>();
   return row?.article_id ?? null;
 }
 
@@ -206,7 +214,8 @@ export async function issuePoolHeader(db: D1Database, issueId: number): Promise<
         JOIN issue_generation_state state ON i.generation_id=state.generation_id
         WHERE state.singleton=1 AND i.issue_id=selected.issue_id) +
       (SELECT COUNT(*) FROM archived_issue_articles WHERE issue_id=selected.issue_id) +
-      (SELECT COUNT(*) FROM issue_articles WHERE issue_id=selected.issue_id) source_count
+      (SELECT COUNT(*) FROM issue_articles WHERE issue_id=selected.issue_id) +
+      (SELECT COUNT(*) FROM team_issue_sources WHERE issue_id=selected.issue_id) source_count
     FROM (
       SELECT 2 live,i.issue_id,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at
         FROM issue_generation_issues i JOIN issue_generation_state state ON i.generation_id=state.generation_id
@@ -214,8 +223,10 @@ export async function issuePoolHeader(db: D1Database, issueId: number): Promise<
       UNION ALL
       SELECT 1,a.issue_id,a.title,a.category,a.updated_at FROM archived_issues a WHERE a.issue_id=?
       UNION ALL
+      SELECT 3,t.id,t.title,t.category,t.updated_at FROM team_issues t WHERE t.id=?
+      UNION ALL
       SELECT 0,i2.id,i2.title,i2.category,i2.updated_at FROM issues i2 WHERE i2.id=?
-    ) selected ORDER BY live DESC LIMIT 1`).bind(issueId, issueId, issueId).first<IssueHeaderRow>();
+    ) selected ORDER BY live DESC LIMIT 1`).bind(issueId, issueId, issueId, issueId).first<IssueHeaderRow>();
   return row ?? null;
 }
 
@@ -315,7 +326,7 @@ const ISSUE_POOL_SQL = `WITH active AS (SELECT generation_id FROM issue_generati
   )`;
 
 const ISSUE_ROW_SQL = `
-    (SELECT COUNT(*) FROM comments c WHERE c.issue_id=selected.issue_id AND c.deleted_at IS NULL) issue_comment_count,
+    (SELECT COUNT(*) FROM comments c WHERE c.issue_id=selected.issue_id AND c.deleted_at IS NULL AND c.admin_hidden_at IS NULL) issue_comment_count,
     (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=selected.issue_category
       AND related.body IS NOT NULL AND related.id NOT IN
         (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM active) AND cluster_key=selected.cluster_key
@@ -333,7 +344,12 @@ export async function listIssues(db: D1Database, offset: number): Promise<Public
     selected AS (SELECT * FROM pool ORDER BY issue_updated_at DESC,issue_id DESC LIMIT ${ISSUES_PAGE_LIMIT} OFFSET ?)
     SELECT selected.*,${ISSUE_ROW_SQL}
     ORDER BY selected.issue_updated_at DESC,selected.issue_id DESC,a.id ASC`).bind(offset).all<IssueRow>();
-  return hydrateIssues(rows.results);
+  const teamIssues = offset === 0
+    ? await Promise.all((await listTeamIssues(db)).map(team => teamPublicIssue(db, team)))
+    : [];
+  return [...hydrateIssues(rows.results), ...teamIssues]
+    .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id)
+    .slice(0, ISSUES_PAGE_LIMIT);
 }
 
 export async function getIssue(db: D1Database, issueId: number): Promise<PublicIssue | null> {
@@ -342,7 +358,35 @@ export async function getIssue(db: D1Database, issueId: number): Promise<PublicI
     SELECT selected.*,${ISSUE_ROW_SQL}
     ORDER BY selected.issue_updated_at DESC,selected.issue_id DESC,a.id ASC`).bind(issueId).all<IssueRow>();
   const issues = hydrateIssues(rows.results);
-  return issues.length === 1 ? issues[0] : null;
+  if (issues.length === 1) return issues[0];
+  const teamIssue = await getTeamIssue(db, issueId);
+  return teamIssue ? teamPublicIssue(db, teamIssue) : null;
+}
+
+async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicIssue> {
+  const count = await db.prepare("SELECT COUNT(*) AS count FROM comments WHERE issue_id=? AND deleted_at IS NULL AND admin_hidden_at IS NULL")
+    .bind(team.id).first<{ count: number }>();
+  const articles: Article[] = team.sources.map(source => ({
+    id: source.article_id,
+    url: source.url, title: source.title, provider: source.provider, category: team.category,
+    published_at: source.published_at, summary: null, ai_generated: false,
+    summary_model: null, attribution: source.attribution,
+  }));
+  return {
+    id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
+    summary: team.summary, ai_generated: false, summary_model: null, comment_count: count?.count ?? 0,
+    recommendation_interest: null, articles, briefing: {
+      body: team.body.split(/\n+/u).map(line => line.trim()).filter(Boolean),
+      unconfirmed: [],
+      perspectives: team.thought_chips.important.map(keyword => ({
+        name: "중요하게 보는 점", keyword, claim: keyword, evidence: team.summary,
+        alternative: null, source_ref: team.sources[0].article_id,
+      })),
+      concerns: team.thought_chips.opposing_concerns, related: [],
+    },
+    updates: [], image_url: team.image_url, change_note: null, kind: "team",
+    body: team.body, image_attribution: team.image_attribution, thought_chips: team.thought_chips,
+  };
 }
 
 function hydrateIssues(rows: IssueRow[]): PublicIssue[] {

@@ -42,10 +42,10 @@ export async function listComments(
   const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
-      (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL) reply_count
+      (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL AND r.admin_hidden_at IS NULL) reply_count
     FROM comments c JOIN users u ON u.id=c.user_id
     WHERE (c.issue_id=? OR c.article_id IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) AND cluster_key=(SELECT cluster_key FROM issue_generation_issues WHERE issue_id=? AND generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) LIMIT 1)))
-    AND c.parent_id IS NULL`)
+    AND c.parent_id IS NULL AND c.admin_hidden_at IS NULL`)
     .bind(viewerId ?? -1, issueId, issueId).all<any>();
   let comments = rows.results.map(row => toComment(row, viewerId, blockedIds));
   if (sort === "reactions") {
@@ -72,7 +72,7 @@ export async function getReplies(db: D1Database, parentId: number, viewerId: num
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       0 reply_count
     FROM comments c JOIN users u ON u.id=c.user_id
-    WHERE c.parent_id=?
+    WHERE c.parent_id=? AND c.admin_hidden_at IS NULL
     ORDER BY c.created_at ASC, c.id ASC`).bind(viewerId ?? -1, parentId).all<any>();
   // Oldest-first is the MVP reply order (5-6): the inline view takes the first two.
   let replies = rows.results.map(row => toComment(row, viewerId, blockedIds));
@@ -205,9 +205,9 @@ export async function unblockUser(db: D1Database, userId: number, targetId: numb
 
 export async function profileStats(db: D1Database, userId: number, issueId: number): Promise<{ nickname: string; commentCount: number; reactionCount: number; issueCommentCount: number; lastActive: number }> {
   const user = await db.prepare("SELECT nickname,created_at FROM users WHERE id=?").bind(userId).first<{ nickname: string | null; created_at: number }>();
-  const commentCount = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND deleted_at IS NULL").bind(userId).first<{ n: number }>();
-  const reactionCount = await db.prepare("SELECT COUNT(*) AS n FROM comment_reactions r JOIN comments c ON c.id=r.comment_id WHERE c.user_id=?").bind(userId).first<{ n: number }>();
-  const issueCommentCount = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND issue_id=? AND deleted_at IS NULL").bind(userId, issueId).first<{ n: number }>();
+  const commentCount = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND deleted_at IS NULL AND admin_hidden_at IS NULL").bind(userId).first<{ n: number }>();
+  const reactionCount = await db.prepare("SELECT COUNT(*) AS n FROM comment_reactions r JOIN comments c ON c.id=r.comment_id WHERE c.user_id=? AND c.admin_hidden_at IS NULL").bind(userId).first<{ n: number }>();
+  const issueCommentCount = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND issue_id=? AND deleted_at IS NULL AND admin_hidden_at IS NULL").bind(userId, issueId).first<{ n: number }>();
   const last = await db.prepare("SELECT created_at FROM comments WHERE user_id=? ORDER BY created_at DESC LIMIT 1").bind(userId).first<{ created_at: number }>();
   return {
     nickname: displayNickname(user?.nickname),

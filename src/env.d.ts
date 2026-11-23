@@ -17,5 +17,6 @@ declare namespace Cloudflare {
     // stays inert in production even if the unregistered cron were added.
     // Local verification passes `--var PRISM_BACKFILL_LOCAL:1`.
     PRISM_BACKFILL_LOCAL?: string;
+    ADMIN_TOKEN?: string;
   }
 }
