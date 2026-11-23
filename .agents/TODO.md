@@ -1,7 +1,7 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-19
+updated: 2026-11-23
 ---
 
 # TODO
@@ -10,7 +10,7 @@ updated: 2026-11-19
 
 - [x] B `issue_change_notes` 실시간 검증: 14:00 UTC 첫 cron 이후 2행(이슈 6530·6606, 모델 `openai/gpt-6-luna`, marker 498638), `summary_budget` 2026-11 spent 118589014 → 118597440. 이전 "행이 없다"는 실패가 아니라 타이밍이었다(cron `0 * * * *`, `wrangler.jsonc:12`; B Worker 배포 약 13:43 UTC → 첫 실행 14:00 UTC). / DEC-261119-article-image-change-note-6a4e.
 - [x] 기사 대표 이미지 crawl 실시간 검증: `articles.image_url` non-null 15건, `/v1/issues?offset=0`에서 2건이 `image_url`(img1.daumcdn.net), 2건이 `change_note`를 가진다. / DEC-261119-article-image-change-note-6a4e.
-- [ ] 변경 내용 문체를 해요체로 고정. 현재 생성물이 섞여 있다: 이슈 6530 "…잘 어울린다고 말했다.", 이슈 6606 "…내용을 추가했습니다.", Figma 8010:5292 샘플 "시민 의견 수렴 일정 내용을 추가했어요". 완료 기준: (1) `generateIssueChangeNoteAI`의 task 문구가 해요체 종결을 명시한다, (2) 생성 결과 3건 이상을 확인해 모두 해요체다, (3) 기존 2행은 다음 marker 변화에서 재생성되거나 수동 표식 없이 둔다는 결정을 DEC에 기록한다. / DEC-261119-article-image-change-note-6a4e.
+- [ ] 변경 내용 문체를 해요체로 고정. 현재 생성물이 섞여 있다: 이슈 6530 "…잘 어울린다고 말했다.", 이슈 6606 "…내용을 추가했습니다.", Figma 8010:5292 샘플 "시민 의견 수렴 일정 내용을 추가했어요". 완료 기준: (1) `generateIssueChangeNoteAI`의 task 문구가 해요체 종결을 명시한다, (2) 생성 결과 3건 이상을 확인해 모두 해요체다, (3) 기존 2행은 다음 marker 변화에서 재생성되거나 수동 표식 없이 둔다는 결정을 DEC에 기록한다. [진행: 프롬프트 지시와 회귀 테스트 완료; 운영 생성 3건 확인 및 기존 2행 처리 결정은 미완료] / DEC-261119-article-image-change-note-6a4e.
 - [ ] 저장된 이슈 응답의 `image_url`·`change_note`는 `null`이다(빼기 목록, 제외 확정). 재검토하지 않는다.
 - [ ] 월 예산 상한 미설정(무제한) 유지. 2026-11 `spent_micros` 118597440(약 $118.60, micro-USD). / DEC-261119-no-monthly-cap-7d3b [Risk].
 
