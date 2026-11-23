@@ -116,7 +116,7 @@ async function generateArticleReport(env: Env, target: ReportTarget, month: stri
   if (!result.ok) {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_REPORT, target.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, settleCharge(result));
-    console.warn(JSON.stringify({ event: "rewrite_generation_skipped", stage: "report", reason: result.kind, billing: result.billing }));
+    console.warn(JSON.stringify({ event: "rewrite_generation_skipped", stage: "report", target_id: target.id, reason: result.kind, stage_reason: result.stageReason ?? null, billing: result.billing }));
     return "skipped";
   }
   if (result.costMicros > reservation.amount) {
@@ -152,7 +152,7 @@ async function generateArticleRewrite(env: Env, target: RewriteTarget, month: st
     source_text: text,
   }));
   if (utf8Bytes(input) > ARTICLE_REWRITE_MAX_INPUT_BYTES) {
-    console.warn(JSON.stringify({ event: "rewrite_generation_skipped", stage: "rewrite", reason: "invalid_response" }));
+    console.warn(JSON.stringify({ event: "rewrite_generation_skipped", stage: "rewrite", target_id: target.id, reason: "invalid_response", stage_reason: "input_limit" }));
     return "skipped";
   }
   const reservation = await reserveSummaryBudget(env.DB, month, nowSeconds, capMicros);
@@ -172,7 +172,7 @@ async function generateArticleRewrite(env: Env, target: RewriteTarget, month: st
   if (!result.ok) {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_REWRITE, target.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, settleCharge(result));
-    console.warn(JSON.stringify({ event: "rewrite_generation_skipped", stage: "rewrite", reason: result.kind, billing: result.billing }));
+    console.warn(JSON.stringify({ event: "rewrite_generation_skipped", stage: "rewrite", target_id: target.id, reason: result.kind, stage_reason: result.stageReason ?? null, billing: result.billing }));
     return "skipped";
   }
   if (result.costMicros > reservation.amount) {

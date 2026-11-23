@@ -154,19 +154,19 @@ async function generateArticleSummary(env: Env, target: Target, month: string, n
   } catch {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_ARTICLE, target.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, null);
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", reason: "provider_failure" }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", target_id: target.id, reason: "provider_failure" }));
     return "skipped";
   }
   if (!result.ok) {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_ARTICLE, target.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, settleCharge(result));
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", reason: result.kind, billing: result.billing }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", target_id: target.id, reason: result.kind, stage_reason: result.stageReason ?? null, billing: result.billing }));
     return "skipped";
   }
   if (result.costMicros > reservation.amount) {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_ARTICLE, target.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, result.costMicros);
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", reason: "provider_cost_exceeded_reservation" }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "article", target_id: target.id, reason: "provider_cost_exceeded_reservation" }));
     return "skipped";
   }
   await env.DB.prepare("UPDATE articles SET summary=?,summary_model=? WHERE id=? AND summary IS NULL")
@@ -190,19 +190,19 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
   } catch {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_ISSUE, issue.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, null);
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", reason: "provider_failure" }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", issue_id: issue.id, reason: "provider_failure" }));
     return "skipped";
   }
   if (!generated.ok) {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_ISSUE, issue.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, settleCharge(generated));
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", reason: generated.kind, billing: generated.billing }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", issue_id: issue.id, reason: generated.kind, stage_reason: generated.stageReason ?? null, billing: generated.billing }));
     return "skipped";
   }
   if (generated.costMicros > reservation.amount) {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_ISSUE, issue.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, generated.costMicros);
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", reason: "provider_cost_exceeded_reservation" }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "issue", issue_id: issue.id, reason: "provider_cost_exceeded_reservation" }));
     return "skipped";
   }
   const relatedIds = new Set(generated.output.related_refs);
@@ -291,19 +291,19 @@ async function generateIssueChangeNote(env: Env, target: ChangeNoteTarget, month
   } catch {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_CHANGE_NOTE, target.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, null);
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "change_note", reason: "provider_failure" }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "change_note", issue_id: target.id, reason: "provider_failure" }));
     return "skipped";
   }
   if (!generated.ok) {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_CHANGE_NOTE, target.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, settleCharge(generated));
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "change_note", reason: generated.kind, billing: generated.billing }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "change_note", issue_id: target.id, reason: generated.kind, stage_reason: generated.stageReason ?? null, billing: generated.billing }));
     return "skipped";
   }
   if (generated.costMicros > reservation.amount) {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_CHANGE_NOTE, target.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, generated.costMicros);
-    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "change_note", reason: "provider_cost_exceeded_reservation" }));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "change_note", issue_id: target.id, reason: "provider_cost_exceeded_reservation" }));
     return "skipped";
   }
   await env.DB.prepare(`INSERT INTO issue_change_notes(issue_id,change_note,change_note_model,marker,generated_at) VALUES(?,?,?,?,?)
