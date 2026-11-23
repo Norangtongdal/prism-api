@@ -64,11 +64,53 @@ GitHub Actions repeats these dependency, typecheck, and test checks without secr
 
 ## Admin API — prism-admin Service Binding
 
-The separate `prism-admin` Worker at `aprism.bdev.io` calls these JSON routes over a Cloudflare Service Binding and sends `Authorization: Bearer <ADMIN_TOKEN>`. Set `ADMIN_TOKEN` only as a Worker secret (`npx wrangler secret put ADMIN_TOKEN`); it is deliberately absent from `wrangler.jsonc` vars. The API compares bearer tokens in constant time. If the secret is unset, every admin route returns `404 {"error":"not_found"}`; a missing or invalid bearer with the secret configured returns `401 {"error":"unauthorized"}`. The admin routes do not require a CORS allowlist entry; do not add `aprism.bdev.io` to `PRISM_CORS_ORIGIN`.
+The separate `prism-admin` Worker calls JSON routes over a Cloudflare Service Binding and sends `Authorization: Bearer <ADMIN_TOKEN>`. `ADMIN_TOKEN` is a Worker secret, compared in constant time. If unset, every admin route returns `404 {"error":"not_found"}`; if set, a missing/invalid bearer returns `401 {"error":"unauthorized"}`. No admin HTML is served here. Do not add `aprism.bdev.io` to `PRISM_CORS_ORIGIN`; the admin Worker uses the Service Binding.
 
-Team issues live in `team_issues`/`team_issue_sources` and are not part of crawler generation or archive pruning. Their source links are represented as existing Article records (without crawled body text) and are returned in the normal issue/feed `articles` list. Public issue/detail and home-feed responses additionally include `kind:"team"`, `body`, `image_attribution`, and `thought_chips`; `briefing.body` carries the hand-written body for clients already consuming the structured briefing. Team issue IDs are allocated above IDs in the active/archive crawler pools and are reserved by later crawler ID allocation.
+Unless otherwise stated, admin routes return JSON and use `400 {"error":"invalid_input"}` for invalid query/body fields. All mutations append `admin_audit_log` entries with `actor:"ADMIN"`. Paging defaults to `limit=50&offset=0`; limit is 1–100 and offset is 0–10,000.
 
-Issue request JSON (POST and full-replacement PUT):
+### Existing comment moderation
+
+| Method | Path | Request | Success response | Errors |
+| --- | --- | --- | --- | --- |
+| GET | `/admin/api/comments?status=recent&limit=50&offset=0` | `status=recent` (default) or `reported`; `reported` includes comments with at least one unresolved report only | `200 {"items":[{"id":1,"issue_id":2,"article_id":3,"parent_id":null,"author_id":4,"body":"...","created_at":123,"deleted_at":null,"admin_hidden_at":null,"reports":[{"reason":"스팸·광고","note":null,"created_at":124}]}]}` | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/comments/{id}/hide` | No body | `200 {"status":"ok","hidden":true}` | `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/comments/{id}/unhide` | No body | `200 {"status":"ok","hidden":false}` | `401 unauthorized`; `404 not_found` |
+| DELETE | `/admin/api/comments/{id}` | No body; hard-deletes without replies, otherwise tombstones | `200 {"status":"ok"}` | `401 unauthorized`; `404 not_found` |
+
+Hidden comments remain visible in admin data, but are omitted from public comment/reply lists, visible counts, and Opinion Map input. Unhide is reversible until deletion.
+
+### Dashboard, reports, and users
+
+| Method | Path | Request | Success response | Errors |
+| --- | --- | --- | --- | --- |
+| GET | `/admin/api/dashboard` | No body | `200 {"day":{"date":"2026-11-23","time_zone":"Asia/Seoul","signups":1,"comments":2,"reports":1},"open_reports":3,"issues":{"live":4,"archived":5,"team_published":2,"team_draft":1,"hidden":1},"ai_spend":{"month":"2026-11","spent_micros":12345},"last_scheduled_run":{"started_at":1,"finished_at":2,"status":"ok","summary":{"clusters":4}}}`; run summary is `null` before the first retained run | `401 unauthorized`; `404 not_found` |
+| GET | `/admin/api/reports?limit=50&offset=0` | Unresolved only; paging | `200 {"items":[{"id":1,"comment_id":2,"reporter_id":3,"reason":"스팸·광고","note":null,"block_user":0,"created_at":4,"resolution":null,"resolved_at":null,"resolved_by":null,"body":"...","comment_author_id":5,"issue_id":6}]}` | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/reports/{id}/resolve` | `{"resolution":"processed"}` or `{"resolution":"rejected"}` | `200 {"status":"ok","resolution":"rejected","resolved_by":"ADMIN"}`; resolved rows disappear from both unresolved report lists | `400 invalid_input`; `401 unauthorized`; `404 not_found` if absent/already resolved |
+| GET | `/admin/api/users?q=&limit=50&offset=0` | Optional `q` (≤100 chars; id, nickname or email substring); paging | `200 {"items":[{"id":1,"nickname":"...","email":"...","created_at":2,"suspended_at":null,"suspension_reason":null,"suspended_until":null}]}`; password hashes and session tokens are never returned | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+| GET | `/admin/api/users/{id}` | No body | `200 {"item":{"id":1,"nickname":"...","email":"...","created_at":2,"suspended_at":null,"suspension_reason":null,"suspended_until":null,"comments":[{"id":3,"issue_id":4,"article_id":5,"parent_id":null,"body":"...","created_at":6,"edited_at":null,"deleted_at":null,"admin_hidden_at":null}]}}`; at most 100 newest comments | `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/users/{id}/suspend` | `{"reason":"optional, ≤240 chars","until":1790000000}`; either field may be omitted/null; `until` is Unix seconds in the future | `200 {"status":"ok","suspended":true,"suspended_until":1790000000}` | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/users/{id}/unsuspend` | No body | `200 {"status":"ok","suspended":false}` | `401 unauthorized`; `404 not_found` |
+
+Suspended accounts cannot create/edit/delete comments or replies, report comments, submit Opinion Map corrections, or create/edit/delete thoughts. These writes return `403 {"error":"user_suspended"}`. The shipped app maps unknown 403 codes to its generic request-failure message.
+
+### Crawled issue moderation
+
+| Method | Path | Request | Success response | Errors |
+| --- | --- | --- | --- | --- |
+| GET | `/admin/api/crawled-issues?q=&limit=50&offset=0` | Optional title substring `q` (≤120 chars); live and archived pools; paging | `200 {"items":[{"id":1,"title":"...","category":"사회","updated_at":2,"live":1,"hidden_at":null,"pinned_position":null}]}` | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/crawled-issues/{id}/hide` | No body | `200 {"status":"ok","action":"hide"}` | `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/crawled-issues/{id}/unhide` | No body | `200 {"status":"ok","action":"unhide"}` | `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/crawled-issues/{id}/pin` | No body; maximum 3 pinned crawled issues; pin order is insertion order | `200 {"status":"ok","action":"pin"}` | `401 unauthorized`; `404 not_found`; `409 {"error":"pin_limit"}` |
+| POST | `/admin/api/crawled-issues/{id}/unpin` | No body | `200 {"status":"ok","action":"unpin"}` | `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/crawled-issues/{id}/regenerate-briefing` | No body; clears `briefing_data` and that issue's `summary_backoff` row so the existing hourly summarizer can retry | `200 {"status":"ok","action":"regenerate-briefing"}` | `401 unauthorized`; `404 not_found` |
+
+Hidden/pinned metadata is keyed by stable crawler `issue_id`, independent of live-generation/archive movement. Hidden issues are excluded from public home/issues/detail and Opinion Map paths (detail/Opinion Map resolve as 404). Pinning sorts before normal home/list ordering; hidden issues remain visible in admin results.
+
+### Team issue publication
+
+Team issues are stored in `team_issues`/`team_issue_sources`, separate from crawler generation/archive. Existing rows migrate as `published`; newly created issues default to `draft`. Source links reuse existing Article rows and public issue/feed `articles`. Drafts are excluded from every public team-issue read.
+
+Issue JSON (POST and full-replacement PUT):
 
 ```json
 {
@@ -78,36 +120,41 @@ Issue request JSON (POST and full-replacement PUT):
   "body": "본문",
   "image_url": "https://example.org/image.jpg",
   "image_attribution": "공공누리 제1유형, 기관 제공",
-  "thought_chips": {
-    "important": ["중요하게 보는 점"],
-    "opposing_concerns": ["다른 입장의 우려"]
-  },
-  "sources": [{
-    "provider": "기관명",
-    "title": "자료 제목",
-    "published_at": "2026-11-23T09:00:00Z",
-    "url": "https://example.org/source",
-    "attribution": "기관명, 자료 제목, 2026-11-23"
-  }]
+  "thought_chips": {"important":["중요하게 보는 점"],"opposing_concerns":["다른 입장의 우려"]},
+  "sources": [{"provider":"기관명","title":"자료 제목","published_at":"2026-11-23T09:00:00Z","url":"https://example.org/source","attribution":"기관명, 자료 제목, 2026-11-23"}]
 }
 ```
 
-Validation: category must be one of the eight API categories; title ≤160, summary ≤1000, body ≤32,000 Unicode code points; `image_url` is null or credential-free HTTP(S) URL ≤2048 chars and image attribution is null or ≤240 chars, and those two image fields must be both null or both supplied. `thought_chips` has exactly `important` and `opposing_concerns`, each up to 8 non-empty strings of ≤120 chars. Provide 1–8 sources; provider ≤80, title ≤300, parseable `published_at` (≤64 chars), credential-free HTTP(S) URL ≤2048, attribution ≤240. Duplicate source URLs in one issue are rejected. Invalid JSON/fields return `400 {"error":"invalid_input"}`.
+Validation: category is one of the eight API categories; title ≤160, summary ≤1000, body ≤32,000 Unicode code points; `image_url` is null or credential-free HTTP(S) URL ≤2048 chars and image attribution is null or ≤240 chars; both image fields must be null or both supplied. `thought_chips` has exactly `important` and `opposing_concerns`, each up to 8 non-empty strings of ≤120 chars. Provide 1–8 sources; provider ≤80, title ≤300, parseable `published_at` (≤64 chars), credential-free HTTP(S) URL ≤2048, attribution ≤240. Duplicate source URLs are rejected. Optional POST `status` is `draft|published`.
 
 | Method | Path | Request | Success response | Errors |
 | --- | --- | --- | --- | --- |
-| GET | `/admin/api/comments?status=recent&limit=50&offset=0` | `status` is `recent` (default) or `reported`; limit 1–100 (default 50); offset 0–10,000 (default 0) | `200 {"items":[{"id":1,"issue_id":2,"article_id":3,"parent_id":null,"author_id":4,"body":"...","created_at":123,"deleted_at":null,"admin_hidden_at":null,"reports":[{"reason":"스팸·광고","note":null,"created_at":124}]}]}` | `400 invalid_input`; `401 unauthorized`; `404 not_found` when secret absent |
-| POST | `/admin/api/comments/{id}/hide` | No body | `200 {"status":"ok","hidden":true}` | `401 unauthorized`; `404 not_found` |
-| POST | `/admin/api/comments/{id}/unhide` | No body | `200 {"status":"ok","hidden":false}` | `401 unauthorized`; `404 not_found` |
-| DELETE | `/admin/api/comments/{id}` | No body; physically removes comments without replies, otherwise tombstones them | `200 {"status":"ok"}` | `401 unauthorized`; `404 not_found` |
-| GET | `/admin/api/issues` | No body | `200 {"items":[TeamIssue]}`; newest updated first | `401 unauthorized`; `404 not_found` when secret absent |
-| POST | `/admin/api/issues` | Full TeamIssue request JSON above | `201 {"item":TeamIssue}`; item adds integer `id`, `created_at`, `updated_at`; each source response adds integer `article_id` | `400 invalid_input`; `401 unauthorized`; `404 not_found` when secret absent |
-| GET | `/admin/api/issues/{id}` | No body | `200 {"item":TeamIssue}` | `401 unauthorized`; `404 not_found` |
-| PUT | `/admin/api/issues/{id}` | Full TeamIssue request JSON above (not a partial patch) | `200 {"item":TeamIssue}`; item adds integer `id`, `created_at`, `updated_at`; each source response adds integer `article_id` | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+| GET | `/admin/api/issues` | No body | `200 {"items":[TeamIssue]}` including drafts, newest updated first; each item includes `status` | `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/issues` | TeamIssue JSON above; optional `status`, default `draft` | `201 {"item":TeamIssue}`; item adds `id`, `created_at`, `updated_at`, `status`; sources add `article_id` | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+| GET | `/admin/api/issues/{id}` | No body | `200 {"item":TeamIssue}` including draft status | `401 unauthorized`; `404 not_found` |
+| PUT | `/admin/api/issues/{id}` | Full TeamIssue JSON above (not a partial patch; status unchanged) | `200 {"item":TeamIssue}` | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/issues/{id}/publish` | No body | `200 {"status":"published"}` | `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/issues/{id}/unpublish` | No body | `200 {"status":"draft"}` | `401 unauthorized`; `404 not_found` |
+| DELETE | `/admin/api/issues/{id}` | No body; removes source links and only unreferenced source Article rows owned by the admin source path | `200 {"status":"ok"}` | `401 unauthorized`; `404 not_found` |
 
-Hidden comments remain visible to administrators with `admin_hidden_at` set, but are omitted from public comment/reply lists, visible counts and Opinion Map input. `unhide` is reversible until the comment is deleted. The routes return JSON only; no admin HTML is served by prism-api.
+### Notices and audit log
 
-Go-live sequence completed on 2026-11-23 with explicit approval: `ADMIN_TOKEN` was installed as a Worker secret; pending migration `0023_admin_tools.sql` was applied to remote D1; Worker `prism-api` was deployed from `develop` commit `d48c8ae4d0f1c135e271c9dc48b28f9ceceec132` (version `bd41e399-b6b6-4a10-8194-2baf280b99f3`). No secret value is recorded here.
+| Method | Path | Request | Success response | Errors |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/notices` | Public, no auth, no body | `200 {"items":[{"id":1,"title":"점검 안내","body":"...","pinned":0,"created_at":2,"updated_at":3}]}`; published only, newest first; normal public CORS | `404 not_found` for unsupported method/path |
+| GET | `/admin/api/notices` | No body | `200 {"items":[Notice]}` including drafts; newest updated first | `401 unauthorized`; `404 not_found` |
+| POST | `/admin/api/notices` | `{"title":"≤120 chars","body":"≤10000 chars","published":false,"pinned":false}`; title/body non-empty; at most 3 pinned notices | `201 {"item":Notice}` | `400 invalid_input`; `401 unauthorized`; `409 {"error":"pin_limit"}` |
+| PUT | `/admin/api/notices/{id}` | Full notice JSON (not a patch) | `200 {"item":Notice}` | `400 invalid_input`; `401 unauthorized`; `404 not_found`; `409 pin_limit` |
+| DELETE | `/admin/api/notices/{id}` | No body | `200 {"status":"ok"}` | `401 unauthorized`; `404 not_found` |
+| GET | `/admin/api/audit-log?target_type=&limit=50&offset=0` | Optional `target_type` (≤40 chars); paging | `200 {"items":[{"id":1,"actor":"ADMIN","action":"comment.hide","target_type":"comment","target_id":"2","summary":{},"created_at":3}]}` newest first | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+
+Public notice rows are ordered strictly by `created_at DESC,id DESC` (the optional pinned flag is metadata only). Audit entries are append-only; `summary` excludes credentials and stores only operation-relevant metadata. The API decision replaces the former static app notice source; fetching/rendering notices in prism-app is a separate app change.
+
+### Dashboard calculation and scheduled run history
+
+`day` counters use Asia/Seoul midnight-to-midnight. `ai_spend.month` is the current UTC month in the existing `summary_budget` ledger. `last_scheduled_run` stores the last completed scheduled ingestion summary; `scheduled_run_summaries` retains the newest 100 rows. Persisting a run summary is best-effort and cannot fail the scheduled ingestion.
+
+`user_suspended` is the distinct 403 error described above. No admin feature is deployed by this local extension; migration `0024_admin_extended.sql` must be applied before deploying a build containing these routes.
 
 ## Issue archive, detail, and backfill (API DEC-013)
 

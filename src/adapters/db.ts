@@ -2,9 +2,14 @@ import type { Article, ArticleDetail, ArticleRewrite } from "../types";
 import { parseStoredReport } from "../core/article-rewrite";
 
 export const articleFields = "id,url,title,provider,category,published_at,summary,summary_model";
+const PUBLIC_ARTICLE_FILTER = `NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
+  WHERE s.article_id=articles.id AND t.status='draft' AND articles.fetched_at=0
+    AND NOT EXISTS(SELECT 1 FROM issue_generation_articles l WHERE l.article_id=articles.id)
+    AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)
+    AND NOT EXISTS(SELECT 1 FROM issue_articles l WHERE l.article_id=articles.id))`;
 
 export async function article(db: D1Database, id: number): Promise<Article | null> {
-  const item = await db.prepare(`SELECT ${articleFields} FROM articles WHERE id=?`)
+  const item = await db.prepare(`SELECT ${articleFields} FROM articles WHERE id=? AND ${PUBLIC_ARTICLE_FILTER}`)
     .bind(id)
     .first<Article>();
   return item ? { ...item, ai_generated: item.summary !== null } : null;
@@ -26,7 +31,7 @@ export async function articleDetail(db: D1Database, id: number): Promise<Article
   let row: (Article & StoredRewrite) | null;
   try {
     row = await db.prepare(`SELECT ${articleFields},rewrite_report,rewrite_body,rewrite_model,rewrite_created_at,
-        rewrite_removed_sentences,rewrite_eligible_sentences FROM articles WHERE id=?`)
+        rewrite_removed_sentences,rewrite_eligible_sentences FROM articles WHERE id=? AND ${PUBLIC_ARTICLE_FILTER}`)
       .bind(id)
       .first<Article & StoredRewrite>();
   } catch {
