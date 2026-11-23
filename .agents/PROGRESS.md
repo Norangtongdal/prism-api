@@ -6,6 +6,23 @@ updated: 2026-11-24
 
 # Progress
 
+## 2026-11-24 — 로컬 E2E fixture 초기화 및 홈 노출 보정
+
+### Completed
+- 홈 피드에서 issue 91204가 빠진 원인은 `home.ts`의 article `JOIN`과 기존 `issue_articles.article_id UNIQUE` 계약인데 fixture가 issue 91202와 91204에 같은 article 91102를 연결해 91204 링크가 무시된 것이었다. zero-comment 이슈에 전용 article 91105를 연결했다.
+- `npm run e2e:serve`는 전용 `.wrangler/e2e-state`만 지우고 다시 migration/seed하도록 변경했다. 일반 Wrangler 개발 DB 경로는 건드리지 않는다.
+- `npm run e2e:serve`를 연속 2회 실행했다. 두 번 모두 `/v1/home`에 fixture ID 91201–91205가 나타났고 댓글 수는 91201=0, 91202=0, 91203=0, 91204=0, 91205=15로 동일했다. 실행 중인 기본 8787/8788 E2E 서버는 건드리지 않고 별도 포트를 썼다.
+- `npm run typecheck` 및 `npm test`(21 files / 206 tests) 통과.
+
+### Blockers
+- None.
+
+### Notes
+- prism-app, production config, Worker 배포는 변경하지 않는다.
+
+### Next
+- 새 로컬 Conventional Commit을 만들고 승인된 feature/develop push를 진행한다.
+
 ## 2026-11-24 — MVP 닉네임 중복 방지 및 로컬 E2E
 
 ### Completed
