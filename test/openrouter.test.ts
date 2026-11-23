@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateIssueBriefingAI, generateSummary } from "../src/adapters/openrouter";
+import { generateIssueBriefingAI, generateSummary, settleCharge } from "../src/adapters/openrouter";
 import type { Env } from "../src/types";
 
 const config = { OPENROUTER_API_KEY: "test-key", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "test/fallback", DB: {} as D1Database } as Env;
@@ -22,7 +22,8 @@ describe("OpenRouter adapter", () => {
       }) } }] }));
     vi.stubGlobal("fetch", fetchMock);
     const invalidJson = await generateIssueBriefingAI(config, "{}", [42], [], 20_000);
-    expect(invalidJson).toMatchObject({ ok: false, kind: "invalid_response", stageReason: "json_parse" });
+    expect(invalidJson).toMatchObject({ ok: false, kind: "invalid_response", stageReason: "json_parse", costMicros: null });
+    if (!invalidJson.ok) expect(settleCharge(invalidJson)).toBeNull();
     const invalidConcerns = await generateIssueBriefingAI(config, "{}", [42], [], 20_000);
     expect(invalidConcerns).toMatchObject({ ok: false, kind: "invalid_response", stageReason: "validator:concerns_count" });
     const logs = warn.mock.calls.map(([line]) => JSON.parse(String(line)));

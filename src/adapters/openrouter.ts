@@ -338,7 +338,7 @@ export async function generateSummary(env: Env, input: string, kind: "article" |
   const model = typeof record.model === "string" && /^[A-Za-z0-9._:/-]{1,160}$/u.test(record.model) ? record.model : null;
   if (!summary) return invalidResponse(kind, "validator:summary_payload", cost === null ? null : cost + retryChargeMicros);
   if (!model) return invalidResponse(kind, "missing_model", cost === null ? null : cost + retryChargeMicros);
-  if (cost === null) return invalidResponse(kind, "missing_cost", retryChargeMicros);
+  if (cost === null) return invalidResponse(kind, "missing_cost", null);
   return { ok: true, result: { summary, model }, costMicros: cost + retryChargeMicros };
 }
 
@@ -475,15 +475,15 @@ function parseProviderPayload(text: string): ParsedProviderPayload {
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) return { ok: false, reason: "http_body_shape", cost: null };
   const cost = costMicros(envelope.usage?.cost);
   const content = envelope.choices?.[0]?.message?.content;
-  if (typeof content !== "string") return { ok: false, reason: "missing_content", cost };
+  if (typeof content !== "string") return { ok: false, reason: "missing_content", cost: null };
   if (cost === null) return { ok: false, reason: "missing_cost", cost: null };
   let value: unknown;
   try {
     value = JSON.parse(content);
   } catch {
-    return { ok: false, reason: "json_parse", cost };
+    return { ok: false, reason: "json_parse", cost: null };
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, reason: "response_shape", cost };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, reason: "response_shape", cost: null };
   const model = typeof envelope.model === "string" && /^[A-Za-z0-9._:/-]{1,160}$/u.test(envelope.model) ? envelope.model : null;
   return { ok: true, value: value as Record<string, unknown>, cost, model };
 }
