@@ -6,6 +6,24 @@ updated: 2026-11-24
 
 # Progress
 
+## 2026-11-24 — E2E 이미지·질문·톤 필터 fixture 보정
+
+### Completed
+- C-08 image fixture URL을 허용목록 `img1.daumcdn.net`의 관측된 Daum 이미지로 변경했다.
+- K-02 질문 mock을 API validator가 받아들이는 열린 질문 형식으로 수정했다. N-01에서는 입력에 `E2E_TONE_FLAG`가 있을 때 mock이 flagged/rewrite를 반환한다.
+- README에 이미지 출처와 marker 입력 계약을 기록했다.
+- `npm run e2e:serve` smoke에서 `/v1/issues` 91201 `image_url` 호스트, `/v1/ai/suggestions` HTTP 200 + `fallback:false`, `/v1/ai/tone-check` HTTP 200 + `flagged:true`를 확인했다.
+- `npm run typecheck`와 `npm test`(21 files / 206 tests) 통과.
+
+### Blockers
+- None.
+
+### Notes
+- Production source, allowlist, wrangler.jsonc 및 Worker 배포는 변경하지 않는다.
+
+### Next
+- Conventional Commit을 만들고 승인된 feature/develop push를 진행한다.
+
 ## 2026-11-24 — 로컬 E2E fixture 초기화 및 홈 노출 보정
 
 ### Completed

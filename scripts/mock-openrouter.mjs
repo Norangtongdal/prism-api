@@ -20,7 +20,7 @@ const server = createServer(async (request, response) => {
   };
   else if (name === "comment_draft") output = { draft: "저는 여러 자료를 살펴보는 일이 중요하다고 생각해요." };
   else if (name === "comment_questions") output = {
-    questions: ["이 문제를 해결하려면 무엇을 먼저 살펴봐야 할까요?"],
+    questions: ["이 문제에서 가장 먼저 살펴볼 점은 무엇일까요?"],
     phrases: ["제 생각에는", "그 이유는", "한편으로는"],
     m07: [{ label: "경험", text: "이 문제를 직접 겪은 경험이 있나요?" }],
   };
@@ -34,7 +34,14 @@ const server = createServer(async (request, response) => {
       { name: "실행성", comment_ids: ids.slice(half), core_claim: "실행 가능한 대안이 필요해요.", reasons: ["현장에서 적용할 방법을 살펴야 해요."] },
     ];
     output = { groups, intersections: [{ group_a: "공공성", group_b: "실행성", common_points: ["문제 해결이 필요해요."], divergence: "우선하는 기준이 달라요." }] };
-  } else if (name === "comment_check") output = { flagged: false, rewrite: "" };
+  } else if (name === "comment_check") {
+    const comment = requestBody.messages?.[1]?.content ?? "";
+    const flagged = comment.includes("E2E_TONE_FLAG");
+    output = {
+      flagged,
+      rewrite: flagged ? "표현을 조금 더 부드럽게 바꿔볼게요." : "",
+    };
+  }
   else if (name === "comment_rewrite") output = { rewrite: "서로 존중하며 의견을 나누고 싶어요." };
   else if (name === "article_report") output = {
     summary: "테스트 기사 요약입니다.", key_points: ["첫 번째 내용입니다.", "두 번째 내용입니다."],
