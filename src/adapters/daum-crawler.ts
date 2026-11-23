@@ -5,6 +5,7 @@ import type { Category, Env } from "../types";
 const BOT_UA = "PrismNewsResearchCrawler/1.0 (+https://prism.bdev.io/)";
 const NEWS_ORIGIN = "https://news.daum.net";
 const ARTICLE_ORIGIN = "https://v.daum.net";
+export const DAUM_RESEARCH_PERMISSION_EXPIRES_AT = Date.parse("2026-12-31T23:59:59+09:00");
 const REQUEST_TIMEOUT_MS = 8_000;
 export const MAX_CRAWL_WALL_MS = 25_000;
 const MAX_ROBOTS_BYTES = 64 * 1024;
@@ -142,10 +143,14 @@ function allowed(policy: RobotsPolicy, url: URL): boolean {
   }
 }
 
-function articleUrlAllowed(value: string, policy: RobotsPolicy): URL | null {
+export function articleUrlAllowed(value: string, policy: RobotsPolicy, now = Date.now(), onPermissionOverride: () => void = () => {}): URL | null {
   if (!safeLink(value)) return null;
   const url = new URL(value);
-  if (url.hostname !== "v.daum.net" || !/^\/v\/\d+$/u.test(url.pathname) || !allowed(policy, url)) return null;
+  if (url.hostname !== "v.daum.net" || !/^\/v\/\d+$/u.test(url.pathname)) return null;
+  if (!allowed(policy, url)) {
+    if (!policy.crawlAllowed || now >= DAUM_RESEARCH_PERMISSION_EXPIRES_AT) return null;
+    onPermissionOverride();
+  }
   return url;
 }
 
@@ -204,6 +209,12 @@ export async function ingestDaum(env: Env, nowSeconds = Math.floor(Date.now() / 
 
   const statements: D1PreparedStatement[] = [];
   const seen = new Set<string>();
+  let permissionOverrideLogged = false;
+  const onPermissionOverride = () => {
+    if (permissionOverrideLogged) return;
+    permissionOverrideLogged = true;
+    console.warn(JSON.stringify({ event: "daum_research_permission_override", expiresAt: "2026-12-31T23:59:59+09:00" }));
+  };
   for (const section of SECTIONS) {
     if (Date.now() >= budget.deadline) break;
     const sectionUrl = new URL(section.route, NEWS_ORIGIN);
@@ -216,7 +227,7 @@ export async function ingestDaum(env: Env, nowSeconds = Math.floor(Date.now() / 
       for (const candidate of candidates) {
         if (Date.now() >= budget.deadline) break;
         if (attempted >= MAX_ARTICLES_PER_SECTION) break;
-        const url = articleUrlAllowed(candidate.url, articleRobots);
+        const url = articleUrlAllowed(candidate.url, articleRobots, Date.now(), onPermissionOverride);
         if (!url || seen.has(url.href)) continue;
         attempted += 1;
         metrics.categories[section.category].attempted += 1;
