@@ -8,7 +8,8 @@ VALUES
   (91101,'https://e2e.local/photo','사진 있는 테스트 이슈 자료','E2E','사회','2026-11-24',1,'https://example.org/e2e.jpg',NULL,NULL),
   (91102,'https://e2e.local/no-photo','사진 없는 테스트 이슈 자료','E2E','사회','2026-11-24',1,NULL,NULL,NULL),
   (91103,'https://e2e.local/no-summary','관점 요약 없는 테스트 자료','E2E','사회','2026-11-24',1,NULL,NULL,NULL),
-  (91104,'https://e2e.local/many-comments','의견 지도 테스트 자료','E2E','사회','2026-11-24',1,NULL,NULL,NULL);
+  (91104,'https://e2e.local/many-comments','의견 지도 테스트 자료','E2E','사회','2026-11-24',1,NULL,NULL,NULL),
+  (91105,'https://e2e.local/zero-comments','댓글 없는 테스트 자료','E2E','사회','2026-11-24',1,NULL,NULL,NULL);
 INSERT OR IGNORE INTO issues(id,cluster_key,title,category,created_at,updated_at)
 VALUES
   (91201,'e2e-photo','사진 있는 이슈','사회',1,1),
@@ -17,7 +18,7 @@ VALUES
   (91204,'e2e-zero-comments','댓글 0개 이슈','사회',1,1),
   (91205,'e2e-opinion-map','댓글 15개 이상 의견 지도 이슈','사회',1,1);
 INSERT OR IGNORE INTO issue_articles(issue_id,article_id)
-VALUES (91201,91101),(91202,91102),(91203,91103),(91204,91102),(91205,91104);
+VALUES (91201,91101),(91202,91102),(91203,91103),(91204,91105),(91205,91104);
 INSERT OR IGNORE INTO issue_generation_issues(generation_id,issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model)
 SELECT 'legacy',id,cluster_key,title,category,created_at,updated_at,
        CASE WHEN id=91203 THEN NULL ELSE 'E2E 관점 요약입니다.' END,NULL
