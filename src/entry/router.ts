@@ -738,8 +738,11 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
     const limit = Number(url.searchParams.get("limit") ?? "50");
     const offset = Number(url.searchParams.get("offset") ?? "0");
     const targetType = url.searchParams.get("target_type") ?? "";
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000 || targetType.length > 40) return reply(request,env,400,{error:"invalid_input"});
-    return reply(request,env,200,{items:await listAuditLog(env.DB,limit,offset,targetType)});
+    const action = url.searchParams.get("action") ?? "";
+    const targetId = url.searchParams.get("target_id") ?? "";
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000
+      || targetType.length > 40 || action.length > 80 || targetId.length > 80) return reply(request,env,400,{error:"invalid_input"});
+    return reply(request,env,200,{items:await listAuditLog(env.DB,limit,offset,targetType,action,targetId)});
   }
   if (path === "/admin/api/issues" && request.method === "GET") {
     return reply(request, env, 200, { items: await listTeamIssues(env.DB,true) });
