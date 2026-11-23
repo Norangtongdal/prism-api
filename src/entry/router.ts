@@ -10,6 +10,7 @@ import { charCount, emailPattern, validCategory, validDeviceKey, validNickname }
 import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
 import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
+import { adminDeleteComment, adminTokenMatches, createTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, setCommentHidden, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
 
 const MAX_BODY = 8192;
 
@@ -29,10 +30,10 @@ export function reply(request: Request, env: Env, status: number, payload: unkno
   return new Response(body, { status, headers });
 }
 
-async function body(request: Request): Promise<Record<string, unknown> | null> {
+async function body(request: Request, maxBytes = MAX_BODY): Promise<Record<string, unknown> | null> {
   const contentLength = request.headers.get("Content-Length");
   if (contentLength !== null && !/^\d+$/.test(contentLength)) return null;
-  if (contentLength !== null && Number(contentLength) > MAX_BODY) return null;
+  if (contentLength !== null && Number(contentLength) > maxBytes) return null;
   if (!request.body) return null;
 
   const reader = request.body.getReader();
@@ -42,7 +43,7 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.length;
-    if (size > MAX_BODY) {
+    if (size > maxBytes) {
       await reader.cancel();
       return null;
     }
@@ -70,6 +71,11 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home", "/v1/app/version"].includes(path)) return method === "GET";
   if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout", "/v1/auth/anonymous"].includes(path)) return method === "POST";
   if (path === "/v1/me/home-view") return method === "POST";
+  if (path === "/admin/api/comments") return method === "GET";
+  if (/^\/admin\/api\/comments\/\d+\/(hide|unhide)$/.test(path)) return method === "POST";
+  if (/^\/admin\/api\/comments\/\d+$/.test(path)) return method === "DELETE";
+  if (path === "/admin/api/issues") return ["GET", "POST"].includes(method);
+  if (/^\/admin\/api\/issues\/\d+$/.test(path)) return ["GET", "PUT"].includes(method);
   if (path === "/v1/me/blocks") return method === "GET";
   if (path === "/v1/me/comments") return method === "GET";
   if (path === "/v1/me/interests") return ["GET", "PUT"].includes(method);
@@ -602,12 +608,66 @@ async function mutateSaved(request: Request, env: Env, user: number, rawId: stri
   return reply(request, env, 200, { items: await savedArticles(env.DB, user) });
 }
 
+async function adminRoute(request: Request, env: Env, url: URL, path: string): Promise<Response> {
+  if (!env.ADMIN_TOKEN) return reply(request, env, 404, { error: "not_found" });
+  if (!await adminTokenMatches(env.ADMIN_TOKEN, request.headers.get("Authorization"))) {
+    return reply(request, env, 401, { error: "unauthorized" });
+  }
+  if (path === "/admin/api/comments") {
+    const mode = url.searchParams.get("status") ?? "recent";
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    if (!["recent", "reported"].includes(mode) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000) {
+      return reply(request, env, 400, { error: "invalid_input" });
+    }
+    return reply(request, env, 200, { items: await listAdminComments(env.DB, mode === "reported", limit, offset) });
+  }
+  if (path === "/admin/api/issues" && request.method === "GET") {
+    return reply(request, env, 200, { items: await listTeamIssues(env.DB) });
+  }
+  if (path === "/admin/api/issues" && request.method === "POST") {
+    const input = validateTeamIssue(await body(request, 128_000));
+    if (!input) return reply(request, env, 400, { error: "invalid_input" });
+    const id = await createTeamIssue(env.DB, input);
+    return reply(request, env, 201, { item: await getTeamIssue(env.DB, id) });
+  }
+  const commentMatch = path.match(/^\/admin\/api\/comments\/(\d+)(?:\/(hide|unhide))?$/);
+  if (commentMatch) {
+    const id = Number(commentMatch[1]);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply(request, env, 404, { error: "not_found" });
+    if (request.method === "DELETE") {
+      return await adminDeleteComment(env.DB, id)
+        ? reply(request, env, 200, { status: "ok" }) : reply(request, env, 404, { error: "not_found" });
+    }
+    const hidden = commentMatch[2] === "hide";
+    return await setCommentHidden(env.DB, id, hidden)
+      ? reply(request, env, 200, { status: "ok", hidden })
+      : reply(request, env, 404, { error: "not_found" });
+  }
+  const issueMatch = path.match(/^\/admin\/api\/issues\/(\d+)$/);
+  if (issueMatch) {
+    const id = Number(issueMatch[1]);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply(request, env, 404, { error: "not_found" });
+    if (request.method === "GET") {
+      const item = await getTeamIssue(env.DB, id);
+      return item ? reply(request, env, 200, { item }) : reply(request, env, 404, { error: "not_found" });
+    }
+    const input = validateTeamIssue(await body(request, 128_000));
+    if (!input) return reply(request, env, 400, { error: "invalid_input" });
+    if (!await updateTeamIssue(env.DB, id, input)) return reply(request, env, 404, { error: "not_found" });
+    return reply(request, env, 200, { item: await getTeamIssue(env.DB, id) });
+  }
+  return reply(request, env, 404, { error: "not_found" });
+}
+
 export async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method;
   if (method === "OPTIONS") return preflight(request, env);
   if (!methodPathAllowed(path, method)) return reply(request, env, 404, { error: "not_found" });
+  if (path.startsWith("/admin/api/")) return adminRoute(request, env, url, path);
   if (path === "/health") return reply(request, env, 200, { status: "ok" });
   if (path === "/v1/categories") return reply(request, env, 200, { items: CATEGORIES });
   // Public, non-secret: the app compares this with its own version (DEC for MVP G).

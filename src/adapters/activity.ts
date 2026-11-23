@@ -46,7 +46,7 @@ export async function savedIssues(db: D1Database, userId: number): Promise<Saved
         ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
       MAX(s.saved_at) saved_at,h.last_viewed_at,a.id article_id,a.url,a.title article_title,a.provider,a.category article_category,a.published_at,
       a.summary article_summary,a.summary_model article_model,
-      (SELECT COUNT(*) FROM comments c WHERE c.issue_id=pool.issue_id AND c.deleted_at IS NULL) comment_count
+      (SELECT COUNT(*) FROM comments c WHERE c.issue_id=pool.issue_id AND c.deleted_at IS NULL AND c.admin_hidden_at IS NULL) comment_count
     FROM saved s JOIN pool ON pool.issue_id=s.issue_id
     LEFT JOIN issue_generation_articles live_link ON pool.live=1 AND live_link.generation_id=(SELECT generation_id FROM active)
       AND live_link.cluster_key=pool.cluster_key
@@ -215,7 +215,7 @@ export async function myComments(db: D1Database, userId: number): Promise<Activi
       COALESCE(i.title,a.title) issue_title,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
-      (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL) reply_count
+      (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL AND r.admin_hidden_at IS NULL) reply_count
     FROM comments c JOIN articles a ON a.id=c.article_id
     LEFT JOIN issue_generation_state state ON state.singleton=1
     LEFT JOIN issue_generation_issues i ON i.generation_id=state.generation_id AND i.issue_id=c.issue_id
