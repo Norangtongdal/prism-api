@@ -7,7 +7,7 @@ import {
   type ArticleReport,
 } from "../core/article-rewrite";
 import { validateAndNormalizeDraft, type OpinionMapAnalysis } from "../core/opinion-map";
-import { validateBriefingDraft, type BriefingDraft } from "../core/briefing";
+import { validateBriefingDraft, type BriefingDraft, type BriefingValidationCheck } from "../core/briefing";
 import type { Env } from "../types";
 
 const API_URL = "https://openrouter.ai/api/v1/chat/completions";
@@ -27,12 +27,21 @@ export type ProviderFailure = "missing_key" | "timeout" | "http_400" | "http_401
 export type ProviderBilling = "unbilled" | "uncertain";
 const UNBILLED_FAILURES: ReadonlySet<ProviderFailure> = new Set(["missing_key", "http_400", "http_401", "http_402", "http_404"]);
 export type ProviderResult = { ok: true; result: SummaryResult; costMicros: number } | ProviderFailureResult;
-export type ProviderFailureResult = { ok: false; kind: ProviderFailure; billing: ProviderBilling; costMicros: number | null };
+export type ProviderStageReason = "input_limit" | "http_body_parse" | "http_body_shape" | "missing_content" | "missing_cost"
+  | "json_parse" | "response_shape" | "missing_model" | "validator:summary_payload" | "validator:comment_output"
+  | "validator:opinion_map" | `validator:${BriefingValidationCheck}`
+  | "validator:change_note" | "validator:article_report" | "validator:article_rewrite";
+export type ProviderFailureResult = { ok: false; kind: ProviderFailure; billing: ProviderBilling; costMicros: number | null; stageReason?: ProviderStageReason };
 
 // Single construction point for every provider failure so the billing class
 // cannot drift from the failure kind.
 export function providerFailure(kind: ProviderFailure, costMicros: number | null): ProviderFailureResult {
   return { ok: false, kind, billing: UNBILLED_FAILURES.has(kind) ? "unbilled" : "uncertain", costMicros };
+}
+
+function invalidResponse(task: AIRequestKind, stageReason: ProviderStageReason, costMicros: number | null): ProviderFailureResult {
+  console.warn(JSON.stringify({ event: "provider_invalid_response", kind: task, stage_reason: stageReason }));
+  return { ...providerFailure("invalid_response", costMicros), stageReason };
 }
 
 // The amount to hand to settleSummaryBudget: rejections release the
@@ -313,8 +322,8 @@ export async function generateSummary(env: Env, input: string, kind: "article" |
   }
   if (!response.ok) return statusResult(kind, response, responseText);
   let payload: unknown;
-  try { payload = JSON.parse(responseText); } catch { return providerFailure("invalid_response", null); }
-  if (!payload || typeof payload !== "object") return providerFailure("invalid_response", null);
+  try { payload = JSON.parse(responseText); } catch { return invalidResponse(kind, "http_body_parse", null); }
+  if (!payload || typeof payload !== "object") return invalidResponse(kind, "http_body_shape", null);
   const record = payload as Record<string, any>;
   const cost = costMicros(record.usage?.cost);
   if (record.error) {
@@ -322,12 +331,14 @@ export async function generateSummary(env: Env, input: string, kind: "article" |
     return providerFailure("http_error", cost === null ? null : cost + retryChargeMicros);
   }
   const content = record.choices?.[0]?.message?.content;
-  if (typeof content !== "string") return providerFailure("invalid_response", cost === null ? null : cost + retryChargeMicros);
+  if (typeof content !== "string") return invalidResponse(kind, "missing_content", cost === null ? null : cost + retryChargeMicros);
   let parsed: unknown;
-  try { parsed = JSON.parse(content); } catch { return providerFailure("invalid_response", cost === null ? null : cost + retryChargeMicros); }
+  try { parsed = JSON.parse(content); } catch { return invalidResponse(kind, "json_parse", cost === null ? null : cost + retryChargeMicros); }
   const summary = parseSummaryPayload(parsed);
   const model = typeof record.model === "string" && /^[A-Za-z0-9._:/-]{1,160}$/u.test(record.model) ? record.model : null;
-  if (!summary || !model || cost === null) return providerFailure("invalid_response", cost === null ? null : cost + retryChargeMicros);
+  if (!summary) return invalidResponse(kind, "validator:summary_payload", cost === null ? null : cost + retryChargeMicros);
+  if (!model) return invalidResponse(kind, "missing_model", cost === null ? null : cost + retryChargeMicros);
+  if (cost === null) return invalidResponse(kind, "missing_cost", retryChargeMicros);
   return { ok: true, result: { summary, model }, costMicros: cost + retryChargeMicros };
 }
 
@@ -345,9 +356,9 @@ export async function generateCommentAI(env: Env, input: string, task: CommentAI
   }
   if (!sent.response.ok) return statusResult(task, sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
-  if (!parsed) return providerFailure("invalid_response", null);
+  if (!parsed.ok) return invalidResponse(task, parsed.reason, parsed.cost);
   const output = validateCommentOutput(parsed.value, task);
-  return output ? { ok: true, output, costMicros: parsed.cost } : providerFailure("invalid_response", parsed.cost);
+  return output ? { ok: true, output, costMicros: parsed.cost } : invalidResponse(task, "validator:comment_output", parsed.cost);
 }
 
 export async function generateOpinionMapAI(env: Env, issueContext: string, commentIds: number[], maxCostMicros: number): Promise<{ ok: true; output: OpinionMapAIOutput; costMicros: number } | ProviderFailureResult> {
@@ -360,15 +371,15 @@ export async function generateOpinionMapAI(env: Env, issueContext: string, comme
   catch (error) { return transportFailure("opinion_map", error); }
   if (!sent.response.ok) return statusResult("opinion_map", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
-  if (!parsed) return providerFailure("invalid_response", null);
+  if (!parsed.ok) return invalidResponse("opinion_map", parsed.reason, parsed.cost);
   const output = validateAndNormalizeDraft(parsed.value, commentIds);
-  return output ? { ok: true, output, costMicros: parsed.cost } : providerFailure("invalid_response", parsed.cost);
+  return output ? { ok: true, output, costMicros: parsed.cost } : invalidResponse("opinion_map", "validator:opinion_map", parsed.cost);
 }
 
 export async function generateIssueBriefingAI(env: Env, input: string, sourceIds: number[], relatedIds: number[], maxCostMicros: number): Promise<{ ok: true; output: IssueBriefingAIOutput; model: string; costMicros: number } | ProviderFailureResult> {
   const apiKey = providerKey(env);
   if (!apiKey) return providerFailure("missing_key", null);
-  if (new TextEncoder().encode(input).byteLength > OPINION_MAP_MAX_INPUT_BYTES) return providerFailure("invalid_response", 0);
+  if (new TextEncoder().encode(input).byteLength > OPINION_MAP_MAX_INPUT_BYTES) return invalidResponse("issue_briefing", "input_limit", 0);
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("issue_briefing");
   let sent: { response: Response; text: string };
@@ -376,9 +387,11 @@ export async function generateIssueBriefingAI(env: Env, input: string, sourceIds
   catch (error) { return transportFailure("issue_briefing", error); }
   if (!sent.response.ok) return statusResult("issue_briefing", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
-  if (!parsed || !parsed.model) return providerFailure("invalid_response", parsed?.cost ?? null);
-  const output = validateBriefingDraft(parsed.value, sourceIds, relatedIds);
-  return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost } : providerFailure("invalid_response", parsed.cost);
+  if (!parsed.ok) return invalidResponse("issue_briefing", parsed.reason, parsed.cost);
+  if (!parsed.model) return invalidResponse("issue_briefing", "missing_model", parsed.cost);
+  let validationCheck: BriefingValidationCheck | undefined;
+  const output = validateBriefingDraft(parsed.value, sourceIds, relatedIds, check => { validationCheck = check; });
+  return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost } : invalidResponse("issue_briefing", `validator:${validationCheck ?? "required_fields"}`, parsed.cost);
 }
 
 export type ChangeNoteAIOutput = { change_note: string };
@@ -396,7 +409,7 @@ export function validateChangeNoteDraft(value: unknown): ChangeNoteAIOutput | nu
 export async function generateIssueChangeNoteAI(env: Env, input: string, maxCostMicros: number): Promise<{ ok: true; output: ChangeNoteAIOutput; model: string; costMicros: number } | ProviderFailureResult> {
   const apiKey = providerKey(env);
   if (!apiKey) return providerFailure("missing_key", null);
-  if (new TextEncoder().encode(input).byteLength > OPINION_MAP_MAX_INPUT_BYTES) return providerFailure("invalid_response", 0);
+  if (new TextEncoder().encode(input).byteLength > OPINION_MAP_MAX_INPUT_BYTES) return invalidResponse("issue_change_note", "input_limit", 0);
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("issue_change_note");
   let sent: { response: Response; text: string };
@@ -404,16 +417,17 @@ export async function generateIssueChangeNoteAI(env: Env, input: string, maxCost
   catch (error) { return transportFailure("issue_change_note", error); }
   if (!sent.response.ok) return statusResult("issue_change_note", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
-  if (!parsed || !parsed.model) return providerFailure("invalid_response", parsed?.cost ?? null);
+  if (!parsed.ok) return invalidResponse("issue_change_note", parsed.reason, parsed.cost);
+  if (!parsed.model) return invalidResponse("issue_change_note", "missing_model", parsed.cost);
   const output = validateChangeNoteDraft(parsed.value);
-  return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost } : providerFailure("invalid_response", parsed.cost);
+  return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost } : invalidResponse("issue_change_note", "validator:change_note", parsed.cost);
 }
 
 /// Generate the neutral report that feeds the rewritten article (step 2).
 export async function generateArticleReportAI(env: Env, input: string, maxCostMicros: number): Promise<{ ok: true; output: ArticleReportAIOutput; model: string; costMicros: number } | ProviderFailureResult> {
   const apiKey = providerKey(env);
   if (!apiKey) return providerFailure("missing_key", null);
-  if (new TextEncoder().encode(input).byteLength > ARTICLE_REPORT_MAX_INPUT_BYTES) return providerFailure("invalid_response", 0);
+  if (new TextEncoder().encode(input).byteLength > ARTICLE_REPORT_MAX_INPUT_BYTES) return invalidResponse("article_report", "input_limit", 0);
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("article_report");
   let sent: { response: Response; text: string };
@@ -421,9 +435,10 @@ export async function generateArticleReportAI(env: Env, input: string, maxCostMi
   catch (error) { return transportFailure("article_report", error); }
   if (!sent.response.ok) return statusResult("article_report", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
-  if (!parsed || !parsed.model) return providerFailure("invalid_response", parsed?.cost ?? null);
+  if (!parsed.ok) return invalidResponse("article_report", parsed.reason, parsed.cost);
+  if (!parsed.model) return invalidResponse("article_report", "missing_model", parsed.cost);
   const output = parseArticleReport(parsed.value);
-  return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost } : providerFailure("invalid_response", parsed.cost);
+  return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost } : invalidResponse("article_report", "validator:article_report", parsed.cost);
 }
 
 /// Rewrite the article from the report plus the cleaned original (step 3).
@@ -433,7 +448,7 @@ export async function generateArticleRewriteAI(env: Env, input: string, maxCostM
   // Report + source must fit the 32,000-byte total; the pipeline trims the
   // source to 24,000 bytes at a sentence boundary, so an over-limit payload is
   // a caller defect rather than something to cut mid-sentence here.
-  if (new TextEncoder().encode(input).byteLength > ARTICLE_REWRITE_MAX_INPUT_BYTES) return providerFailure("invalid_response", 0);
+  if (new TextEncoder().encode(input).byteLength > ARTICLE_REWRITE_MAX_INPUT_BYTES) return invalidResponse("article_rewrite", "input_limit", 0);
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("article_rewrite");
   let sent: { response: Response; text: string };
@@ -441,25 +456,36 @@ export async function generateArticleRewriteAI(env: Env, input: string, maxCostM
   catch (error) { return transportFailure("article_rewrite", error); }
   if (!sent.response.ok) return statusResult("article_rewrite", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
-  if (!parsed || !parsed.model) return providerFailure("invalid_response", parsed?.cost ?? null);
+  if (!parsed.ok) return invalidResponse("article_rewrite", parsed.reason, parsed.cost);
+  if (!parsed.model) return invalidResponse("article_rewrite", "missing_model", parsed.cost);
   const output = parseRewriteBody(parsed.value);
-  return output ? { ok: true, output: { body: output }, model: parsed.model, costMicros: parsed.cost } : providerFailure("invalid_response", parsed.cost);
+  return output ? { ok: true, output: { body: output }, model: parsed.model, costMicros: parsed.cost } : invalidResponse("article_rewrite", "validator:article_rewrite", parsed.cost);
 }
 
-function parseProviderPayload(text: string): { value: Record<string, unknown>; cost: number; model: string | null } | null {
+type ParsedProviderPayload = { ok: true; value: Record<string, unknown>; cost: number; model: string | null }
+  | { ok: false; reason: ProviderStageReason; cost: number | null };
+
+function parseProviderPayload(text: string): ParsedProviderPayload {
+  let envelope: Record<string, any>;
   try {
-    const envelope = JSON.parse(text) as Record<string, any>;
-    const cost = costMicros(envelope.usage?.cost);
-    const content = envelope.choices?.[0]?.message?.content;
-    if (typeof content !== "string" || cost === null) return null;
-    const value: unknown = JSON.parse(content);
-    const model = typeof envelope.model === "string" && /^[A-Za-z0-9._:/-]{1,160}$/u.test(envelope.model) ? envelope.model : null;
-    return value && typeof value === "object" && !Array.isArray(value)
-      ? { value: value as Record<string, unknown>, cost, model }
-      : null;
+    envelope = JSON.parse(text) as Record<string, any>;
   } catch {
-    return null;
+    return { ok: false, reason: "http_body_parse", cost: null };
   }
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) return { ok: false, reason: "http_body_shape", cost: null };
+  const cost = costMicros(envelope.usage?.cost);
+  const content = envelope.choices?.[0]?.message?.content;
+  if (typeof content !== "string") return { ok: false, reason: "missing_content", cost };
+  if (cost === null) return { ok: false, reason: "missing_cost", cost: null };
+  let value: unknown;
+  try {
+    value = JSON.parse(content);
+  } catch {
+    return { ok: false, reason: "json_parse", cost };
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, reason: "response_shape", cost };
+  const model = typeof envelope.model === "string" && /^[A-Za-z0-9._:/-]{1,160}$/u.test(envelope.model) ? envelope.model : null;
+  return { ok: true, value: value as Record<string, unknown>, cost, model };
 }
 
 function validateCommentOutput(value: Record<string, unknown>, task: CommentAITask): CommentAIOutput | null {

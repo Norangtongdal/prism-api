@@ -33,34 +33,43 @@ function sentences(value: string): number {
   return (value.match(/[.!?。！？](?:["'”’)]*)/gu) ?? []).length;
 }
 
-export function validateBriefingDraft(value: unknown, sourceIds: number[], relatedIds: number[]): BriefingDraft | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+export type BriefingValidationCheck = "object_shape" | "required_fields" | "summary" | "body_count" | "body_text" | "body_sentence_count"
+  | "unconfirmed" | "perspectives_count" | "concerns_count" | "perspective_shape" | "perspective_text" | "source_ref" | "related_refs";
+
+export function validateBriefingDraft(value: unknown, sourceIds: number[], relatedIds: number[], onFailure?: (check: BriefingValidationCheck) => void): BriefingDraft | null {
+  const fail = (check: BriefingValidationCheck): null => {
+    onFailure?.(check);
+    return null;
+  };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return fail("object_shape");
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).sort().join(",") !== "body,concerns,perspectives,related_refs,summary,unconfirmed") return null;
-  if (!text(raw.summary, 1000) || !Array.isArray(raw.body) || raw.body.length < 1 || raw.body.length > 8) return null;
-  if (!raw.body.every(item => text(item, 600) && sentences(item) >= 1 && sentences(item) <= 2)) return null;
-  if (!Array.isArray(raw.unconfirmed) || raw.unconfirmed.length > 10 || !raw.unconfirmed.every(item => text(item, 240))) return null;
-  if (!Array.isArray(raw.perspectives) || raw.perspectives.length > 8) return null;
-  if (!Array.isArray(raw.concerns) || raw.concerns.length > 4 || !raw.concerns.every(item => text(item, CONCERN_MAX_CHARS))) return null;
+  if (Object.keys(raw).sort().join(",") !== "body,concerns,perspectives,related_refs,summary,unconfirmed") return fail("required_fields");
+  if (!text(raw.summary, 1000)) return fail("summary");
+  if (!Array.isArray(raw.body) || raw.body.length < 1 || raw.body.length > 8) return fail("body_count");
+  if (!raw.body.every(item => text(item, 600))) return fail("body_text");
+  if (!raw.body.every(item => sentences(item as string) >= 1 && sentences(item as string) <= 2)) return fail("body_sentence_count");
+  if (!Array.isArray(raw.unconfirmed) || raw.unconfirmed.length > 10 || !raw.unconfirmed.every(item => text(item, 240))) return fail("unconfirmed");
+  if (!Array.isArray(raw.perspectives) || raw.perspectives.length > 8) return fail("perspectives_count");
+  if (!Array.isArray(raw.concerns) || raw.concerns.length > 4 || !raw.concerns.every(item => text(item, CONCERN_MAX_CHARS))) return fail("concerns_count");
   const sources = new Set(sourceIds);
   const perspectives: BriefingPerspectiveDraft[] = [];
   for (const item of raw.perspectives) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    if (!item || typeof item !== "object" || Array.isArray(item)) return fail("perspective_shape");
     const perspective = item as Record<string, unknown>;
-    if (Object.keys(perspective).sort().join(",") !== "alternative,claim,evidence,keyword,name,source_ref") return null;
+    if (Object.keys(perspective).sort().join(",") !== "alternative,claim,evidence,keyword,name,source_ref") return fail("perspective_shape");
     if (!text(perspective.name, 60) || !text(perspective.keyword, 32) || !text(perspective.claim, 500)
-      || !text(perspective.evidence, 500) || !(perspective.alternative === null || text(perspective.alternative, 400))
-      || !Number.isSafeInteger(perspective.source_ref) || !sources.has(perspective.source_ref as number)) return null;
+      || !text(perspective.evidence, 500) || !(perspective.alternative === null || text(perspective.alternative, 400))) return fail("perspective_text");
+    if (!Number.isSafeInteger(perspective.source_ref) || !sources.has(perspective.source_ref as number)) return fail("source_ref");
     perspectives.push({
       name: perspective.name.trim(), keyword: perspective.keyword.trim(), claim: perspective.claim.trim(), evidence: perspective.evidence.trim(),
       alternative: typeof perspective.alternative === "string" ? perspective.alternative.trim() : null,
       source_ref: perspective.source_ref as number,
     });
   }
-  if (!Array.isArray(raw.related_refs) || raw.related_refs.length > 8) return null;
+  if (!Array.isArray(raw.related_refs) || raw.related_refs.length > 8) return fail("related_refs");
   const relatedSet = new Set(relatedIds);
   const related = raw.related_refs as unknown[];
-  if (!related.every(id => Number.isSafeInteger(id) && relatedSet.has(id as number)) || new Set(related).size !== related.length) return null;
+  if (!related.every(id => Number.isSafeInteger(id) && relatedSet.has(id as number)) || new Set(related).size !== related.length) return fail("related_refs");
   return {
     summary: raw.summary.trim(), body: (raw.body as string[]).map(item => item.trim()),
     unconfirmed: (raw.unconfirmed as string[]).map(item => item.trim()), perspectives,

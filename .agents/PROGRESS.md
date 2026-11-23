@@ -6,6 +6,22 @@ updated: 2026-11-23
 
 # Progress
 
+## 2026-11-23 — `invalid_response` 단계 진단 로그
+
+### Completed
+- OpenRouter의 `invalid_response` 결과에 고정된 `stage_reason`을 추가하고, payload 파싱·JSON 파싱·모델/비용 누락·입력 크기 초과·검증 실패 원인을 민감 정보 없이 구조화 로그로 남긴다.
+- Briefing validator는 기존 검증 결과를 바꾸지 않고 실패 검사명을 선택적 진단 callback으로 제공한다. 요약/브리핑/변경 내용 및 보고서·재작성의 skip 로그에는 정수형 대상 ID와 stage reason을 포함한다.
+- `npm run typecheck`, `npm test` 통과. 로컬 feature branch 커밋 완료; push·develop 통합·배포는 수행하지 않았다.
+
+### Blockers
+- None
+
+### Notes
+- 원인 수정은 별도 라운드다. Billing 분류, backoff, 검증 규칙 및 저장 계약은 변경하지 않는다.
+
+### Next
+- root 리뷰를 기다린다.
+
 ## 2026-11-23 — 연구 허가 기간 Daum 기사 수집 재개
 
 ### Completed
