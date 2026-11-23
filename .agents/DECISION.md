@@ -1,8 +1,26 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-16
+updated: 2026-11-23
 ---
+
+## DEC-261123-daum-research-window-a695 — 연구 허가 기간에 한해 Daum 기사 robots 제한을 우회한다
+
+- **Date**: 2026-11-23
+- **Status**: Active
+
+### Context
+[Fact] 2026-11-23 관측에서 `v.daum.net/robots.txt`는 `User-agent: *` / `Disallow: /`로 끝나며 명시적 AI 봇 금지도 포함한다. `news.daum.net/robots.txt`는 404이고 섹션 목록은 계속 200으로 응답했다.
+[Assumption] 사용자는 연구 목적 크롤링 허가를 12월 31일까지 받았다고 보고했다. 허가 문서는 확인되지 않았다. "12.31까지"는 KST 2026-12-31 23:59:59까지(그 시각은 제외)로 해석한다.
+
+### Decision
+유효 기간 안에만, `v.daum.net`의 기존 `/v/\d+` 기사 경로를 대상으로 기사 호스트의 robots disallow를 예외 허용한다. 권한 로그를 남기며 식별 가능한 정직한 User-Agent를 유지한다. 기간 만료 후 robots 제한을 자동으로 그대로 적용한다. 목록 호스트의 robots 판정, robots 조회 실패 시 fail-closed, 요청·응답·시간 예산, 본문 비공개 및 30일 보존은 변경하지 않는다.
+
+### Consequences
+이 예외는 사용자 보고 허가에 근거한 `[Assumption]`이며 검증된 법적 허가로 취급하지 않는다. 2026-12-31 23:59:59 KST부터 별도 설정이나 배포 없이 우회가 중단된다.
+
+### Alternatives
+robots 제한을 계속 준수해 크롤을 중지하는 방안은 보고된 연구 허가 기간의 수집 목적을 충족하지 못하므로 선택하지 않았다. UA 위장이나 전역 robots 비활성화는 제외했다.
 
 ## DEC-261119-no-monthly-cap-7d3b — 운영은 월 AI 예산 상한 없이 실행한다 (사용자 결정, 원 DEC-007 상한 대체)
 

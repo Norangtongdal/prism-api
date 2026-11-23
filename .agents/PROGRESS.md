@@ -1,10 +1,25 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-19
+updated: 2026-11-23
 ---
 
 # Progress
+
+## 2026-11-23 — 연구 허가 기간 Daum 기사 수집 재개
+
+### Completed
+- `v.daum.net/robots.txt`의 `Disallow: /`로 모든 기사 후보가 거부되던 동작을 수정했다. 사용자 보고 연구 허가를 문서 미검증 `[Assumption]`으로 기록하고, 기존 `/v/\d+` 경로에 한해 2026-12-31 23:59:59 KST 직전까지 예외를 적용한다(DEC-261123-daum-research-window-a695).
+- 예외 사용 시 구조화 경고를 남기며 UA, 요청/바이트/시간 예산과 목록 robots·robots 조회 실패 처리는 유지한다.
+
+### Blockers
+- None
+
+### Notes
+- `news.daum.net` 목록 robots의 404 허용 정책 및 `v.daum.net` robots 404 동작은 변경하지 않았다.
+
+### Next
+- 검증 통과, feature branch에 로컬 커밋 완료. 배포·push는 하지 않았다.
 
 ## 2026-11-19 — 변경 내용·이미지 수집 실시간 검증과 문서 정리 (Round 12, docs only)
 

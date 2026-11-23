@@ -3,7 +3,7 @@
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
-import { ingestDaum, MAX_EXTERNAL_FETCHES_PER_CRON, pruneExpiredBodies, robotsAllowsPath, UNMAPPED_CATEGORIES } from "../src/adapters/daum-crawler";
+import { articleUrlAllowed, DAUM_RESEARCH_PERMISSION_EXPIRES_AT, ingestDaum, MAX_EXTERNAL_FETCHES_PER_CRON, pruneExpiredBodies, robotsAllowsPath, UNMAPPED_CATEGORIES } from "../src/adapters/daum-crawler";
 import { parseDaumArticle, parseDaumList, plainText } from "../src/core/daum-html";
 import { safeLink } from "../src/core/validation";
 import worker from "../src/index";
@@ -70,6 +70,15 @@ function mockedCrawlerFetch(options: { deniedPath?: string; deniedArticlePath?: 
 }
 
 describe("Daum source fixture parsing", () => {
+  it("allows only v.daum.net article paths under the time-boxed research permission", () => {
+    const denied = { crawlAllowed: true, text: "User-agent: *\nDisallow: /" };
+    expect(DAUM_RESEARCH_PERMISSION_EXPIRES_AT).toBe(Date.parse("2026-12-31T23:59:59+09:00"));
+    expect(articleUrlAllowed("https://v.daum.net/v/123", denied, DAUM_RESEARCH_PERMISSION_EXPIRES_AT - 1)?.pathname).toBe("/v/123");
+    expect(articleUrlAllowed("https://v.daum.net/v/123", denied, DAUM_RESEARCH_PERMISSION_EXPIRES_AT)).toBeNull();
+    expect(articleUrlAllowed("https://v.daum.net/other/123", denied, DAUM_RESEARCH_PERMISSION_EXPIRES_AT - 1)).toBeNull();
+    expect(articleUrlAllowed("https://v.daum.net/v/123", { crawlAllowed: false, text: "" }, DAUM_RESEARCH_PERMISSION_EXPIRES_AT - 1)).toBeNull();
+  });
+
   it("extracts server-rendered category items and publisher attribution", () => {
     expect(parseDaumList(politicsHtml, "정치", "정치")).toEqual([{
       url: "https://v.daum.net/v/20261027000204331",
@@ -286,7 +295,7 @@ describe("Daum crawler fetch and body safeguards", () => {
     }
   });
 
-  it("fails closed on robots 5xx and honors article-host disallow", async () => {
+  it("fails closed on robots 5xx and applies the scoped research exception to article disallow", async () => {
     const unavailable = mockedCrawlerFetch({ robotsStatus: 503 });
     vi.stubGlobal("fetch", unavailable.fetchMock);
     try {
@@ -300,7 +309,7 @@ describe("Daum crawler fetch and body safeguards", () => {
     vi.stubGlobal("fetch", deniedArticle.fetchMock);
     try {
       await ingestDaum({ ...env, ARTICLE_BODY_RETENTION_DAYS: "30" }, 1_800_000_000);
-      expect(deniedArticle.calls.some(call => call.url === "https://v.daum.net/v/20261027000204331")).toBe(false);
+      expect(deniedArticle.calls.some(call => call.url === "https://v.daum.net/v/20261027000204331")).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }
