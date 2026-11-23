@@ -219,15 +219,27 @@ export async function issuePoolHeader(db: D1Database, issueId: number): Promise<
     FROM (
       SELECT 2 live,i.issue_id,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at
         FROM issue_generation_issues i JOIN issue_generation_state state ON i.generation_id=state.generation_id
-        WHERE state.singleton=1 AND i.issue_id=?
+        WHERE state.singleton=1 AND i.issue_id=? AND NOT EXISTS(SELECT 1 FROM issue_admin_state h WHERE h.issue_id=i.issue_id AND h.hidden_at IS NOT NULL)
       UNION ALL
       SELECT 1,a.issue_id,a.title,a.category,a.updated_at FROM archived_issues a WHERE a.issue_id=?
       UNION ALL
       SELECT 3,t.id,t.title,t.category,t.updated_at FROM team_issues t WHERE t.id=?
       UNION ALL
       SELECT 0,i2.id,i2.title,i2.category,i2.updated_at FROM issues i2 WHERE i2.id=?
+        AND NOT EXISTS(SELECT 1 FROM issue_admin_state h WHERE h.issue_id=i2.id AND h.hidden_at IS NOT NULL)
     ) selected ORDER BY live DESC LIMIT 1`).bind(issueId, issueId, issueId, issueId).first<IssueHeaderRow>();
   return row ?? null;
+}
+
+export async function isPublicIssue(db: D1Database, issueId: number): Promise<boolean> {
+  const row = await db.prepare(`SELECT 1 FROM (
+    SELECT i.issue_id FROM issue_generation_issues i JOIN issue_generation_state s ON s.generation_id=i.generation_id
+      WHERE s.singleton=1 AND i.issue_id=? AND NOT EXISTS(SELECT 1 FROM issue_admin_state h WHERE h.issue_id=i.issue_id AND h.hidden_at IS NOT NULL)
+    UNION ALL SELECT a.issue_id FROM archived_issues a WHERE a.issue_id=? AND NOT EXISTS(SELECT 1 FROM issue_admin_state h WHERE h.issue_id=a.issue_id AND h.hidden_at IS NOT NULL)
+    UNION ALL SELECT t.id FROM team_issues t WHERE t.id=? AND t.status='published'
+    UNION ALL SELECT i.id FROM issues i WHERE i.id=? AND NOT EXISTS(SELECT 1 FROM issue_admin_state h WHERE h.issue_id=i.id AND h.hidden_at IS NOT NULL)
+  ) LIMIT 1`).bind(issueId,issueId,issueId,issueId).first();
+  return row !== null;
 }
 
 type ArchivedIssueRow = { issue_id: number; cluster_key: string; summary: string | null; summary_model: string | null; briefing_data: string | null };
@@ -317,11 +329,13 @@ const ISSUE_POOL_SQL = `WITH active AS (SELECT generation_id FROM issue_generati
     SELECT 1 live,i.issue_id,i.cluster_key,i.title issue_title,i.category issue_category,i.updated_at issue_updated_at,
       i.summary issue_summary,i.summary_model issue_model,i.briefing_data issue_briefing_data,cn.change_note issue_change_note
     FROM issue_generation_issues i JOIN active ON i.generation_id=active.generation_id
-    LEFT JOIN issue_change_notes cn ON cn.issue_id=i.issue_id
+    LEFT JOIN issue_admin_state adm ON adm.issue_id=i.issue_id
+    LEFT JOIN issue_change_notes cn ON cn.issue_id=i.issue_id WHERE adm.hidden_at IS NULL
     UNION ALL
     SELECT 0 live,a.issue_id,a.cluster_key,a.title issue_title,a.category issue_category,a.updated_at issue_updated_at,
       a.summary issue_summary,a.summary_model issue_model,a.briefing_data issue_briefing_data,cn.change_note issue_change_note
-    FROM archived_issues a LEFT JOIN issue_change_notes cn ON cn.issue_id=a.issue_id WHERE NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN active ON c.generation_id=active.generation_id
+    FROM archived_issues a LEFT JOIN issue_change_notes cn ON cn.issue_id=a.issue_id LEFT JOIN issue_admin_state adm ON adm.issue_id=a.issue_id
+    WHERE adm.hidden_at IS NULL AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN active ON c.generation_id=active.generation_id
       WHERE c.issue_id=a.issue_id)
   )`;
 
@@ -341,14 +355,23 @@ const ISSUE_ROW_SQL = `
 
 export async function listIssues(db: D1Database, offset: number): Promise<PublicIssue[]> {
   const rows = await db.prepare(`${ISSUE_POOL_SQL},
-    selected AS (SELECT * FROM pool ORDER BY issue_updated_at DESC,issue_id DESC LIMIT ${ISSUES_PAGE_LIMIT} OFFSET ?)
+    selected AS (SELECT pool.*,adm.pinned_position FROM pool LEFT JOIN issue_admin_state adm ON adm.issue_id=pool.issue_id
+      ORDER BY CASE WHEN adm.pinned_position IS NULL THEN 1 ELSE 0 END,adm.pinned_position,issue_updated_at DESC,issue_id DESC
+      LIMIT ${ISSUES_PAGE_LIMIT} OFFSET ?)
     SELECT selected.*,${ISSUE_ROW_SQL}
     ORDER BY selected.issue_updated_at DESC,selected.issue_id DESC,a.id ASC`).bind(offset).all<IssueRow>();
   const teamIssues = offset === 0
     ? await Promise.all((await listTeamIssues(db)).map(team => teamPublicIssue(db, team)))
     : [];
+  const [pins] = await Promise.all([
+    db.prepare("SELECT issue_id,pinned_position FROM issue_admin_state WHERE pinned_position IS NOT NULL")
+      .all<{ issue_id: number; pinned_position: number }>(),
+  ]);
+  const pinOrder = new Map(pins.results.map(row => [row.issue_id,row.pinned_position]));
   return [...hydrateIssues(rows.results), ...teamIssues]
-    .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id)
+    .sort((a, b) => (pinOrder.has(a.id) ? 0 : 1) - (pinOrder.has(b.id) ? 0 : 1)
+      || (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0)
+      || b.updated_at - a.updated_at || b.id - a.id)
     .slice(0, ISSUES_PAGE_LIMIT);
 }
 
@@ -359,7 +382,7 @@ export async function getIssue(db: D1Database, issueId: number): Promise<PublicI
     ORDER BY selected.issue_updated_at DESC,selected.issue_id DESC,a.id ASC`).bind(issueId).all<IssueRow>();
   const issues = hydrateIssues(rows.results);
   if (issues.length === 1) return issues[0];
-  const teamIssue = await getTeamIssue(db, issueId);
+  const teamIssue = await getTeamIssue(db, issueId, false);
   return teamIssue ? teamPublicIssue(db, teamIssue) : null;
 }
 

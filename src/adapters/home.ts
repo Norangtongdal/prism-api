@@ -21,6 +21,7 @@ type IssueRow = {
   article_summary: string | null;
   article_model: string | null;
   comment_count: number;
+  pinned_position: number | null;
 };
 
 type CursorRow = { last_viewed_at: number };
@@ -53,9 +54,11 @@ export async function homeFeed(
   // ordering and the interest reason. `추천순`/`최신순` themselves are untouched:
   // with personalization off, 추천순 falls back to the plain recency order.
   const personalizedSort = sort === "recommended" && personalized;
-  const [count, teamIssues] = await Promise.all([
+  const [count, teamIssues, pins] = await Promise.all([
     countNewIssues(db, lastHomeViewAt),
     offset === 0 ? listTeamIssues(db) : Promise.resolve([]),
+    db.prepare("SELECT issue_id,pinned_position FROM issue_admin_state WHERE pinned_position IS NOT NULL")
+      .all<{ issue_id: number; pinned_position: number }>(),
   ]);
   const rows = await fetchHomePage(db, userId, category, personalizedSort, offset);
   // The reason depends on the personalization setting, not on the sort: `최신순`
@@ -78,7 +81,10 @@ export async function homeFeed(
       image_attribution: team.image_attribution, thought_chips: team.thought_chips,
     });
   }
-  issues.sort((a, b) => (personalizedSort ? Number(b.recommendation_interest !== null) - Number(a.recommendation_interest !== null) : 0)
+  const pinOrder = new Map(pins.results.map(row => [row.issue_id,row.pinned_position]));
+  issues.sort((a, b) => (pinOrder.has(a.id) ? 0 : 1) - (pinOrder.has(b.id) ? 0 : 1)
+    || (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0)
+    || (personalizedSort ? Number(b.recommendation_interest !== null) - Number(a.recommendation_interest !== null) : 0)
     || b.updated_at - a.updated_at || b.id - a.id);
   const hasMore = issues.length > HOME_PAGE_SIZE;
   return {
@@ -95,12 +101,15 @@ export async function countNewIssues(db: D1Database, since: number | null): Prom
   if (since === null) return 0;
   const row = await db.prepare(`SELECT COUNT(*) AS count FROM (
     SELECT issue.updated_at FROM issue_generation_state state
-      JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id WHERE state.singleton=1
+      JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
+      LEFT JOIN issue_admin_state hidden ON hidden.issue_id=issue.issue_id
+      WHERE state.singleton=1 AND hidden.hidden_at IS NULL
     UNION ALL
-    SELECT a.updated_at FROM archived_issues a WHERE NOT EXISTS(SELECT 1 FROM issue_generation_state s
+    SELECT a.updated_at FROM archived_issues a LEFT JOIN issue_admin_state hidden ON hidden.issue_id=a.issue_id
+      WHERE hidden.hidden_at IS NULL AND NOT EXISTS(SELECT 1 FROM issue_generation_state s
       JOIN issue_generation_issues c ON c.generation_id=s.generation_id WHERE s.singleton=1 AND c.issue_id=a.issue_id)
     UNION ALL
-    SELECT team.updated_at FROM team_issues team
+    SELECT team.updated_at FROM team_issues team WHERE team.status='published'
   ) pool WHERE pool.updated_at>?`).bind(since).first<CountRow>();
   return row?.count ?? 0;
 }
@@ -126,23 +135,26 @@ async function fetchHomePage(
       pool AS (
         SELECT 1 live,issue.issue_id,issue.cluster_key,issue.title issue_title,issue.category issue_category,
           issue.updated_at issue_updated_at,issue.summary issue_summary,issue.summary_model issue_model,
+          adm.pinned_position,
           CASE WHEN EXISTS(SELECT 1 FROM interests interest
             WHERE interest.user_id=? AND interest.category=issue.category) THEN 1 ELSE 0 END interest_match
         FROM issue_generation_state state
         JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
-        WHERE state.singleton=1 AND (?='' OR issue.category=?)
+        LEFT JOIN issue_admin_state adm ON adm.issue_id=issue.issue_id
+        WHERE state.singleton=1 AND adm.hidden_at IS NULL AND (?='' OR issue.category=?)
         UNION ALL
-        SELECT 0 live,a.issue_id,a.cluster_key,a.title,a.category,a.updated_at,a.summary,a.summary_model,
+        SELECT 0 live,a.issue_id,a.cluster_key,a.title,a.category,a.updated_at,a.summary,a.summary_model,adm.pinned_position,
           CASE WHEN EXISTS(SELECT 1 FROM interests interest
             WHERE interest.user_id=? AND interest.category=a.category) THEN 1 ELSE 0 END interest_match
-        FROM archived_issues a
-        WHERE (?='' OR a.category=?) AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c
+        FROM archived_issues a LEFT JOIN issue_admin_state adm ON adm.issue_id=a.issue_id
+        WHERE adm.hidden_at IS NULL AND (?='' OR a.category=?) AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c
           JOIN active ON c.generation_id=active.generation_id WHERE c.issue_id=a.issue_id)
       ),
       selected AS (
         SELECT * FROM pool
-        ORDER BY CASE WHEN ?=1 THEN interest_match ELSE 0 END DESC,
-          issue_updated_at DESC,issue_id DESC
+        ORDER BY CASE WHEN pinned_position IS NULL THEN 1 ELSE 0 END,pinned_position,
+          CASE WHEN ?=1 THEN interest_match ELSE 0 END DESC,
+         issue_updated_at DESC,issue_id DESC
         LIMIT ? OFFSET ?
       )
     SELECT selected.*,
@@ -158,7 +170,8 @@ async function fetchHomePage(
       AND live_link.cluster_key=selected.cluster_key
     LEFT JOIN archived_issue_articles archive_link ON selected.live=0 AND archive_link.issue_id=selected.issue_id
     JOIN articles article ON article.id=COALESCE(live_link.article_id,archive_link.article_id)
-    ORDER BY CASE WHEN ?=1 THEN selected.interest_match ELSE 0 END DESC,
+    ORDER BY CASE WHEN selected.pinned_position IS NULL THEN 1 ELSE 0 END,selected.pinned_position,
+      CASE WHEN ?=1 THEN selected.interest_match ELSE 0 END DESC,
       selected.issue_updated_at DESC,selected.issue_id DESC,article.id ASC`)
     .bind(userId ?? 0, category, category, userId ?? 0, category, category, ordered, HOME_PAGE_SIZE + 1, offset, ordered)
     .all<IssueRow>();

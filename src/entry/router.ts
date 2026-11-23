@@ -1,7 +1,7 @@
 import type { Env } from "../types";
 import { CATEGORIES } from "../types";
 import { article, articleDetail, records } from "../adapters/db";
-import { anchorArticleForIssue, getIssue, issueIdForArticle, issuePoolHeader, listIssues } from "../adapters/issues";
+import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
 import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, aiCommentDraft } from "../adapters/comments_ai";
@@ -10,7 +10,8 @@ import { charCount, emailPattern, validCategory, validDeviceKey, validNickname }
 import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
 import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
-import { adminDeleteComment, adminTokenMatches, createTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, setCommentHidden, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
+import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, setCommentHidden, setTeamIssueStatus, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
+import { dashboard, deleteNotice, getAdminUser, isUserSuspended, listAdminNotices, listAdminReports, listAdminUsers, listAuditLog, listCrawledIssues, listNotices, mutateNotice, resolveReport, scheduleBriefingRegeneration, setCrawledIssueState, setUserSuspended, validateNotice } from "../adapters/admin-extended";
 
 const MAX_BODY = 8192;
 
@@ -68,10 +69,19 @@ async function body(request: Request, maxBytes = MAX_BODY): Promise<Record<strin
 }
 
 function methodPathAllowed(path: string, method: string): boolean {
-  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home", "/v1/app/version"].includes(path)) return method === "GET";
+  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home", "/v1/app/version", "/v1/notices"].includes(path)) return method === "GET";
   if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout", "/v1/auth/anonymous"].includes(path)) return method === "POST";
   if (path === "/v1/me/home-view") return method === "POST";
   if (path === "/admin/api/comments") return method === "GET";
+  if (["/admin/api/dashboard", "/admin/api/reports", "/admin/api/users", "/admin/api/crawled-issues", "/admin/api/audit-log"].includes(path)) return method === "GET";
+  if (/^\/admin\/api\/reports\/\d+\/resolve$/.test(path)) return method === "POST";
+  if (/^\/admin\/api\/users\/\d+$/.test(path)) return method === "GET";
+  if (/^\/admin\/api\/users\/\d+\/(suspend|unsuspend)$/.test(path)) return method === "POST";
+  if (/^\/admin\/api\/crawled-issues\/\d+\/(hide|unhide|pin|unpin|regenerate-briefing)$/.test(path)) return method === "POST";
+  if (path === "/admin/api/notices") return ["GET","POST"].includes(method);
+  if (/^\/admin\/api\/notices\/\d+$/.test(path)) return ["PUT","DELETE"].includes(method);
+  if (/^\/admin\/api\/issues\/\d+\/(publish|unpublish)$/.test(path)) return method === "POST";
+  if (/^\/admin\/api\/issues\/\d+$/.test(path)) return ["GET", "PUT", "DELETE"].includes(method);
   if (/^\/admin\/api\/comments\/\d+\/(hide|unhide)$/.test(path)) return method === "POST";
   if (/^\/admin\/api\/comments\/\d+$/.test(path)) return method === "DELETE";
   if (path === "/admin/api/issues") return ["GET", "POST"].includes(method);
@@ -106,6 +116,10 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (path === "/v1/ai/comment-draft") return method === "POST";
   if (/^\/v1\/me\/saved\/\d+$/.test(path)) return ["POST", "DELETE"].includes(method);
   return false;
+}
+
+function isUgcWritePath(path: string): boolean {
+  return /^\/v1\/(articles\/\d+\/comments|issues\/\d+\/comments|comments\/\d+(?:\/(?:report|reactions|opinion-map-correction))?|me\/thoughts(?:\/\d+)?)$/.test(path);
 }
 
 async function authenticate(request: Request, env: Env): Promise<number | null> {
@@ -159,6 +173,7 @@ async function articleCommentsRoute(request: Request, env: Env, url: URL, articl
     if (!user) return reply(request, env, 401, { error: "login_required" });
     return recordRoute(request, env, user, "comments", articleId);
   }
+  if (!await isPublicIssue(env.DB,issueId)) return reply(request,env,404,{error:"not_found"});
 
   const sort = url.searchParams.get("sort") ?? "latest";
   const toneFilter = url.searchParams.get("tone_filter") ?? "false";
@@ -263,13 +278,25 @@ async function listArticles(request: Request, env: Env, url: URL): Promise<Respo
   const order = sort === "newest" ? "fetched_at DESC" : "id DESC";
   const categoryFilter = category ? "category=? AND " : "";
   const categoryBindings = category ? [category] : [];
-  const sql = `SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE ${categoryFilter}(?='' OR instr(lower(title),lower(?))>0) ORDER BY ${order},id DESC LIMIT 20 OFFSET ?`;
+  const sql = `SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles
+    WHERE NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
+      WHERE s.article_id=articles.id AND t.status='draft' AND articles.fetched_at=0
+        AND NOT EXISTS(SELECT 1 FROM issue_generation_articles l WHERE l.article_id=articles.id)
+        AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)
+        AND NOT EXISTS(SELECT 1 FROM issue_articles l WHERE l.article_id=articles.id))
+      AND ${categoryFilter}(?='' OR instr(lower(title),lower(?))>0) ORDER BY ${order},id DESC LIMIT 20 OFFSET ?`;
   const result = await env.DB.prepare(sql).bind(...categoryBindings, query, query, offset).all<Record<string, unknown>>();
   return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
 async function listPerspectives(request: Request, env: Env, category: string, id: number): Promise<Response> {
-  const result = await env.DB.prepare("SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE category=? AND id!=? ORDER BY fetched_at DESC LIMIT 10").bind(category, id).all<Record<string, unknown>>();
+  const result = await env.DB.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE category=? AND id!=?
+    AND NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
+      WHERE s.article_id=articles.id AND t.status='draft' AND articles.fetched_at=0
+        AND NOT EXISTS(SELECT 1 FROM issue_generation_articles l WHERE l.article_id=articles.id)
+        AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)
+        AND NOT EXISTS(SELECT 1 FROM issue_articles l WHERE l.article_id=articles.id))
+    ORDER BY fetched_at DESC LIMIT 10`).bind(category, id).all<Record<string, unknown>>();
   return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
@@ -350,6 +377,7 @@ async function thoughtRoute(request: Request, env: Env, user: number, rawId: str
 }
 
 async function issueSavedRoute(request: Request, env: Env, issueId: number): Promise<Response> {
+  if (!await isPublicIssue(env.DB,issueId)) return reply(request,env,404,{error:"not_found"});
   const user = await authenticate(request, env);
   if (!user) return reply(request, env, 401, { error: "login_required" });
   const result = await toggleSavedIssue(env.DB, user, issueId, request.method === "POST");
@@ -406,6 +434,7 @@ async function homeViewRoute(request: Request, env: Env, user: number): Promise<
 async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
   const issueId = Number(parts[2]);
   if (!Number.isSafeInteger(issueId)) return reply(request, env, 404, { error: "not_found" });
+  if (!await isPublicIssue(env.DB,issueId)) return reply(request,env,404,{error:"not_found"});
   const sort = url.searchParams.get("sort") ?? "latest";
   const toneFilter = url.searchParams.get("tone_filter") ?? "false";
   if (toneFilter !== "true" && toneFilter !== "false") return reply(request, env, 400, { error: "invalid_filter" });
@@ -623,13 +652,105 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
     }
     return reply(request, env, 200, { items: await listAdminComments(env.DB, mode === "reported", limit, offset) });
   }
+  if (path === "/admin/api/dashboard") return reply(request,env,200,await dashboard(env.DB));
+  if (path === "/admin/api/reports") {
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000) {
+      return reply(request,env,400,{error:"invalid_input"});
+    }
+    return reply(request,env,200,{items:await listAdminReports(env.DB,limit,offset)});
+  }
+  const reportMatch = path.match(/^\/admin\/api\/reports\/(\d+)\/resolve$/);
+  if (reportMatch) {
+    const id = Number(reportMatch[1]);
+    const data = await body(request);
+    if (!Number.isSafeInteger(id) || id <= 0 || !["processed","rejected"].includes(String(data?.resolution))) return reply(request,env,400,{error:"invalid_input"});
+    const ok = await resolveReport(env.DB,id,data!.resolution as "processed" | "rejected");
+    return ok ? reply(request,env,200,{status:"ok",resolution:data!.resolution,resolved_by:"ADMIN"}) : reply(request,env,404,{error:"not_found"});
+  }
+  if (path === "/admin/api/users") {
+    const q = (url.searchParams.get("q") ?? "").trim();
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    if (q.length > 100 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request,env,400,{error:"invalid_input"});
+    return reply(request,env,200,{items:await listAdminUsers(env.DB,q,limit,offset)});
+  }
+  const userMatch = path.match(/^\/admin\/api\/users\/(\d+)(?:\/(suspend|unsuspend))?$/);
+  if (userMatch) {
+    const id = Number(userMatch[1]);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply(request,env,404,{error:"not_found"});
+    if (!userMatch[2]) {
+      const item = await getAdminUser(env.DB,id);
+      return item ? reply(request,env,200,{item}) : reply(request,env,404,{error:"not_found"});
+    }
+    if (userMatch[2] === "unsuspend") {
+      const ok = await setUserSuspended(env.DB,id,false,null,null);
+      return ok ? reply(request,env,200,{status:"ok",suspended:false}) : reply(request,env,404,{error:"not_found"});
+    }
+    const data = await body(request);
+    const reason = data?.reason === undefined || data.reason === null ? null : data.reason;
+    const until = data?.until === undefined || data.until === null ? null : data.until;
+    if ((reason !== null && (typeof reason !== "string" || Array.from(reason).length > 240))
+      || (until !== null && (!Number.isSafeInteger(until) || Number(until) <= Math.floor(Date.now()/1000)))) return reply(request,env,400,{error:"invalid_input"});
+    const ok = await setUserSuspended(env.DB,id,true,typeof reason === "string" ? reason.trim() : null,typeof until === "number" ? until : null);
+    return ok ? reply(request,env,200,{status:"ok",suspended:true,suspended_until:until}) : reply(request,env,404,{error:"not_found"});
+  }
+  if (path === "/admin/api/crawled-issues") {
+    const q = (url.searchParams.get("q") ?? "").trim();
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    if (q.length > 120 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request,env,400,{error:"invalid_input"});
+    return reply(request,env,200,{items:await listCrawledIssues(env.DB,q,limit,offset)});
+  }
+  const crawlMatch = path.match(/^\/admin\/api\/crawled-issues\/(\d+)\/(hide|unhide|pin|unpin|regenerate-briefing)$/);
+  if (crawlMatch) {
+    const id = Number(crawlMatch[1]);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply(request,env,404,{error:"not_found"});
+    if (crawlMatch[2] === "regenerate-briefing") {
+      const ok = await scheduleBriefingRegeneration(env.DB,id);
+      return ok ? reply(request,env,200,{status:"ok",action:crawlMatch[2]}) : reply(request,env,404,{error:"not_found"});
+    }
+    const result = await setCrawledIssueState(env.DB,id,crawlMatch[2] as "hide" | "unhide" | "pin" | "unpin");
+    return result === "ok" ? reply(request,env,200,{status:"ok",action:crawlMatch[2]})
+      : result === "pin_limit" ? reply(request,env,409,{error:"pin_limit"}) : reply(request,env,404,{error:"not_found"});
+  }
+  if (path === "/admin/api/notices" && request.method === "GET") return reply(request,env,200,{items:await listAdminNotices(env.DB)});
+  if (path === "/admin/api/notices" && request.method === "POST") {
+    const input = validateNotice(await body(request,48_000));
+    if (!input) return reply(request,env,400,{error:"invalid_input"});
+    const id = await mutateNotice(env.DB,null,input);
+    if (id === null) return reply(request,env,409,{error:"pin_limit"});
+    return reply(request,env,201,{item:(await listAdminNotices(env.DB)).find((x:any)=>x.id===id)});
+  }
+  const noticeMatch = path.match(/^\/admin\/api\/notices\/(\d+)$/);
+  if (noticeMatch) {
+    const id = Number(noticeMatch[1]);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply(request,env,404,{error:"not_found"});
+    if (request.method === "DELETE") return await deleteNotice(env.DB,id) ? reply(request,env,200,{status:"ok"}) : reply(request,env,404,{error:"not_found"});
+    const input = validateNotice(await body(request,48_000));
+    if (!input) return reply(request,env,400,{error:"invalid_input"});
+    const updated = await mutateNotice(env.DB,id,input);
+    return updated === null ? reply(request,env,409,{error:"pin_limit"}) : updated === 0 ? reply(request,env,404,{error:"not_found"}) :
+      reply(request,env,200,{item:(await listAdminNotices(env.DB)).find((x:any)=>x.id===id)});
+  }
+  if (path === "/admin/api/audit-log") {
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    const targetType = url.searchParams.get("target_type") ?? "";
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000 || targetType.length > 40) return reply(request,env,400,{error:"invalid_input"});
+    return reply(request,env,200,{items:await listAuditLog(env.DB,limit,offset,targetType)});
+  }
   if (path === "/admin/api/issues" && request.method === "GET") {
-    return reply(request, env, 200, { items: await listTeamIssues(env.DB) });
+    return reply(request, env, 200, { items: await listTeamIssues(env.DB,true) });
   }
   if (path === "/admin/api/issues" && request.method === "POST") {
-    const input = validateTeamIssue(await body(request, 128_000));
+    const data = await body(request, 128_000);
+    const input = validateTeamIssue(data);
     if (!input) return reply(request, env, 400, { error: "invalid_input" });
-    const id = await createTeamIssue(env.DB, input);
+    const requestedStatus = data?.status;
+    if (requestedStatus !== undefined && requestedStatus !== "draft" && requestedStatus !== "published") return reply(request,env,400,{error:"invalid_input"});
+    const id = await createTeamIssue(env.DB, input, requestedStatus === "published" ? "published" : "draft");
     return reply(request, env, 201, { item: await getTeamIssue(env.DB, id) });
   }
   const commentMatch = path.match(/^\/admin\/api\/comments\/(\d+)(?:\/(hide|unhide))?$/);
@@ -653,10 +774,17 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
       const item = await getTeamIssue(env.DB, id);
       return item ? reply(request, env, 200, { item }) : reply(request, env, 404, { error: "not_found" });
     }
+    if (request.method === "DELETE") return await deleteTeamIssue(env.DB,id) ? reply(request,env,200,{status:"ok"}) : reply(request,env,404,{error:"not_found"});
     const input = validateTeamIssue(await body(request, 128_000));
     if (!input) return reply(request, env, 400, { error: "invalid_input" });
     if (!await updateTeamIssue(env.DB, id, input)) return reply(request, env, 404, { error: "not_found" });
     return reply(request, env, 200, { item: await getTeamIssue(env.DB, id) });
+  }
+  const teamStatusMatch = path.match(/^\/admin\/api\/issues\/(\d+)\/(publish|unpublish)$/);
+  if (teamStatusMatch) {
+    const id = Number(teamStatusMatch[1]);
+    const status = teamStatusMatch[2] === "publish" ? "published" : "draft";
+    return await setTeamIssueStatus(env.DB,id,status) ? reply(request,env,200,{status}) : reply(request,env,404,{error:"not_found"});
   }
   return reply(request, env, 404, { error: "not_found" });
 }
@@ -668,6 +796,11 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (method === "OPTIONS") return preflight(request, env);
   if (!methodPathAllowed(path, method)) return reply(request, env, 404, { error: "not_found" });
   if (path.startsWith("/admin/api/")) return adminRoute(request, env, url, path);
+  if (path === "/v1/notices") return reply(request, env, 200, { items: await listNotices(env.DB) });
+  if (["POST","PATCH","DELETE"].includes(method) && isUgcWritePath(path)) {
+    const user = await authenticate(request, env);
+    if (user !== null && await isUserSuspended(env.DB, user)) return reply(request, env, 403, { error: "user_suspended" });
+  }
   if (path === "/health") return reply(request, env, 200, { status: "ok" });
   if (path === "/v1/categories") return reply(request, env, 200, { items: CATEGORIES });
   // Public, non-secret: the app compares this with its own version (DEC for MVP G).

@@ -16,6 +16,7 @@ updated: 2026-11-23
 
 ## High Priority
 
+- [x] (2026-11-23) 관리자 기능 확장: dashboard, 신고 종결, 사용자 검색·정지, 크롤 이슈 숨김·pin·브리핑 예약, 팀 이슈 초안/게시·삭제, 공지 API, 감사 로그. README 계약과 회귀 테스트 완료. migration 0024/배포는 미승인 범위 / DEC-261123-admin-extended-issues-7ac2.
 - [x] (2026-11-23) 관리자 JSON API 및 영구 팀 이슈 등록: token 보호, 댓글 숨김/복구/삭제, 팀 이슈 CRUD와 기존 feed/detail 응답 통합. 이미지 attribution은 사용자 결정으로 API metadata에만 보존하고 앱 표시는 추가하지 않았다. migration 0023, Worker secret, 배포까지 완료 / DEC-261123-admin-team-issues-c159.
 - [ ] D1 `0020_anonymous_identity.sql` 로컬·원격 적용 후 `POST /v1/auth/anonymous` 스모크(같은 device_id 재호출이 같은 user id + 새 토큰) — 완료 기준: 적용 후 200/동일 user 확인 / DEC-261116-anonymous-device-identity-2d9c.
 - [ ] 원격 배포 후 익명 토큰으로 댓글 게시·본인 삭제 라이브 확인 / 같은 DEC.

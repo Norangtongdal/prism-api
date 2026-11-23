@@ -15,6 +15,7 @@ const BACKFILL_CRON = "7 7 7 7 *";
 
 async function scheduledIngestion(env: Env): Promise<void> {
   const nowSeconds = Math.floor(Date.now() / 1000);
+  const startedAt = nowSeconds;
   const metrics: Record<string, unknown> = {
     event: "scheduled_run",
     status: "running",
@@ -54,6 +55,17 @@ async function scheduledIngestion(env: Env): Promise<void> {
     throw error;
   } finally {
     console.info(JSON.stringify(metrics));
+    try {
+      await env.DB.batch([
+        env.DB.prepare(`INSERT INTO scheduled_run_summaries(started_at,finished_at,status,summary_json) VALUES(?,?,?,?)`)
+          .bind(startedAt, Math.floor(Date.now() / 1000), metrics.status, JSON.stringify(metrics)),
+        env.DB.prepare(`DELETE FROM scheduled_run_summaries WHERE id NOT IN
+          (SELECT id FROM scheduled_run_summaries ORDER BY finished_at DESC,id DESC LIMIT 100)`),
+      ]);
+    } catch (error) {
+      const errorType = error instanceof Error ? error.name : "unknown";
+      console.warn(JSON.stringify({ event: "scheduled_run_summary_persist_failed", errorType }));
+    }
   }
 }
 

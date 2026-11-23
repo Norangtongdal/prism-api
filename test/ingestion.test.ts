@@ -260,6 +260,10 @@ describe("Daum crawler fetch and body safeguards", () => {
       await Promise.all(scheduledPromises);
       const article = await env.DB.prepare("SELECT body FROM articles WHERE url=?").bind("https://v.daum.net/v/scheduled-retention").first<{ body: string | null }>();
       expect(article?.body).toBeNull();
+      const run = await env.DB.prepare("SELECT status,summary_json FROM scheduled_run_summaries ORDER BY id DESC LIMIT 1")
+        .first<{status:string;summary_json:string}>();
+      expect(run?.status).toBe("ok");
+      expect(JSON.parse(run!.summary_json)).toMatchObject({status:"ok",bodyRowsPruned:1});
       expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();

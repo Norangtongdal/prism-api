@@ -6,6 +6,25 @@ updated: 2026-11-23
 
 # Progress
 
+## 2026-11-23 — 관리자 기능 확장
+
+### Completed
+- `feat/admin-extended`를 `develop` `e755173`에서 생성하고 관리자 확장 설계 및 `0024_admin_extended.sql`을 구현했다.
+- dashboard, 신고 종결, 사용자 검색·정지, 크롤 이슈 숨김/pin/briefing 재생성, 팀 이슈 draft/publish/delete, 공지 API, append-only audit log를 구현했다. README에 전체 계약과 prism-admin 연동 표를 작성했다.
+- prism-app 0.3.0의 알 수 없는 403 코드는 일반 오류로 처리되며 새 JSON 필드를 거부하지 않는다. prism-app은 변경하지 않는다.
+- `npm run typecheck`, `npm test`(21 files, 202 tests), `git diff --check` 통과.
+
+### Blockers
+- None for local implementation.
+
+### Notes
+- hidden/pin state는 stable `issue_id`를 사용하며 pin 최대 3개를 position 순으로 정렬한다.
+- 스케줄 결과 요약은 최근 100건으로 제한하고 기록 실패는 크론 실행을 막지 않도록 best-effort 처리한다.
+- API 공지사항 전환은 기존 앱 정적 공지를 대체하는 결정이며 앱 연동은 별도 세션 scope다.
+
+### Next
+- 로컬 Conventional Commit 후 후속 승인 전까지 migration 적용·배포를 하지 않는다. prism-admin 및 prism-app은 별도 세션에서 README 계약으로 연동한다.
+
 ## 2026-11-23 — 관리자 API 및 팀 이슈 등록
 
 ### Completed
