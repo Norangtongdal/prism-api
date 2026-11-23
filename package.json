@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "e2e:serve": "node scripts/e2e-serve.mjs"
   },
   "dependencies": {
     "entities": "8.1.0"

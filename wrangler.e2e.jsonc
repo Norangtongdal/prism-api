@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "prism-api-e2e-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-26",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "prism-api-e2e-local",
+    "database_id": "00000000-0000-0000-0000-000000000001",
+    "migrations_dir": "migrations"
+  }],
+  "ratelimits": [{
+    "name": "PASSWORD_HASH_LIMITER",
+    "namespace_id": "9999999999999999",
+    "simple": { "limit": 30, "period": 60 }
+  }],
+  "vars": {
+    "PRISM_CORS_ORIGIN": "http://localhost:1420",
+    "ARTICLE_BODY_RETENTION_DAYS": "30",
+    "LATEST_APP_VERSION": "0.3.0",
+    "OPENROUTER_MODEL": "local/e2e-mock",
+    "OPENROUTER_FALLBACK_MODELS": "local/e2e-mock",
+    "E2E_MODE": "1",
+    "OPENROUTER_BASE_URL": "http://127.0.0.1:8788"
+  }
+}

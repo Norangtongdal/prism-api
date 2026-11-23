@@ -137,6 +137,7 @@ async function anonymousRoute(request: Request, env: Env): Promise<Response> {
     return reply(request, env, 400, { error: "invalid_input" });
   }
   const result = await anonymousLogin(env, deviceId, nickname.trim());
+  if (result.kind === "nickname_taken") return reply(request, env, 409, { error: "nickname_taken" });
   if (result.kind === "rate_limited") return reply(request, env, 429, { error: "rate_limited" });
   if (result.kind === "invalid") return reply(request, env, 400, { error: "invalid_input" });
   return reply(request, env, 200, { token: result.token });
@@ -610,7 +611,12 @@ async function profileRoute(request: Request, env: Env, user: number): Promise<R
     const data = await body(request);
     const nickname = data?.nickname;
     if (!validNickname(nickname)) return reply(request, env, 400, { error: "invalid_input" });
-    return reply(request, env, 200, await updateProfile(env.DB, user, nickname));
+    const result = await updateProfile(env.DB, user, nickname);
+    if (!result) {
+      const exists = await env.DB.prepare("SELECT id FROM users WHERE id=?").bind(user).first();
+      return exists ? reply(request, env, 409, { error: "nickname_taken" }) : reply(request, env, 404, { error: "not_found" });
+    }
+    return reply(request, env, 200, result);
   }
   return reply(request, env, 200, await getProfile(env.DB, user));
 }

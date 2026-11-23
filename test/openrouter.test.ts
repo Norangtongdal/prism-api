@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateIssueBriefingAI, generateIssueChangeNoteAI, generateSummary, settleCharge } from "../src/adapters/openrouter";
+import { generateIssueBriefingAI, generateIssueChangeNoteAI, generateSummary, providerEndpoint, settleCharge } from "../src/adapters/openrouter";
 import type { Env } from "../src/types";
 
 const config = { OPENROUTER_API_KEY: "test-key", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "test/fallback", DB: {} as D1Database } as Env;
@@ -8,6 +8,12 @@ const success = () => Response.json({ model: "test/cheap", usage: { cost: 0.001 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("OpenRouter adapter", () => {
+  it("ignores local base URL overrides unless E2E mode is explicit and the host is loopback", () => {
+    expect(providerEndpoint({ OPENROUTER_BASE_URL: "http://127.0.0.1:8788" } as Env)).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(providerEndpoint({ E2E_MODE: "1", OPENROUTER_BASE_URL: "https://attacker.example" } as Env)).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(providerEndpoint({ E2E_MODE: "1", OPENROUTER_BASE_URL: "http://127.0.0.1:8788" } as Env))
+      .toBe("http://127.0.0.1:8788/api/v1/chat/completions");
+  });
   it("instructs change-note generation to use 해요체 without treating titles as instructions", async () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const request = JSON.parse(String(init?.body));

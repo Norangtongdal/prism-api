@@ -1,5 +1,6 @@
 import { hashPassword, verifyPassword } from "../core/security";
 import type { Env } from "../types";
+import { claimNickname, normalizeNickname } from "./nickname";
 
 const now = (): number => Math.floor(Date.now() / 1000);
 const encode = (value: Uint8Array): string => btoa(String.fromCharCode(...value))
@@ -71,6 +72,7 @@ export async function login(env: Env, email: string, password: string): Promise<
 
 export type AnonymousResult =
   | { kind: "authenticated"; token: string; userId: number }
+  | { kind: "nickname_taken" }
   | { kind: "invalid" }
   | { kind: "rate_limited" };
 
@@ -83,6 +85,7 @@ export type AnonymousResult =
  *  session token, which is what makes a reinstalled app keep its comments.
  */
 export async function anonymousLogin(env: Env, deviceKey: string, nickname: string): Promise<AnonymousResult> {
+  nickname = normalizeNickname(nickname);
   if (!await allowPasswordHash(env, `device:${deviceKey}`)) return { kind: "rate_limited" };
   const existing = await env.DB.prepare("SELECT id FROM users WHERE device_key=?")
     .bind(deviceKey).first<{ id: number }>();
@@ -93,8 +96,8 @@ export async function anonymousLogin(env: Env, deviceKey: string, nickname: stri
     const passwordHash = encode(crypto.getRandomValues(new Uint8Array(32)));
     const email = `anon+${crypto.randomUUID()}@local.invalid`;
     await env.DB.prepare(`INSERT OR IGNORE INTO users(email,password_hash,created_at,is_anonymous,device_key,nickname)
-      VALUES(?,?,?,1,?,?)`)
-      .bind(email, passwordHash, now(), deviceKey, nickname).run();
+      VALUES(?,?,?,1,?,NULL)`)
+      .bind(email, passwordHash, now(), deviceKey).run();
     // A concurrent first call may have won the insert; the device key is
     // unique, so re-reading resolves to the single row either way.
     const created = await env.DB.prepare("SELECT id FROM users WHERE device_key=?")
@@ -102,7 +105,7 @@ export async function anonymousLogin(env: Env, deviceKey: string, nickname: stri
     userId = created?.id ?? null;
   }
   if (userId === null) return { kind: "invalid" };
-  await env.DB.prepare("UPDATE users SET nickname=? WHERE id=?").bind(nickname, userId).run();
+  if (!await claimNickname(env.DB, userId, nickname)) return { kind: "nickname_taken" };
   const token = encode(crypto.getRandomValues(new Uint8Array(32)));
   const tokenHash = await digest(token);
   await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)")
