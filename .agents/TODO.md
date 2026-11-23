@@ -16,7 +16,7 @@ updated: 2026-11-23
 
 ## High Priority
 
-- [x] (2026-11-23) 관리자 JSON API 및 영구 팀 이슈 등록: token 보호, 댓글 숨김/복구/삭제, 팀 이슈 CRUD와 기존 feed/detail 응답 통합. 이미지 attribution은 사용자 결정으로 API metadata에만 보존하고 앱 표시는 추가하지 않는다. 운영 migration/secret/deploy는 승인된 후속 작업 / DEC-261123-admin-team-issues-c159.
+- [x] (2026-11-23) 관리자 JSON API 및 영구 팀 이슈 등록: token 보호, 댓글 숨김/복구/삭제, 팀 이슈 CRUD와 기존 feed/detail 응답 통합. 이미지 attribution은 사용자 결정으로 API metadata에만 보존하고 앱 표시는 추가하지 않았다. migration 0023, Worker secret, 배포까지 완료 / DEC-261123-admin-team-issues-c159.
 - [ ] D1 `0020_anonymous_identity.sql` 로컬·원격 적용 후 `POST /v1/auth/anonymous` 스모크(같은 device_id 재호출이 같은 user id + 새 토큰) — 완료 기준: 적용 후 200/동일 user 확인 / DEC-261116-anonymous-device-identity-2d9c.
 - [ ] 원격 배포 후 익명 토큰으로 댓글 게시·본인 삭제 라이브 확인 / 같은 DEC.
 - [ ] 아카이브 무증가 억제 결정: 공개 읽기 엔드포인트 rate limit 도입과 아카이브 보존 기간 정책을 사용자 승인으로 확정한다(기록된 제안, 비파괴 — 임의 삭제 금지). DEC-013 후속.

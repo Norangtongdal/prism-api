@@ -11,7 +11,7 @@ updated: 2026-11-23
 ### Completed
 - `feat/admin-tools`에서 Worker secret `ADMIN_TOKEN`으로 보호하는 관리자 JSON API, 댓글 운영 기능, 영구 팀 이슈 CRUD 및 공개 feed/detail 투영을 구현했다.
 - `0023_admin_tools.sql`과 회귀 테스트를 추가했다. 관리자 HTML은 별도 `prism-admin` Worker 소유이며 prism-api CORS는 변경하지 않았다.
-- `npm run typecheck`와 `npm test` 통과(21 files, 195 tests). 원격 작업은 하지 않았다.
+- `fix/change-note-haeyo`와 develop에 통합하고 `npm run typecheck`, `npm test` 통과(21 files, 196 tests). 승인된 develop push, D1 0023 적용, `ADMIN_TOKEN` secret 등록, Worker 배포 및 smoke를 완료했다.
 
 ### Blockers
 - None
@@ -21,7 +21,7 @@ updated: 2026-11-23
 - 사용자는 이미지 attribution을 API에만 두기로 결정했다("API에만 두기"). prism-app은 변경하지 않는다.
 
 ### Next
-- prism-app 호환성을 확인하고 관리자 기능과 `fix/change-note-haeyo`를 develop에 통합·검증·push한 뒤, 승인된 secret/migration/deploy/smoke 절차를 완료한다.
+- prism-admin Worker가 문서화된 API와 공유 token file을 사용해 연동한다. API-only 이미지 attribution 결정에 따라 prism-app은 변경하지 않는다.
 
 ## 2026-11-23 — `invalid_response` 단계 진단 로그
 

@@ -107,7 +107,7 @@ Validation: category must be one of the eight API categories; title ≤160, summ
 
 Hidden comments remain visible to administrators with `admin_hidden_at` set, but are omitted from public comment/reply lists, visible counts and Opinion Map input. `unhide` is reversible until the comment is deleted. The routes return JSON only; no admin HTML is served by prism-api.
 
-Go-live requires (in order): set `ADMIN_TOKEN` as a Worker secret; with explicit approval, apply pending D1 migrations (`npx wrangler d1 migrations apply prism-api --remote`); deploy the Worker (`npx wrangler deploy`). The migration and secret/deploy have not been applied as part of the local implementation.
+Go-live sequence completed on 2026-11-23 with explicit approval: `ADMIN_TOKEN` was installed as a Worker secret; pending migration `0023_admin_tools.sql` was applied to remote D1; Worker `prism-api` was deployed from `develop` commit `d48c8ae4d0f1c135e271c9dc48b28f9ceceec132` (version `bd41e399-b6b6-4a10-8194-2baf280b99f3`). No secret value is recorded here.
 
 ## Issue archive, detail, and backfill (API DEC-013)
 
