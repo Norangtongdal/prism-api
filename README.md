@@ -146,7 +146,7 @@ Validation: category is one of the eight API categories; title ≤160, summary �
 | POST | `/admin/api/notices` | `{"title":"≤120 chars","body":"≤10000 chars","published":false,"pinned":false}`; title/body non-empty; at most 3 pinned notices | `201 {"item":Notice}` | `400 invalid_input`; `401 unauthorized`; `409 {"error":"pin_limit"}` |
 | PUT | `/admin/api/notices/{id}` | Full notice JSON (not a patch) | `200 {"item":Notice}` | `400 invalid_input`; `401 unauthorized`; `404 not_found`; `409 pin_limit` |
 | DELETE | `/admin/api/notices/{id}` | No body | `200 {"status":"ok"}` | `401 unauthorized`; `404 not_found` |
-| GET | `/admin/api/audit-log?target_type=&limit=50&offset=0` | Optional `target_type` (≤40 chars); paging | `200 {"items":[{"id":1,"actor":"ADMIN","action":"comment.hide","target_type":"comment","target_id":"2","summary":{},"created_at":3}]}` newest first | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
+| GET | `/admin/api/audit-log?target_type=&action=&target_id=&limit=50&offset=0` | Optional exact `target_type` (≤40 chars), `action` (≤80), `target_id` (≤80); paging | `200 {"items":[{"id":1,"actor":"ADMIN","action":"comment.hide","target_type":"comment","target_id":"2","summary":{},"created_at":3}]}` newest first | `400 invalid_input`; `401 unauthorized`; `404 not_found` |
 
 Public notice rows are ordered strictly by `created_at DESC,id DESC` (the optional pinned flag is metadata only). Audit entries are append-only; `summary` excludes credentials and stores only operation-relevant metadata. The API decision replaces the former static app notice source; fetching/rendering notices in prism-app is a separate app change.
 

@@ -136,10 +136,18 @@ export async function deleteNotice(db: D1Database, id: number): Promise<boolean>
   return true;
 }
 
-export async function listAuditLog(db: D1Database, limit: number, offset: number, targetType: string): Promise<unknown[]> {
+export async function listAuditLog(
+  db: D1Database,
+  limit: number,
+  offset: number,
+  targetType: string,
+  action: string,
+  targetId: string,
+): Promise<unknown[]> {
   const rows = await db.prepare(`SELECT id,actor,action,target_type,target_id,summary_json,created_at FROM admin_audit_log
-    WHERE (?='' OR target_type=?) ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`)
-    .bind(targetType,targetType,limit,offset).all<Record<string, unknown>>();
+    WHERE (?='' OR target_type=?) AND (?='' OR action=?) AND (?='' OR target_id=?)
+    ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`)
+    .bind(targetType,targetType,action,action,targetId,targetId,limit,offset).all<Record<string, unknown>>();
   return rows.results.map(row => {
     let summary: unknown = {};
     try { summary = JSON.parse(String(row.summary_json)); } catch { /* Preserve a safe empty summary. */ }

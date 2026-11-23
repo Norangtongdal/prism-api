@@ -164,6 +164,8 @@ describe("admin API", () => {
     await env.DB.prepare("INSERT INTO comment_reports(id,comment_id,reporter_id,reason,block_user,created_at) VALUES(800005,800003,?,'기타',0,4)").bind(userId).run();
     expect((await call("/admin/api/reports/800005/resolve",{method:"POST",body:JSON.stringify({resolution:"processed"})})).status).toBe(200);
     expect((await call("/admin/api/comments?status=reported")).status).toBe(200);
+    expect((await (await call("/admin/api/audit-log?action=report.rejected")).json() as any).items)
+      .toEqual(expect.arrayContaining([expect.objectContaining({actor:"ADMIN",target_id:"800004"})]));
   });
 
   it("searches users without exposing credentials and rejects UGC writes while suspended", async () => {
