@@ -73,8 +73,9 @@ describe("anonymous device identity", () => {
   });
 
   it("returns the same user with a new token when the device re-registers", async () => {
-    const first = await anonymous(DEVICE_B, "고요");
-    const second = await anonymous(DEVICE_B, "고요");
+    const suffix = crypto.randomUUID().slice(0, 4);
+    const first = await anonymous(DEVICE_B, `고요${suffix}`);
+    const second = await anonymous(DEVICE_B, `고요${suffix}`);
     expect(second).not.toBe(first);
 
     const ids = await env.DB.prepare("SELECT COUNT(*) total FROM users WHERE device_key=?").bind(DEVICE_B)
@@ -82,9 +83,24 @@ describe("anonymous device identity", () => {
     expect(ids?.total).toBe(1);
 
     // The newer nickname wins and both tokens resolve to the same account.
-    const renamed = await anonymous(DEVICE_B, "새이름");
-    expect(await (await call("/v1/me/profile", { headers: auth(renamed) })).json()).toEqual({ nickname: "새이름" });
-    expect(await (await call("/v1/me/profile", { headers: auth(first) })).json()).toEqual({ nickname: "새이름" });
+    const renamedName = `새이름${crypto.randomUUID().slice(0, 4)}`;
+    const renamed = await anonymous(DEVICE_B, renamedName);
+    expect(await (await call("/v1/me/profile", { headers: auth(renamed) })).json()).toEqual({ nickname: renamedName });
+    expect(await (await call("/v1/me/profile", { headers: auth(first) })).json()).toEqual({ nickname: renamedName });
+  });
+
+  it("rejects a duplicate nickname for a new device but lets the same device re-authenticate", async () => {
+    const nickname = `중복${crypto.randomUUID().slice(0, 4)}`;
+    const first = await anonymous(DEVICE_A, nickname);
+    const sameDevice = await anonymous(DEVICE_A, nickname);
+    expect(sameDevice).not.toBe(first);
+    const duplicate = await call("/v1/auth/anonymous", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": DEVICE_B },
+      body: JSON.stringify({ device_id: DEVICE_B, nickname }),
+    });
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toEqual({ error: "nickname_taken" });
   });
 
   it("rejects an unknown device id", async () => {
@@ -106,7 +122,7 @@ describe("anonymous device identity", () => {
   });
 
   it("accepts the inclusive nickname bounds", async () => {
-    for (const nickname of ["둘!", "가".repeat(10), "가족👨‍👩‍👧"]) {
+    for (const nickname of [`둘!${crypto.randomUUID().slice(0, 4)}`, `가${crypto.randomUUID().slice(0, 8)}`, `가족👨‍👩‍👧${crypto.randomUUID().slice(0, 3)}`]) {
       const response = await call("/v1/auth/anonymous", {
         method: "POST", body: JSON.stringify({ device_id: DEVICE_A, nickname }),
       });

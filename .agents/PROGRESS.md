@@ -1,10 +1,28 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 
 # Progress
+
+## 2026-11-24 — MVP 닉네임 중복 방지 및 로컬 E2E
+
+### Completed
+- `feat/spec-nickname-e2e`를 `develop`에서 생성했다. 닉네임 정규화/중복 claim, 댓글 작성 시점 닉네임 snapshot 및 legacy comment backfill을 추가했다.
+- E2E 모드에서 loopback mock OpenRouter endpoint만 선택할 수 있게 했고, production override 무시 테스트를 추가했다.
+- 별도 local Wrangler config, mock server, QA seed SQL, `npm run e2e:serve`를 추가했다.
+- `npm run typecheck`, `npm test`: 21 files / 206 tests 통과. `npm run e2e:serve` 시작, `/health` 및 mock 기반 `/v1/ai/comment-draft` 200을 확인했다.
+
+### Blockers
+- None.
+
+### Notes
+- 닉네임 비교는 `trim + NFC`, case-sensitive다. 기존 중복은 claim table로 backfill하지 않으며 동일 소유자의 현재 이름 재제출은 허용한다.
+- 이 변경은 로컬 브랜치만 대상으로 하며 push/deploy/remote migration은 하지 않는다.
+
+### Next
+- 최종 로컬 Conventional Commit 생성.
 
 ## 2026-11-23 — 관리자 기능 운영 반영
 

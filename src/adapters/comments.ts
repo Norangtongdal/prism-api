@@ -39,7 +39,7 @@ export async function listComments(
   groups?: { groupByComment: Map<number, string> },
 ): Promise<Comment[]> {
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
-  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
+  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,COALESCE(c.nickname_snapshot,u.nickname) nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL AND r.admin_hidden_at IS NULL) reply_count
@@ -67,7 +67,7 @@ export async function listComments(
 
 export async function getReplies(db: D1Database, parentId: number, viewerId: number | null): Promise<Comment[]> {
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
-  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
+  const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,COALESCE(c.nickname_snapshot,u.nickname) nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
       EXISTS(SELECT 1 FROM comment_reactions r WHERE r.comment_id=c.id AND r.user_id=?) reacted,
       0 reply_count
@@ -124,9 +124,10 @@ export async function createComment(
     const parent = await db.prepare("SELECT issue_id,parent_id FROM comments WHERE id=?").bind(parentId).first<{ issue_id: number | null; parent_id: number | null }>();
     if (!parent || parent.issue_id !== issueId || parent.parent_id !== null) throw new Error("invalid_parent");
   }
-  await db.prepare(`INSERT INTO comments(user_id,article_id,issue_id,parent_id,body,created_at) VALUES(?,?,?,?,?,?)`)
-    .bind(userId, articleId, issueId, parentId, body, now).run();
-  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.user_id=? AND c.created_at=? ORDER BY c.id DESC LIMIT 1`)
+  await db.prepare(`INSERT INTO comments(user_id,article_id,issue_id,parent_id,body,created_at,nickname_snapshot)
+    VALUES(?,?,?,?,?,?,(SELECT nickname FROM users WHERE id=?))`)
+    .bind(userId, articleId, issueId, parentId, body, now, userId).run();
+  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,COALESCE(c.nickname_snapshot,u.nickname) nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.user_id=? AND c.created_at=? ORDER BY c.id DESC LIMIT 1`)
     .bind(userId, now).first<any>();
   return toComment({ ...row, reaction_count: 0, reply_count: 0 }, userId, []);
 }
@@ -136,7 +137,7 @@ export async function editComment(db: D1Database, userId: number, commentId: num
   if (!existing || existing.user_id !== userId) return null;
   const editedAt = Math.floor(Date.now() / 1000);
   await db.prepare("UPDATE comments SET body=?, toned_body=NULL, edited_at=? WHERE id=?").bind(body, editedAt, commentId).run();
-  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,u.nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?`).bind(commentId).first<any>();
+  const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,COALESCE(c.nickname_snapshot,u.nickname) nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?`).bind(commentId).first<any>();
   return toComment({ ...row, reaction_count: 0, reply_count: 0 }, userId, []);
 }
 

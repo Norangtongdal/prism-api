@@ -1,4 +1,5 @@
 import { DEFAULT_NICKNAME } from "../core/validation";
+import { claimNickname, normalizeNickname } from "./nickname";
 
 /** Public profile and recommendation settings, read/written through the account
  *  boundary. The public nickname is intentionally separate from `users.email`
@@ -19,9 +20,9 @@ export async function getProfile(db: D1Database, userId: number): Promise<Profil
   return { nickname: displayNickname(row?.nickname) };
 }
 
-export async function updateProfile(db: D1Database, userId: number, nickname: string): Promise<Profile> {
-  const value = nickname.trim();
-  await db.prepare("UPDATE users SET nickname=? WHERE id=?").bind(value, userId).run();
+export async function updateProfile(db: D1Database, userId: number, nickname: string): Promise<Profile | null> {
+  const value = normalizeNickname(nickname);
+  if (!await claimNickname(db, userId, value)) return null;
   return { nickname: value };
 }
 

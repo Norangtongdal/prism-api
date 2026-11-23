@@ -1,10 +1,17 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-23
+updated: 2026-11-24
 ---
 
 # TODO
+
+## Current session — nickname uniqueness and local E2E
+- [x] (2026-11-24) Enforce normalized nickname claims while grandfathering existing duplicates and same-owner resubmission.
+- [x] (2026-11-24) Snapshot comment nickname at write time and preserve legacy rows by backfill.
+- [x] (2026-11-24) Add E2E-only loopback OpenRouter mock seam and production-ignore tests.
+- [x] (2026-11-24) Add local D1 QA fixtures and one-command E2E serve workflow.
+- [x] (2026-11-24) `npm run typecheck`, `npm test` (21 files / 206 tests), `git diff --check`, and local D1 seed/start/AI smoke.
 
 ## Round 12 (2026-11-19) — 4-6 변경 내용과 이미지 수집 상태
 

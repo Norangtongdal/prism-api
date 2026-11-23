@@ -62,6 +62,18 @@ export type CommentSuggestionsOutput = { questions: string[]; phrases: string[];
 export type CommentAIOutput = { flagged: boolean; rewrite?: string } | { rewrite: string } | CommentSuggestionsOutput | { draft: string };
 export type CommentAIResult = { ok: true; output: CommentAIOutput; costMicros: number } | ProviderFailureResult;
 
+export function providerEndpoint(env: Env): string {
+  if (env.E2E_MODE !== "1" || !env.OPENROUTER_BASE_URL) return API_URL;
+  try {
+    const url = new URL(env.OPENROUTER_BASE_URL);
+    if (url.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+      || url.username || url.password) return API_URL;
+    return new URL("/api/v1/chat/completions", url).toString();
+  } catch {
+    return API_URL;
+  }
+}
+
 function requestBody(model: string, models: string[], input: string, kind: AIRequestKind, maxRequestUsd: number): string {
   // The briefing and rewrite kinds serialize their own bounded JSON, so the
   // generic byte limiter must not re-cut them mid-payload.
@@ -164,6 +176,7 @@ function retryAfter(response: Response): number | null {
 // key is never sent; only booleans and lengths are logged, never the key, a
 // substring, a hash, or a code point of it.
 function providerKey(env: Env): string | null {
+  if (env.E2E_MODE === "1" && providerEndpoint(env) !== API_URL) return "e2e-local-only";
   const raw = env.OPENROUTER_API_KEY;
   if (!raw) return null;
   const trimmed = raw.replace(/^[\t\n\r ]+|[\t\n\r ]+$/gu, "");
@@ -179,14 +192,14 @@ function providerKey(env: Env): string | null {
   return null;
 }
 
-async function send(apiKey: string, model: string, models: string[], input: string, kind: AIRequestKind, maxRequestUsd: number): Promise<{ response: Response; text: string }> {
+async function send(env: Env, apiKey: string, model: string, models: string[], input: string, kind: AIRequestKind, maxRequestUsd: number): Promise<{ response: Response; text: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     // workerd rejects redirect: "error" before any request leaves the Worker, so
     // redirects are surfaced with "manual" and never followed. A 3xx is a failed
     // provider response: its body is discarded, not parsed.
-    const response = await fetch(API_URL, {
+    const response = await fetch(providerEndpoint(env), {
       method: "POST", redirect: "manual", signal: controller.signal,
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: requestBody(model, models, input, kind, maxRequestUsd),
@@ -307,13 +320,13 @@ export async function generateSummary(env: Env, input: string, kind: "article" |
   let response: Response;
   let responseText: string;
   try {
-    let sent = await send(apiKey, env.OPENROUTER_MODEL, models, input, kind, maxRequestUsd);
+    let sent = await send(env, apiKey, env.OPENROUTER_MODEL, models, input, kind, maxRequestUsd);
     response = sent.response;
     responseText = sent.text;
     if (canRetry && !response.ok && [408, 429, 502, 503].includes(response.status) && retryAfter(response) !== null) {
       retryChargeMicros = attemptCeilingMicros;
       await new Promise(resolve => setTimeout(resolve, retryAfter(response)! * 1000));
-      sent = await send(apiKey, env.OPENROUTER_MODEL, models, input, kind, maxRequestUsd);
+      sent = await send(env, apiKey, env.OPENROUTER_MODEL, models, input, kind, maxRequestUsd);
       response = sent.response;
       responseText = sent.text;
     }
@@ -350,7 +363,7 @@ export async function generateCommentAI(env: Env, input: string, task: CommentAI
   if (ceiling < 1) return ceilingFailure(task);
   let sent: { response: Response; text: string };
   try {
-    sent = await send(apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, task, ceiling / 1_000_000);
+    sent = await send(env, apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, task, ceiling / 1_000_000);
   } catch (error) {
     return transportFailure(task, error);
   }
@@ -367,7 +380,7 @@ export async function generateOpinionMapAI(env: Env, issueContext: string, comme
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("opinion_map");
   let sent: { response: Response; text: string };
-  try { sent = await send(apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), issueContext, "opinion_map", ceiling / 1_000_000); }
+  try { sent = await send(env, apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), issueContext, "opinion_map", ceiling / 1_000_000); }
   catch (error) { return transportFailure("opinion_map", error); }
   if (!sent.response.ok) return statusResult("opinion_map", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
@@ -383,7 +396,7 @@ export async function generateIssueBriefingAI(env: Env, input: string, sourceIds
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("issue_briefing");
   let sent: { response: Response; text: string };
-  try { sent = await send(apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "issue_briefing", ceiling / 1_000_000); }
+  try { sent = await send(env, apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "issue_briefing", ceiling / 1_000_000); }
   catch (error) { return transportFailure("issue_briefing", error); }
   if (!sent.response.ok) return statusResult("issue_briefing", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
@@ -413,7 +426,7 @@ export async function generateIssueChangeNoteAI(env: Env, input: string, maxCost
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("issue_change_note");
   let sent: { response: Response; text: string };
-  try { sent = await send(apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "issue_change_note", ceiling / 1_000_000); }
+  try { sent = await send(env, apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "issue_change_note", ceiling / 1_000_000); }
   catch (error) { return transportFailure("issue_change_note", error); }
   if (!sent.response.ok) return statusResult("issue_change_note", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
@@ -431,7 +444,7 @@ export async function generateArticleReportAI(env: Env, input: string, maxCostMi
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("article_report");
   let sent: { response: Response; text: string };
-  try { sent = await send(apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "article_report", ceiling / 1_000_000); }
+  try { sent = await send(env, apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "article_report", ceiling / 1_000_000); }
   catch (error) { return transportFailure("article_report", error); }
   if (!sent.response.ok) return statusResult("article_report", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
@@ -452,7 +465,7 @@ export async function generateArticleRewriteAI(env: Env, input: string, maxCostM
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("article_rewrite");
   let sent: { response: Response; text: string };
-  try { sent = await send(apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "article_rewrite", ceiling / 1_000_000); }
+  try { sent = await send(env, apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "article_rewrite", ceiling / 1_000_000); }
   catch (error) { return transportFailure("article_rewrite", error); }
   if (!sent.response.ok) return statusResult("article_rewrite", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);

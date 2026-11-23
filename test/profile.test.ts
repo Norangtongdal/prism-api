@@ -64,17 +64,48 @@ describe("public nickname", () => {
     expect(await (await call("/v1/me/profile", { headers: auth(account.token) })).json()).toEqual({ nickname: "별빛" });
   });
 
-  it("allows duplicate nicknames across accounts", async () => {
+  it("rejects duplicate normalized nicknames but permits the owner to resubmit", async () => {
     const first = await signup("dup-one@example.org");
     const second = await signup("dup-two@example.org");
+    const nickname = `가${crypto.randomUUID().slice(0, 4)}`;
+    const response = await call("/v1/me/profile", {
+      method: "PUT", headers: auth(first.token), body: JSON.stringify({ nickname: `\u1100\u1161${nickname.slice(1)}` }),
+    });
+    expect(response.status).toBe(200);
+    const duplicate = await call("/v1/me/profile", {
+      method: "PUT", headers: auth(second.token), body: JSON.stringify({ nickname }),
+    });
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toEqual({ error: "nickname_taken" });
+    expect(await (await call("/v1/me/profile", {
+      method: "PUT", headers: auth(first.token), body: JSON.stringify({ nickname }),
+    })).json()).toEqual({ nickname });
+    expect(await (await call("/v1/me/profile", { headers: auth(first.token) })).json()).toEqual({ nickname });
+  });
+
+  it("grandfathers existing duplicate rows and allows both owners to keep their nickname", async () => {
+    const first = await signup("legacy-dup-one@example.org");
+    const second = await signup("legacy-dup-two@example.org");
+    await env.DB.prepare("UPDATE users SET nickname='예전중복' WHERE id IN (?,?)").bind(first.id, second.id).run();
     for (const account of [first, second]) {
       const response = await call("/v1/me/profile", {
-        method: "PUT", headers: auth(account.token), body: JSON.stringify({ nickname: "같은이름" }),
+        method: "PUT", headers: auth(account.token), body: JSON.stringify({ nickname: "예전중복" }),
       });
       expect(response.status).toBe(200);
     }
-    expect(await (await call("/v1/me/profile", { headers: auth(first.token) })).json()).toEqual({ nickname: "같은이름" });
-    expect(await (await call("/v1/me/profile", { headers: auth(second.token) })).json()).toEqual({ nickname: "같은이름" });
+  });
+
+  it("atomically grants a concurrently requested nickname to only one account", async () => {
+    const first = await signup("claim-race-one@example.org");
+    const second = await signup("claim-race-two@example.org");
+    const nickname = `경합${crypto.randomUUID().slice(0, 5)}`;
+    const responses = await Promise.all([first, second].map(account => call("/v1/me/profile", {
+      method: "PUT", headers: auth(account.token), body: JSON.stringify({ nickname }),
+    })));
+    expect(responses.map(response => response.status).sort()).toEqual([200, 409]);
+    const claims = await env.DB.prepare("SELECT COUNT(*) count FROM nickname_claims WHERE normalized_nickname=?")
+      .bind(nickname).first<{ count: number }>();
+    expect(claims?.count).toBe(1);
   });
 
   it("rejects empty, over-long, control and invisible-format nicknames", async () => {
@@ -94,7 +125,8 @@ describe("public nickname", () => {
     const account = await signup("nickname-unicode@example.org");
     // Latin (with accents), Korean, Arabic, Hebrew and a ZWJ emoji sequence are
     // all legitimate display names and must not be rejected.
-    for (const nickname of ["café", "김철수", "محمد", "עברית", "👨‍👩‍👧 가족", "가족👨‍👩‍👧"]) {
+    const suffix = crypto.randomUUID().slice(0, 4);
+    for (const nickname of [`café${suffix}`, `김철수${suffix}`, `محمد${suffix}`, `עברית${suffix}`, `👨‍👩‍👧 ${suffix}`, `가족👨‍👩‍👧${suffix[0]}`]) {
       const response = await call("/v1/me/profile", {
         method: "PUT", headers: auth(account.token), body: JSON.stringify({ nickname }),
       });
@@ -122,6 +154,9 @@ describe("public nickname", () => {
     await call(`/v1/issues/${issueId}/comments`, {
       method: "POST", headers: auth(author.token), body: JSON.stringify({ body: "reply comment", parent_id: root.id }),
     });
+    await call("/v1/me/profile", {
+      method: "PUT", headers: auth(author.token), body: JSON.stringify({ nickname: `새공개${crypto.randomUUID().slice(0, 4)}` }),
+    });
 
     const listing = await call(`/v1/issues/${issueId}/comments`, { headers: auth(viewer.token) });
     const listingText = JSON.stringify(await listing.json());
@@ -141,7 +176,7 @@ describe("public nickname", () => {
     const stats = await call(`/v1/users/${author.id}/profile-stats?article_id=${articleId}`, { headers: auth(viewer.token) });
     const statsBody = await stats.json() as { nickname: string };
     expect(JSON.stringify(statsBody)).not.toContain("comment-identity");
-    expect(statsBody.nickname).toBe("공개이름");
+    expect(statsBody.nickname).not.toBe("공개이름");
   });
 
   it("gives a pre-nickname account the neutral default on every public path", async () => {
@@ -195,10 +230,8 @@ describe("block list public nickname", () => {
     const viewer = await signup("dupblock-viewer@example.org");
     const first = await signup("dupblock-a@example.org");
     const second = await signup("dupblock-b@example.org");
+    await env.DB.prepare("UPDATE users SET nickname='같은이름' WHERE id IN (?,?)").bind(first.id, second.id).run();
     for (const who of [first, second]) {
-      await call("/v1/me/profile", {
-        method: "PUT", headers: auth(who.token), body: JSON.stringify({ nickname: "같은이름" }),
-      });
       expect((await call(`/v1/users/${who.id}/block`, { method: "POST", headers: auth(viewer.token) })).status).toBe(200);
     }
     const body = await (await call("/v1/me/blocks", { headers: auth(viewer.token) })).json() as { items: Array<{ user_id: number; nickname: string }> };

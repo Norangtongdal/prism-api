@@ -1,8 +1,29 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-23
+updated: 2026-11-24
 ---
+
+## DEC-261124-nickname-claims-e2e-91b4 — 새 닉네임은 중복을 막고 로컬 E2E AI는 mock 처리한다
+
+- **Date**: 2026-11-24
+- **Status**: Active
+
+### Context
+[Fact] MVP 명세 1-3은 가입 시 중복 닉네임을 거부하고, 8-6은 작성 시점의 닉네임을 댓글에 유지하도록 요구한다.
+[Fact] 사용자는 기존 중복 닉네임을 유지하고 이후 가입/변경부터 중복을 거부하기로 결정했다.
+[Fact] E2E 실행에 실제 OpenRouter 키 없이 deterministic AI 응답과 로컬 D1 fixture가 필요하다.
+
+### Decision
+Nickname key는 `trim + NFC`로 정규화하고 case-sensitive 비교를 사용한다. 기존 user 행은 nickname claim table에 backfill하지 않아 기존 중복 소유자를 잠그지 않는다. 새로운 변경은 unique `nickname_claims` table을 통해 직렬화하고, 기존 사용자들의 nickname 값과 충돌하는지 검사한다. 댓글은 작성 시 nickname snapshot을 저장하며 기존 comment는 migration 시 현재 닉네임으로 채운다. OpenRouter base URL override는 `E2E_MODE=1`이며 HTTP loopback host일 때만 허용한다.
+
+### Consequences
+Migration `0025_nickname_claims.sql`은 기존 duplicate nickname 데이터를 unique index에 넣지 않는다. legacy 중복 계정은 자신의 현재 닉네임을 다시 제출할 수 있고, 새 계정/변경은 기존 이름과 충돌하면 `409 nickname_taken`을 받는다. E2E mock 및 seed는 별도 Wrangler-local D1 config에서만 동작한다.
+
+### Alternatives
+전체 `users.nickname` unique index는 기존 중복 행과 충돌하고 legacy 계정을 차단하므로 사용하지 않는다. 무제한 mock URL은 production endpoint 변경 위험이 있어 loopback allowlist로 제한한다.
+
+> Supersedes API-side application of prism-app DEC-019's duplicate-allowed policy; does not edit prism-app DEC-019.
 
 ## DEC-261123-admin-extended-issues-7ac2 — 단일 ADMIN 토큰으로 확장 운영 API를 제공한다
 
