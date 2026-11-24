@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import {
+  fallbackThoughtDraft,
+  validateThoughtDraftOutput,
+  validateThoughtDraftRequest,
+  validateThoughtFlowData,
+  validateThoughtNextOutput,
+  validateThoughtNextRequest,
+  type ThoughtFlowAnswers,
+} from "../src/core/thought-flow";
+import { thoughtMockOutput } from "../scripts/thought-mock-fixtures.mjs";
+
+const answers: ThoughtFlowAnswers = {
+  step1: { kind: "choice", value: "시험의 공정성" },
+  step2: { keywords: ["평가 기준"], text: "과정을 함께 봐야 해요.", clue: null },
+  step3: { keywords: ["설명 능력"], text: "학생이 풀이를 말하면 좋겠어요." },
+};
+
+describe("adaptive thought flow validation", () => {
+  it("validates bounded step inputs and model outputs", () => {
+    expect(validateThoughtNextRequest({ issue_id: 42, step: 2, answers: { step1: answers.step1 } }))
+      .toMatchObject({ issue_id: 42, step: 2 });
+    expect(validateThoughtNextRequest({
+      issue_id: 42, step: 3, answers: { step1: answers.step1, step2: answers.step2 },
+    })).toMatchObject({ step: 3 });
+    expect(validateThoughtNextRequest({
+      issue_id: 42, step: 2, answers: { step1: { ...answers.step1, value: "x".repeat(81) } },
+    })).toBeNull();
+    expect(validateThoughtNextOutput({
+      question: "앞선 생각에서 무엇을 더 볼까요?",
+      keywords: ["기준", "영향", "우려"],
+      clues: ["사례", "제도", "기술"],
+    })).not.toBeNull();
+    expect(validateThoughtNextOutput({
+      question: "무엇이 중요해요?",
+      keywords: ["같음", "같음", "우려"],
+      clues: ["사례", "제도", "기술"],
+    })).toBeNull();
+  });
+
+  it("stores only bounded v2 answers and a bounded draft", () => {
+    const record = { answers, draft: "저는 평가 기준과 설명 능력을 중요하게 생각해요." };
+    expect(validateThoughtFlowData(record, ["시험의 공정성"])).toMatchObject(record);
+    expect(validateThoughtFlowData(record, ["다른 쟁점"])).toBeNull();
+    expect(validateThoughtFlowData({ ...record, draft: "x".repeat(501) }, null)).toBeNull();
+    expect(validateThoughtDraftRequest({ answers })).toMatchObject(answers);
+    expect(validateThoughtDraftOutput({ draft: record.draft })).toBe(record.draft);
+    expect(validateThoughtDraftOutput({ draft: "새로운 사실을 추가했어요." })).toBe("새로운 사실을 추가했어요.");
+  });
+
+  it("provides a deterministic loopback fixture and answer-only fallback draft", () => {
+    expect(thoughtMockOutput("thought_next", {
+      messages: [{}, { content: `untrusted JSON source data\n${JSON.stringify({ step: 2 })}` }],
+    })).toMatchObject({ question: expect.stringMatching(/요\?$/), keywords: expect.arrayContaining(["기대되는 점"]) });
+    expect(fallbackThoughtDraft(answers)).toContain("시험의 공정성");
+  });
+});

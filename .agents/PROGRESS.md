@@ -6,6 +6,25 @@ updated: 2026-11-24
 
 # Progress
 
+## 2026-11-24 — 내 생각 정리 adaptive v2 API
+
+### Completed
+- 브리핑 캐시에 `thought_start` 쟁점 질문과 4개 선택지를 추가하고, 이전 캐시는 `null`로 파싱한다.
+- 인증된 다음 질문·답변 초안 endpoint와 검증/fallback, 기존 월 예산 정산, E2E loopback mock을 추가했다.
+- migration `0026_thought_flow_v2.sql`과 호환 가능한 private thought payload 저장/조회 지원을 추가하고 README 계약을 작성했다.
+- prism-api `feat/thought-flow-v2`에 로컬 Conventional Commit을 만들었다. push, 배포, 원격 migration은 하지 않았다.
+
+### Blockers
+- None.
+
+### Notes
+- 최종 초안 프롬프트에는 사용자 답변만 전달하며 해요체 1–5문장·500자 제한을 검증한다. fallback은 답변 문자열을 이어 붙인다.
+- 확인: `npm run typecheck` 통과; `npm test` 23 files / 218 tests 통과; mock script syntax checks와 `git diff --check` 통과.
+- 계약 상세는 README의 `Private thought flow v2` 항목에 기록했다.
+
+### Next
+- 앱 팀은 README `Private thought flow v2` 계약을 구현에 사용한다. migration 적용과 Worker 배포는 별도 승인 후 수행한다.
+
 ## 2026-11-24 — Briefing 화면용 AI 필드 추가
 
 ### Completed

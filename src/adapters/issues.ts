@@ -406,6 +406,7 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
         alternative: null, source_ref: team.sources[0].article_id,
       })),
       concerns: team.thought_chips.opposing_concerns, related: [],
+      thought_start: null,
     },
     updates: [], image_url: team.image_url, change_note: null, kind: "team",
     body: team.body, image_attribution: team.image_attribution, thought_chips: team.thought_chips,

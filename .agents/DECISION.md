@@ -4,6 +4,25 @@ created: 2026-10-27
 updated: 2026-11-24
 ---
 
+## DEC-261124-thought-flow-v2-084b — 생각 정리 v2는 프리컴퓨트 시작점과 답변 기반 AI 후속 단계를 사용한다
+
+- **Date**: 2026-11-24
+- **Status**: Active
+
+### Context
+[Fact] Figma의 생각 정리 화면은 브리핑 직후 쟁점 선택, 답변 기반 후속 질문 2단계, 답변만으로 만든 편집 가능한 초안으로 이어진다.
+[Fact] 사용자는 1단계 질문·선택지를 브리핑 생성 시 미리 만들고 2·3단계는 실시간 생성하기로 했다. 초안은 사용자 답변만 사용하며, 실패 시 답변을 이어 붙인 초안을 제공한다.
+[Fact] 기존 앱은 `/v1/me/thoughts`의 레거시 q1/q2/q3 필드를 사용하며, 구버전 앱 호환이 필요하다.
+
+### Decision
+브리핑에 `thought_start`를 추가하고 과거 캐시는 이 필드를 `null`로 읽는다. 인증된 `/v1/ai/thought-next`와 `/v1/ai/thought-draft`를 제공하며 기존 월 예산 원장과 OpenRouter 오류 정산·검증 패턴을 재사용한다. AI 실패는 결정적 로컬 fallback으로 처리한다. 전체 답변과 편집 초안은 migration `0026_thought_flow_v2.sql`의 private `thought_v2_json`에 저장하고 기존 thoughts payload/응답 필드는 유지한다.
+
+### Consequences
+새 앱은 단계마다 AI 호출이 가능하고, 1회 완주 시 step 2·3 질문과 최종 초안 요청이 발생한다. 각 요청은 기존 월별 예산으로 제한하고 요청별 비용 상한은 $0.04로 둔다. prism-app UI와 원격 migration/deploy는 이 작업에 포함하지 않는다.
+
+### Alternatives
+모든 답변을 기존 q1/q2/q3에 재해석하면 단계별 키워드·단서 및 전체 편집 초안을 보존할 수 없어 JSON 컬럼을 추가했다. 전체 흐름을 실시간 생성하면 1단계 대기와 반복 비용이 늘어나므로 첫 단계만 briefing 생성 시 준비한다.
+
 ## DEC-261124-briefing-screen-fields-6b2a — 브리핑 화면용 구조 필드를 기존 계약에 추가한다
 
 - **Date**: 2026-11-24

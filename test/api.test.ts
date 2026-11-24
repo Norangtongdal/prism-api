@@ -37,6 +37,20 @@ async function signup(email: string): Promise<string> {
 beforeAll(() => initializeSchema(env.DB));
 
 describe("Prism Worker API and authentication", () => {
+  it("requires authentication for adaptive thought AI and rejects malformed payloads", async () => {
+    expect((await call("/v1/ai/thought-next", {
+      method: "POST", body: JSON.stringify({ issue_id: 1, step: 2, answers: { step1: { kind: "choice", value: "x" } } }),
+    })).status).toBe(401);
+    const token = await signup("thought-flow-api@example.org");
+    const invalid = await call("/v1/ai/thought-draft", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ answers: { step1: {}, step2: {}, step3: {} } }),
+    });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: "invalid_input" });
+  });
+
   it("benchmarks OWASP scrypt in workerd", async () => {
     const started = performance.now();
     const stored = await hashPassword("benchmark-passphrase", crypto.getRandomValues(new Uint8Array(16)));

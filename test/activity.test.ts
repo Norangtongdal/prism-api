@@ -137,6 +137,62 @@ describe("Activity and M01 private records", () => {
     expect((await call(`/v1/me/thoughts/${thought.id}`, { method: "PATCH", headers: auth(owner.token), body: JSON.stringify({ ...payload, q3: { kind: "choice", value: "주변 도로 혼잡" } }) })).status).toBe(400);
   });
 
+  it("serves adaptive AI fallbacks and stores the complete private v2 thought record", async () => {
+    const { issueId, owner } = await createIssue("activity-thought-v2@example.org");
+    await env.DB.prepare("INSERT OR IGNORE INTO issue_generations(generation_id,created_at) VALUES('legacy',?)")
+      .bind(Math.floor(Date.now() / 1000)).run();
+    await env.DB.prepare("INSERT OR REPLACE INTO issue_generation_state(singleton,generation_id) VALUES(1,'legacy')").run();
+    await env.DB.prepare("UPDATE issue_generation_issues SET briefing_data=? WHERE generation_id='legacy' AND issue_id=?")
+      .bind(JSON.stringify({
+        body: ["확인된 본문 문장입니다."], unconfirmed: [], perspectives: [], concerns: [], related: [],
+        thought_start: { question: "이 이슈에서 가장 신경 쓰이는 점은 무엇인가요?", issues: ["시험의 공정성", "지식 시험의 의미", "감시 확대", "접근성 격차"] },
+      }), issueId).run();
+
+    const headers = auth(owner.token);
+    const next = await call("/v1/ai/thought-next", {
+      method: "POST", headers,
+      body: JSON.stringify({ issue_id: issueId, step: 2, answers: { step1: { kind: "choice", value: "시험의 공정성" } } }),
+    });
+    expect(next.status).toBe(200);
+    expect(await next.json()).toMatchObject({ fallback: true, step: 2, question: expect.stringMatching(/요\?$/) });
+    const badChoice = await call("/v1/ai/thought-next", {
+      method: "POST", headers,
+      body: JSON.stringify({ issue_id: issueId, step: 2, answers: { step1: { kind: "choice", value: "없는 쟁점" } } }),
+    });
+    expect(badChoice.status).toBe(400);
+    const draftResponse = await call("/v1/ai/thought-draft", {
+      method: "POST", headers,
+      body: JSON.stringify({
+        answers: {
+          step1: { kind: "choice", value: "시험의 공정성" },
+          step2: { keywords: ["평가 기준"], text: "과정을 봐야 해요.", clue: null },
+          step3: { keywords: ["설명 능력"], text: "풀이를 설명하면 좋겠어요." },
+        },
+      }),
+    });
+    expect(draftResponse.status).toBe(200);
+    expect(await draftResponse.json()).toMatchObject({ fallback: true, draft: expect.stringContaining("시험의 공정성") });
+
+    const payload = {
+      issue_id: issueId,
+      thought_v2: {
+        answers: {
+          step1: { kind: "choice", value: "시험의 공정성" },
+          step2: { keywords: ["평가 기준"], text: "과정을 봐야 해요.", clue: null },
+          step3: { keywords: ["설명 능력"], text: "풀이를 설명하면 좋겠어요." },
+        },
+        draft: "저는 답에 이르는 과정을 함께 평가해야 한다고 생각해요.",
+      },
+    };
+    const saved = await call("/v1/me/thoughts", { method: "POST", headers, body: JSON.stringify(payload) });
+    expect(saved.status).toBe(201);
+    const record = await saved.json() as { id: number; thought_v2: unknown; body: string };
+    expect(record).toMatchObject({ thought_v2: payload.thought_v2, body: payload.thought_v2.draft });
+    const listed = await call("/v1/me/thoughts", { headers });
+    expect((await listed.json() as { items: Array<{ thought_v2: unknown }> }).items)
+      .toContainEqual(expect.objectContaining({ thought_v2: payload.thought_v2 }));
+  });
+
   it("lists only the viewer's non-deleted comments with issue title", async () => {
     const { issueId, articleId, owner } = await createIssue("activity-comments@example.org");
     const other = await signup("activity-comment-other@example.org");

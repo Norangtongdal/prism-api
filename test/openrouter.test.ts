@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateIssueBriefingAI, generateIssueChangeNoteAI, generateSummary, providerEndpoint, settleCharge } from "../src/adapters/openrouter";
+import { generateIssueBriefingAI, generateIssueChangeNoteAI, generateSummary, generateThoughtDraftAI, generateThoughtNextAI, providerEndpoint, settleCharge } from "../src/adapters/openrouter";
 import type { Env } from "../src/types";
 
 const config = { OPENROUTER_API_KEY: "test-key", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "test/fallback", DB: {} as D1Database } as Env;
@@ -8,6 +8,44 @@ const success = () => Response.json({ model: "test/cheap", usage: { cost: 0.001 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("OpenRouter adapter", () => {
+  it("validates thought-flow provider output and classifies auth failures", async () => {
+    const output = {
+      question: "앞선 답변에서 무엇을 더 살펴볼까요?",
+      keywords: ["기준", "영향", "우려"],
+      clues: ["사례", "제도", "기술"],
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ model: "test/cheap", usage: { cost: 0.002 }, choices: [{ message: { content: JSON.stringify(output) } }] }))
+      .mockResolvedValueOnce(Response.json({ model: "test/cheap", usage: { cost: 0.002 }, choices: [{ message: { content: JSON.stringify({ ...output, question: "올바르지 않은 종결입니다." }) } }] }))
+      .mockResolvedValueOnce(new Response("{}", { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await generateThoughtNextAI(config, JSON.stringify({ step: 2 }), 40_000))
+      .toMatchObject({ ok: true, output });
+    expect(await generateThoughtNextAI(config, JSON.stringify({ step: 2 }), 40_000))
+      .toMatchObject({ ok: false, kind: "invalid_response", stageReason: "validator:thought_next" });
+    expect(await generateThoughtNextAI(config, JSON.stringify({ step: 2 }), 40_000))
+      .toMatchObject({ ok: false, kind: "http_401" });
+  });
+
+  it("limits thought draft output and validates the response", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        model: "test/cheap", usage: { cost: 0.001 },
+        choices: [{ message: { content: JSON.stringify({ draft: "저는 이 점을 더 생각해 보고 싶어요." }) } }],
+      }))
+      .mockResolvedValueOnce(Response.json({
+        model: "test/cheap", usage: { cost: 0.001 },
+        choices: [{ message: { content: JSON.stringify({ draft: "x".repeat(501) }) } }],
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await generateThoughtDraftAI(config, JSON.stringify({ answers: {} }), 40_000))
+      .toMatchObject({ ok: true, output: { draft: "저는 이 점을 더 생각해 보고 싶어요." } });
+    expect(await generateThoughtDraftAI(config, JSON.stringify({ answers: {} }), 40_000))
+      .toMatchObject({ ok: false, kind: "invalid_response", stageReason: "validator:thought_draft" });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).messages[0].content)
+      .toContain("only the supplied user's answers");
+  });
+
   it("ignores local base URL overrides unless E2E mode is explicit and the host is loopback", () => {
     expect(providerEndpoint({ OPENROUTER_BASE_URL: "http://127.0.0.1:8788" } as Env)).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(providerEndpoint({ E2E_MODE: "1", OPENROUTER_BASE_URL: "https://attacker.example" } as Env)).toBe("https://openrouter.ai/api/v1/chat/completions");
@@ -38,7 +76,7 @@ describe("OpenRouter adapter", () => {
       .mockResolvedValueOnce(Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용입니다."], unconfirmed: [], perspectives: [],
         concerns: ["가", "나", "다", "라", "마"], related_refs: [],
-        question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."],
+        question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
         impacts: [
           { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
           { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
@@ -76,7 +114,7 @@ describe("OpenRouter adapter", () => {
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용입니다."], unconfirmed: [],
         perspectives: [{ name: "관점", keyword: "이동 편의", claim: "주장입니다.", evidence: "근거입니다.", alternative: null, source_ref: 999 }], related_refs: [],
-        concerns: [], question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."],
+        concerns: [], question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
         impacts: [
           { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
           { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
@@ -101,13 +139,13 @@ describe("OpenRouter adapter", () => {
       const schema = request.response_format.json_schema.schema;
       expect(schema.required).toEqual(expect.arrayContaining([
         "summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs",
-        "question", "facts", "impacts", "applies_to",
+        "question", "facts", "impacts", "applies_to", "thought_start",
       ]));
       expect(schema.properties.facts).toMatchObject({ minItems: 2, maxItems: 2 });
       expect(schema.properties.impacts).toMatchObject({ minItems: 3, maxItems: 4 });
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용이에요."], unconfirmed: [], perspectives: [], concerns: [], related_refs: [],
-        question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."],
+        question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
         impacts: [
           { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
           { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },

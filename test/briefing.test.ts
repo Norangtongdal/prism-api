@@ -9,6 +9,7 @@ const valid = {
   concerns: ["상권 영향", "도로 혼잡"],
   related_refs: [11],
   question: "일하는 날을 줄이면 무엇을 얻을 수 있을까요?",
+  thought_start: { question: "이 이슈에서 가장 신경 쓰이는 점은 무엇인가요?", issues: ["근로시간", "임금 변화", "돌봄 부담", "업무 방식"] },
   facts: ["정부는 근로시간 조정 방안을 발표했어요.", "공식 통계에서 평균 근로시간이 공개됐어요."],
   impacts: [
     { situation: "직장인", change: "쉬는 날이 늘 수 있어요.", worry: "업무량이 유지되면 부담이 커질 수 있어요.", unknown: "적용 일정은 아직 정해지지 않았어요." },
@@ -45,6 +46,12 @@ describe("structured Briefing validation", () => {
     expect(validateBriefingDraft({ ...valid, applies_to: "영향을 받을 수 있어요. 범위는 확인이 필요해요. 세 번째 문장이에요." }, [10], [11])).toBeNull();
   });
 
+  it("requires four short issue choices in the precomputed thought-start field", () => {
+    expect(validateBriefingDraft(valid, [10], [11])).not.toBeNull();
+    expect(validateBriefingDraft({ ...valid, thought_start: { ...valid.thought_start, issues: ["하나", "하나", "셋", "넷"] } }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, thought_start: { ...valid.thought_start, question: "무엇을 생각합니까?" } }, [10], [11])).toBeNull();
+  });
+
   it("reports stable validator check names for each newly added section", () => {
     for (const [field, value, expected] of [
       ["question", "설명이에요. 무엇이 달라질까요?", "question"],
@@ -78,14 +85,14 @@ describe("structured Briefing validation", () => {
   it("reads legacy cached Briefings without concerns as empty concerns, and validates concerns when present", () => {
     const legacy = { body: valid.body, unconfirmed: valid.unconfirmed, perspectives: valid.perspectives, related: [] };
     expect(parseCachedBriefing(JSON.stringify(legacy), [10], [11])).toMatchObject({
-      concerns: [], question: null, facts: null, impacts: null, applies_to: null,
+      concerns: [], question: null, facts: null, impacts: null, applies_to: null, thought_start: null,
     });
     const withScreenFields = {
       body: valid.body, unconfirmed: valid.unconfirmed, perspectives: valid.perspectives, concerns: valid.concerns, related: [],
-      question: valid.question, facts: valid.facts, impacts: valid.impacts, applies_to: valid.applies_to,
+      question: valid.question, facts: valid.facts, impacts: valid.impacts, applies_to: valid.applies_to, thought_start: valid.thought_start,
     };
     expect(parseCachedBriefing(JSON.stringify(withScreenFields), [10], [11])).toMatchObject({
-      question: valid.question, facts: valid.facts, impacts: valid.impacts, applies_to: valid.applies_to,
+      question: valid.question, facts: valid.facts, impacts: valid.impacts, applies_to: valid.applies_to, thought_start: valid.thought_start,
     });
     expect(parseCachedBriefing(JSON.stringify({ ...withScreenFields, facts: ["하나만 있어요."] }), [10], [11])).toBeNull();
     expect(parseCachedBriefing(JSON.stringify({ ...legacy, concerns: ["상권 영향"] }), [10], [11])).toMatchObject({ concerns: ["상권 영향"] });
