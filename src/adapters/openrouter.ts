@@ -134,7 +134,16 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
             }, required: ["name", "keyword", "claim", "evidence", "alternative", "source_ref"], additionalProperties: false } },
             concerns: { type: "array", maxItems: 4, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.concern } },
             related_refs: { type: "array", maxItems: 8, items: { type: "integer" } },
-          }, required: ["summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs"], additionalProperties: false } }
+            question: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.question },
+            facts: { type: "array", minItems: 2, maxItems: 2, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.fact } },
+            impacts: { type: "array", minItems: 3, maxItems: 4, items: { type: "object", properties: {
+              situation: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.impactSituation },
+              change: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.impactSentence },
+              worry: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.impactSentence },
+              unknown: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.impactSentence },
+            }, required: ["situation", "change", "worry", "unknown"], additionalProperties: false } },
+            applies_to: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.appliesTo },
+          }, required: ["summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs", "question", "facts", "impacts", "applies_to"], additionalProperties: false } }
         : kind === "opinion_map"
           ? { name: "opinion_map", strict: true, schema: { type: "object", properties: {
             groups: { type: "array", minItems: 2, maxItems: 6, items: { type: "object", properties: {

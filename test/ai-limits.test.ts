@@ -35,6 +35,15 @@ describe("JSON schema limits never exceed the validator limits", () => {
     expect(perspective.claim.maxLength).toBe(BRIEFING_LIMITS.claim);
     expect(perspective.evidence.maxLength).toBe(BRIEFING_LIMITS.evidence);
     expect(perspective.alternative.anyOf[0].maxLength).toBe(BRIEFING_LIMITS.alternative);
+    const impact = schema.impacts.items.properties;
+    expect(schema.question.maxLength).toBe(BRIEFING_LIMITS.question);
+    expect(schema.facts.items.maxLength).toBe(BRIEFING_LIMITS.fact);
+    expect(impact.situation.maxLength).toBe(BRIEFING_LIMITS.impactSituation);
+    for (const key of ["change", "worry", "unknown"]) expect(impact[key].maxLength).toBe(BRIEFING_LIMITS.impactSentence);
+    expect(schema.applies_to.maxLength).toBe(BRIEFING_LIMITS.appliesTo);
+    // The briefing validator only accepts 해요체 sentences ("...요."), so the prompt must ask for it.
+    expect(body.messages[0].content).toContain("해요체");
+    expect(body.messages[0].content).not.toContain("합니다체");
   });
 
   it("opinion_map", async () => {

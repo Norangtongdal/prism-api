@@ -19,6 +19,14 @@ function mockedBriefing(sourceId: number, cost = 0.001): Response {
   return Response.json({ model: "test/structured", usage: { cost }, choices: [{ message: { content: JSON.stringify({
     summary: "검증된 이슈 요약", body: ["지자체가 주말 통행 제한을 검토하고 있습니다."], unconfirmed: ["시행 구간은 아직 확인되지 않았습니다."],
     perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 이동 수단을 먼저 보강해야 합니다.", evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }], concerns: ["상권 영향"], related_refs: [],
+    question: "통행 제한은 누구에게 영향을 줄까요?",
+    facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],
+    impacts: [
+      { situation: "대중교통 이용자", change: "대체 이동이 늘 수 있어요.", worry: "혼잡이 커질 수 있어요.", unknown: "운행 계획은 아직 정해지지 않았어요." },
+      { situation: "상인", change: "방문 경로가 바뀔 수 있어요.", worry: "매출이 줄 수 있어요.", unknown: "지원 방안은 아직 정해지지 않았어요." },
+      { situation: "운전자", change: "이동 경로가 달라질 수 있어요.", worry: "이동 시간이 길어질 수 있어요.", unknown: "대상 구간은 아직 정해지지 않았어요." },
+    ],
+    applies_to: "대한민국 20대도 이동 경로에 따라 영향을 받을 수 있어요.",
   }) } }] });
 }
 
@@ -81,8 +89,14 @@ describe("summary generation and public fields", () => {
     expect(row?.briefing_data).toContain("지자체가 주말 통행 제한을 검토하고 있습니다.");
     const detail = await worker.fetch!(new Request("https://example.com/v1/issues/1799001"), env);
     expect(detail.status).toBe(200);
-    const payload = await detail.json() as { briefing: { body: string[] } | null };
+    const payload = await detail.json() as { briefing: { body: string[]; question: string | null; facts: string[] | null; impacts: unknown[] | null; applies_to: string | null } | null };
     expect(payload.briefing?.body).toEqual(["지자체가 주말 통행 제한을 검토하고 있습니다."]);
+    expect(payload.briefing).toMatchObject({
+      question: "통행 제한은 누구에게 영향을 줄까요?",
+      facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],
+      impacts: expect.arrayContaining([expect.objectContaining({ situation: "대중교통 이용자" })]),
+      applies_to: "대한민국 20대도 이동 경로에 따라 영향을 받을 수 있어요.",
+    });
     await env.DB.prepare("DELETE FROM archived_issues WHERE issue_id=1799001").run();
     await env.DB.prepare("DELETE FROM articles WHERE id=1799002").run();
   });
