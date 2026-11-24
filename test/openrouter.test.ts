@@ -96,6 +96,8 @@ describe("OpenRouter adapter", () => {
       expect(request.messages[0].content).toContain("Korean 해요체");
       expect(request.messages[0].content).toContain("government/policy announcements and official statistics");
       expect(request.messages[0].content).toContain("typical 20s resident of South Korea");
+      expect(request.messages[0].content).toContain("each exactly one 해요체 sentence");
+      expect(request.messages[0].content).toContain("ending in '요?'");
       const schema = request.response_format.json_schema.schema;
       expect(schema.required).toEqual(expect.arrayContaining([
         "summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs",

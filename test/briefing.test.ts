@@ -36,6 +36,9 @@ describe("structured Briefing validation", () => {
     expect(validateBriefingDraft({ ...valid, question: "무엇이 달라질까요? 그리고 누구에게 적용될까요?" }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, facts: [valid.facts[0]] }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, facts: ["확인된 사실이에요. 추가 사실이에요.", valid.facts[1]] }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: ["실업률은 3.5%로 집계됐어요.", valid.facts[1]] }, [10], [11])).not.toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: ["1.2조 원이 투입돼요. 내년부터 시행돼요.", valid.facts[1]] }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, body: ["미국(U.S.) 실업률은 3.5%예요."] }, [10], [11])).not.toBeNull();
     expect(validateBriefingDraft({ ...valid, impacts: valid.impacts.slice(0, 2) }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, impacts: [{ ...valid.impacts[0], situation: "직장인" }, ...valid.impacts.slice(0, 2)] }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, impacts: [{ ...valid.impacts[0], worry: "부담이 커질 수 있습니다." }, ...valid.impacts.slice(1)] }, [10], [11])).toBeNull();
