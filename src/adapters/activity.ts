@@ -209,8 +209,8 @@ export async function createThought(db: D1Database, userId: number, value: Recor
 }
 
 export async function updateThought(db: D1Database, userId: number, thoughtId: number, value: Record<string, unknown>): Promise<ThoughtRecord | "invalid" | "not_found"> {
-  const current = await db.prepare("SELECT issue_id,article_id,q3_json FROM thoughts WHERE id=? AND user_id=?").bind(thoughtId, userId)
-    .first<{ issue_id: number | null; article_id: number | null; q3_json: string | null }>();
+  const current = await db.prepare("SELECT issue_id,article_id,q3_json,thought_v2_json FROM thoughts WHERE id=? AND user_id=?").bind(thoughtId, userId)
+    .first<{ issue_id: number | null; article_id: number | null; q3_json: string | null; thought_v2_json: string | null }>();
   if (!current) return "not_found";
   if (Object.hasOwn(value, "thought_v2")) {
     if (current.issue_id === null || value.issue_id !== current.issue_id || Object.keys(value).sort().join(",") !== "issue_id,thought_v2") return "invalid";
@@ -225,10 +225,12 @@ export async function updateThought(db: D1Database, userId: number, thoughtId: n
         JSON.stringify({ kind: "choice", value: q3Value }), JSON.stringify(thoughtV2), now, thoughtId, userId).run();
     return (await listThoughts(db, userId)).find(record => record.id === thoughtId) ?? "not_found";
   }
+  if (current.thought_v2_json !== null) return "invalid";
   if (current.issue_id === null && typeof value.body === "string") {
     if (!value.body.trim() || Array.from(value.body).length > 1000) return "invalid";
-    await db.prepare("UPDATE thoughts SET body=?,updated_at=?,thought_v2_json=NULL WHERE id=? AND user_id=?")
+    const updated = await db.prepare("UPDATE thoughts SET body=?,updated_at=?,thought_v2_json=NULL WHERE id=? AND user_id=? AND thought_v2_json IS NULL")
       .bind(value.body.trim(), Math.floor(Date.now() / 1000), thoughtId, userId).run();
+    if ((updated.meta.changes ?? 0) !== 1) return "invalid";
   } else {
     if (value.issue_id !== current.issue_id) return "invalid";
     const context = current.issue_id === null ? null : await thoughtContext(db, current.issue_id);
@@ -237,8 +239,10 @@ export async function updateThought(db: D1Database, userId: number, thoughtId: n
     const thought = validateThoughtInput(value, current.issue_id!, context.keywords, context.concerns, storedQ3?.kind === "choice" ? storedQ3.value : null);
     if (!thought) return "invalid";
     const now = Math.floor(Date.now() / 1000);
-    await db.prepare(`UPDATE thoughts SET body=?,q1_json=?,q2_text=?,q3_json=?,updated_at=?,thought_v2_json=NULL WHERE id=? AND user_id=?`)
+    const updated = await db.prepare(`UPDATE thoughts SET body=?,q1_json=?,q2_text=?,q3_json=?,updated_at=?,thought_v2_json=NULL
+      WHERE id=? AND user_id=? AND thought_v2_json IS NULL`)
       .bind(thought.q2_text, JSON.stringify(thought.q1), thought.q2_text, JSON.stringify(thought.q3), now, thoughtId, userId).run();
+    if ((updated.meta.changes ?? 0) !== 1) return "invalid";
   }
   return (await listThoughts(db, userId)).find(record => record.id === thoughtId) ?? "not_found";
 }

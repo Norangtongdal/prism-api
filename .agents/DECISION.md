@@ -4,6 +4,24 @@ created: 2026-10-27
 updated: 2026-11-24
 ---
 
+## DEC-261124-thought-v2-edit-a1b3 — v2 생각 기록은 전용 payload로만 수정한다
+
+- **Date**: 2026-11-24
+- **Status**: Active
+
+### Context
+[Fact] prism-app은 저장된 생각 기록에 레거시 활동 편집기를 사용하면 v2 전체 답변 데이터가 지워지는 문제를 확인했다.
+[Fact] 사용자는 "v2 전용 편집기로 대체"를 선택했고, v1 기록은 기존 편집 동작을 유지하기로 했다.
+
+### Decision
+v2 기록의 편집은 create와 동일한 전체 `thought_v2` payload를 받아 기존 validator로 검증한 뒤 교체한다. v2 기록에 레거시 편집 payload가 오면 400으로 거부해 데이터 유실이나 body/JSON 불일치를 막는다. v1 기록은 기존 업데이트 경로를 계속 사용한다.
+
+### Consequences
+앱의 v2 편집기는 `PATCH /v1/me/thoughts/{id}`에 `issue_id`와 전체 `thought_v2:{answers,draft}`를 보내야 한다. 레거시 앱은 v1 기록에 한해 기존처럼 편집할 수 있다.
+
+### Alternatives
+레거시 update가 v2 JSON을 그대로 두고 `body`만 바꾸면 편집 초안과 저장된 v2 draft가 달라진다. v2 JSON을 비우는 현재 경로는 답변 데이터가 손실되므로 v2 기록에서는 거부한다.
+
 ## DEC-261124-thought-flow-v2-084b — 생각 정리 v2는 프리컴퓨트 시작점과 답변 기반 AI 후속 단계를 사용한다
 
 - **Date**: 2026-11-24

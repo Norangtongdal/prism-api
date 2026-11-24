@@ -6,6 +6,22 @@ updated: 2026-11-24
 
 # Progress
 
+## 2026-11-24 — v2 생각 기록 전용 수정 경로
+
+### Completed
+- v2 기록은 전체 `thought_v2` payload로 검증 후 수정하고, legacy payload는 400으로 거부해 v2 답변 JSON을 보존하도록 했다.
+- README 계약과 `activity.test.ts`에 v2 재수정, 잘못된 v2 payload 거부, legacy payload에 의한 데이터 유실 방지를 기록했다.
+
+### Blockers
+- None.
+
+### Notes
+- `npm run typecheck` 통과; `npx vitest run test/activity.test.ts` 1 file / 6 tests 통과; `git diff --check` 통과.
+- 원격 통합·migration·배포·briefing 재생성은 승인된 요청의 나머지 단계로 진행 전이다.
+
+### Next
+- 전체 테스트를 실행하고 fix-up을 Conventional Commit한 뒤 승인된 원격 단계로 이어간다.
+
 ## 2026-11-24 — 내 생각 정리 adaptive v2 API
 
 ### Completed
