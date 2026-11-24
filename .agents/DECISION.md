@@ -4,6 +4,25 @@ created: 2026-10-27
 updated: 2026-11-24
 ---
 
+## DEC-261124-briefing-screen-fields-6b2a — 브리핑 화면용 구조 필드를 기존 계약에 추가한다
+
+- **Date**: 2026-11-24
+- **Status**: Active
+
+### Context
+[Fact] 브리핑 화면 시안은 오늘의 질문, 사실 2개, 상황별 영향 카드, 20대 대한민국 국민 기준 적용 설명을 요구한다.
+[Fact] 기존 앱 버전은 `body`, `unconfirmed`, `perspectives`, `concerns`, `related`를 사용한다.
+[Fact] 사용자는 기존 사진/본문/확인 안 된 내용/입장별 관점을 화면에서 빼고 시안 순서로 구성하며, 상황 chip은 이슈별 3–4개를 AI가 만들고, 적용 안내는 대한민국 20대 기준, 기존 브리핑은 카테고리별 최신 20개 재생성을 선택했다. 재생성은 별도 승인 후 수행한다.
+
+### Decision
+신규 AI briefing output에 `question`, `facts`, `impacts`, `applies_to`를 strict schema/validator로 추가한다. 모든 자연어 필드는 근거 자료에 기반하고 해요체로 작성한다. facts는 정확히 2개, impacts는 이슈별 중복 없는 상황 3–4개와 각 change/worry/unknown 한 문장으로 제한한다. 적용 범위가 자료에 없으면 미정이라고 설명한다. 기존 생성 fields와 public serialization은 유지한다. 과거 cache는 새 fields가 없어도 읽고 새 fields를 null로 제공한다.
+
+### Consequences
+새 캐시는 앱에서 사용할 4개 필드를 포함하고, 구버전 앱은 현재 fields를 계속 읽는다. 추가 output tokens에 따라 briefing 단가가 상승할 수 있다. 기존 캐시 재생성은 별도 승인이 있기 전까지 하지 않는다.
+
+### Alternatives
+기존 `body`/`perspectives`를 새 화면 필드에 재해석하지 않는다. cache parse 시 새 fields를 필수로 하지 않아 기존 캐시가 숨겨지는 것을 방지한다.
+
 ## DEC-261124-nickname-claims-e2e-91b4 — 새 닉네임은 중복을 막고 로컬 E2E AI는 mock 처리한다
 
 - **Date**: 2026-11-24

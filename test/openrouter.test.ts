@@ -38,6 +38,13 @@ describe("OpenRouter adapter", () => {
       .mockResolvedValueOnce(Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용입니다."], unconfirmed: [], perspectives: [],
         concerns: ["가", "나", "다", "라", "마"], related_refs: [],
+        question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."],
+        impacts: [
+          { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
+          { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
+          { situation: "자영업자", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
+        ],
+        applies_to: "영향을 받을 수 있어요.",
       }) } }] }));
     vi.stubGlobal("fetch", fetchMock);
     const invalidJson = await generateIssueBriefingAI(config, "{}", [42], [], 20_000);
@@ -69,11 +76,49 @@ describe("OpenRouter adapter", () => {
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용입니다."], unconfirmed: [],
         perspectives: [{ name: "관점", keyword: "이동 편의", claim: "주장입니다.", evidence: "근거입니다.", alternative: null, source_ref: 999 }], related_refs: [],
+        concerns: [], question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."],
+        impacts: [
+          { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
+          { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
+          { situation: "자영업자", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
+        ],
+        applies_to: "대한민국 20대는 영향을 받을 수 있어요.",
       }) } }] });
     });
     vi.stubGlobal("fetch", fetchMock);
     expect(await generateIssueBriefingAI(config, hostile, [42], [], 20_000)).toMatchObject({ ok: false, kind: "invalid_response" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests additive 20s impact sections while preserving legacy fields and the 48,000-byte input bound", async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body));
+      expect(request.messages[0].content).toContain("Korean 해요체");
+      expect(request.messages[0].content).toContain("government/policy announcements and official statistics");
+      expect(request.messages[0].content).toContain("typical 20s resident of South Korea");
+      expect(request.messages[0].content).toContain("each exactly one 해요체 sentence");
+      expect(request.messages[0].content).toContain("ending in '요?'");
+      const schema = request.response_format.json_schema.schema;
+      expect(schema.required).toEqual(expect.arrayContaining([
+        "summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs",
+        "question", "facts", "impacts", "applies_to",
+      ]));
+      expect(schema.properties.facts).toMatchObject({ minItems: 2, maxItems: 2 });
+      expect(schema.properties.impacts).toMatchObject({ minItems: 3, maxItems: 4 });
+      return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
+        summary: "검증된 요약", body: ["확인된 내용이에요."], unconfirmed: [], perspectives: [], concerns: [], related_refs: [],
+        question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."],
+        impacts: [
+          { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
+          { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
+          { situation: "자영업자", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
+        ],
+        applies_to: "대한민국 20대는 영향을 받을 수 있어요.",
+      }) } }] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await generateIssueBriefingAI(config, "{}", [42], [], 20_000);
+    expect(result).toMatchObject({ ok: true, output: { question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."] } });
   });
 
   it("rejects oversized Briefing JSON instead of cutting the JSON at a byte boundary", async () => {

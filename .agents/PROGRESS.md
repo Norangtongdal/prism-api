@@ -6,6 +6,25 @@ updated: 2026-11-24
 
 # Progress
 
+## 2026-11-24 — Briefing 화면용 AI 필드 추가
+
+### Completed
+- AI briefing draft/strict schema에 `question`, `facts`, `impacts`, `applies_to`를 추가했다. 기존 필드 생성·비용 정산·stage_reason 기록은 그대로 유지한다.
+- cache serialization과 validator를 확장하고 과거 cache에는 신규 필드를 null로 반환하도록 했다.
+- E2E mock과 photo fixture briefing cache에 신규 contract sample을 넣고 README에 public object shape/bounds/fallback을 문서화했다.
+- `npm run typecheck` 통과; `npm test` 21 files / 209 tests 통과; `node --check scripts/mock-openrouter.mjs`, `git diff --check` 통과.
+
+### Blockers
+- None.
+
+### Notes
+- 배포 및 기존 briefing 재생성은 수행하지 않는다. 비용 변화는 신규 completion output tokens에 비례한다.
+- 작업 시작 시 기존 `wrangler.jsonc`의 `PRISM_CORS_ORIGIN`에 `https://wprism.bdev.io`가 추가된 미커밋 변경이 있어 그대로 보존한다.
+- 기존 앱 `BriefingData` 타입은 새 필드 없이 serde `Deserialize`를 사용하며 `deny_unknown_fields`를 선언하지 않아 추가 JSON 필드가 이전 앱을 막지 않는다.
+
+### Next
+- 결과를 Conventional Commit으로 기록한다. 원격 push, Worker 배포, 기존 briefings 재생성은 별도 승인을 기다린다.
+
 ## 2026-11-24 — E2E 이미지·질문·톤 필터 fixture 보정
 
 ### Completed

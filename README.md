@@ -215,6 +215,31 @@ Migration `0014_activity_briefing.sql` adds nullable `issue_id` to saved/thought
 
 Structured thoughts preserve `{q1:{kind,value}|null,q2_text,q3:{kind,value}}`; custom answers are bounded, Q2 is ≤500 Unicode characters, and choice values are validated against that issue's structured perspective keywords plus “아직 모르겠어요” (Q1) or the allowed Q3 choices. Records are private and list/edit/delete operations are owner-scoped. Legacy `{body,article_id?}` thought writes and article saved routes remain supported. Issue Briefing generation uses source body only inside the server-side AI prompt, exact source IDs, strict schema/local validation, and the existing UTC-month reservation ledger (`SUMMARY_MONTHLY_CAP_MICROS`-capped, unset = unlimited). Persisted Briefing cache is revalidated against the current issue source and related-candidate ID allowlists before response serialization. Invalid output, cap exhaustion, or provider failure leaves `briefing_data` null (or retains the previous cached data); API responses never include raw source bodies.
 
+Newly generated briefings add the following fields to the existing `briefing` object. Existing fields remain unchanged: issue-level `summary`, and briefing `body`, `unconfirmed`, `perspectives`, `concerns`, and `related` (selected by internal `related_refs`).
+
+```json
+{
+  "summary": "이슈 핵심 요약",
+  "briefing": {
+    "body": ["기존 본문 항목"],
+    "unconfirmed": [],
+    "perspectives": [],
+    "concerns": [],
+    "related": [],
+    "question": "일하는 날을 줄이면 무엇을 얻을 수 있을까요?",
+    "facts": ["정부가 근로시간 조정 방안을 발표했어요.", "공식 통계에 따르면 평균 근로시간이 공개됐어요."],
+    "impacts": [
+      {"situation":"직장인","change":"쉬는 날이 늘 수 있어요.","worry":"업무량이 유지되면 부담이 커질 수 있어요.","unknown":"적용 일정은 아직 정해지지 않았어요."},
+      {"situation":"아르바이트생","change":"근무 일정이 달라질 수 있어요.","worry":"근무 시간이 줄면 수입이 줄 수 있어요.","unknown":"단시간 근로자 적용 여부는 아직 정해지지 않았어요."},
+      {"situation":"자영업자","change":"운영 시간이 바뀔 수 있어요.","worry":"인력 배치에 부담이 생길 수 있어요.","unknown":"업종별 지원 여부는 아직 정해지지 않았어요."}
+    ],
+    "applies_to": "대한민국의 20대라면 근로 형태에 따라 영향을 받을 수 있어요. 구체적인 적용 범위는 아직 확인되지 않았어요."
+  }
+}
+```
+
+Validation: `question` is one ≤160-character open-ended 해요체 question; `facts` has exactly two source-grounded one-sentence 해요체 strings (each ≤300 chars); `impacts` has 3–4 unique situation labels (≤32 chars), each with one ≤240-character 해요체 sentence for `change`, `worry`, and `unknown`; `applies_to` is 1–2 ≤480-character sentences for a South Korean resident in their 20s. Policy announcements and official statistics are prioritized when sources contain them; unsupported rules/numbers must not be invented. Existing body/perspective/concern/ref limits remain unchanged. The briefing request input cap remains 48,000 UTF-8 bytes. Old cached briefings without these additive fields continue to parse and serialize them as `null`, allowing clients to show a fallback; existing cache regeneration is a separately approved operation.
+
 ## Public nickname and recommendation preference
 
 Migration `0015_public_profile.sql` adds a nullable `users.nickname` column with a neutral backfill for existing rows and the `user_recommendation_settings` table. **It is applied to production D1** (2026-11-19 live probe: `d1_migrations` lists 0001–0020 and `users` has `nickname`; the stale "not applied remotely" statement is retired). The public nickname is a display string decoupled from `users.email`: it defaults to the neutral `프리즘 사용자`, is editable through `GET/PUT /v1/me/profile`, and duplicates are allowed. Comment, reply, profile-stats and block-list responses serialize `users.nickname` (never the email local part). `PUT /v1/me/profile` trims and bounds the value (1–20 code points) and rejects control and invisible format characters while keeping the zero-width joiners that international scripts and emoji need, so no response path derives a name from account email.
@@ -230,7 +255,7 @@ Migration `0015_public_profile.sql` adds a nullable `users.nickname` column with
 | GET | `/v1/me/comments` | Bearer required | `{items}` current user's non-deleted comments with issue title and reaction/reply state, newest first | 401 `login_required`; max 100; does not expose other users' comments |
 | GET/POST | `/v1/me/thoughts` | Bearer required | GET private records; POST accepts either legacy `{body,article_id?}` or M01 `{issue_id,q1,q2_text,q3}` | 400 invalid fields/choice/length; structured POST returns 201, legacy response remains 200; M01 record includes `is_private:true` and dynamic `q1_options` |
 | PATCH/DELETE | `/v1/me/thoughts/:id` | Bearer required; owner only | PATCH edits M01 fields (or legacy body-only); DELETE removes the record | 400 invalid field/length; 404 absent or non-owned record; `updated_at` changes on edit |
-| GET | `/v1/issues` | Public | Existing issue items now optionally include `briefing:{body[],unconfirmed[],perspectives[],related[]}`; perspectives carry `name`, `keyword`, `claim`, `evidence`, `alternative`, and validated `source_ref` | Missing/invalid/cap-exhausted structured content is null/hidden; summary metadata remains separate; no raw body field |
+| GET | `/v1/issues` | Public | Existing issue items now optionally include `briefing:{body[],unconfirmed[],perspectives[],concerns[],related[],question,facts[2],impacts[3..4],applies_to}`; perspectives carry `name`, `keyword`, `claim`, `evidence`, `alternative`, and validated `source_ref` | Old cached briefings return the four new fields as `null`; missing/invalid/cap-exhausted structured content is null/hidden; summary metadata remains separate; no raw body field |
 
 ## Sample articles
 
