@@ -9,7 +9,18 @@ export type ArticleReport = { summary: string; key_points: string[]; context: st
 export type ArticleRewrite = { report: ArticleReport; body: string[]; model: string; created_at: number; removed_sentences: number; eligible_sentences: number };
 export type ArticleDetail = Article & { rewrite: ArticleRewrite | null };
 export type BriefingPerspective = { name: string; keyword: string; claim: string; evidence: string; alternative: string | null; source_ref: number };
-export type BriefingData = { body: string[]; unconfirmed: string[]; perspectives: BriefingPerspective[]; concerns: string[]; related: Article[] };
+export type BriefingImpact = { situation: string; change: string; worry: string; unknown: string };
+export type BriefingData = {
+  body: string[];
+  unconfirmed: string[];
+  perspectives: BriefingPerspective[];
+  concerns: string[];
+  related: Article[];
+  question?: string | null;
+  facts?: string[] | null;
+  impacts?: BriefingImpact[] | null;
+  applies_to?: string | null;
+};
 export type HomeIssue = {
   id: number;
   title: string;

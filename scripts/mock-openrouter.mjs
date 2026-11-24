@@ -17,6 +17,14 @@ const server = createServer(async (request, response) => {
     perspectives: [],
     concerns: [],
     related_refs: [],
+    question: "이 이슈에서 무엇을 먼저 살펴볼까요?",
+    facts: ["확인된 첫 번째 사실이에요.", "확인된 두 번째 사실이에요."],
+    impacts: [
+      { situation: "직장인", change: "생활 방식이 달라질 수 있어요.", worry: "비용 부담이 생길 수 있어요.", unknown: "세부 기준은 아직 정해지지 않았어요." },
+      { situation: "학생", change: "일정이 달라질 수 있어요.", worry: "준비 시간이 부족할 수 있어요.", unknown: "적용 시점은 아직 정해지지 않았어요." },
+      { situation: "자영업자", change: "운영 방식이 달라질 수 있어요.", worry: "추가 비용이 생길 수 있어요.", unknown: "지원 여부는 아직 정해지지 않았어요." },
+    ],
+    applies_to: "대한민국의 20대도 상황에 따라 영향을 받을 수 있어요.",
   };
   else if (name === "comment_draft") output = { draft: "저는 여러 자료를 살펴보는 일이 중요하다고 생각해요." };
   else if (name === "comment_questions") output = {
