@@ -29,6 +29,10 @@ function text(value: unknown, max: number): value is string {
 // Same bound as perspective keywords: each concern is a short Korean noun phrase used as a chip.
 const CONCERN_MAX_CHARS = 32;
 
+// Text limits enforced by validateBriefingDraft / parseCachedBriefing. The OpenRouter JSON schema
+// imports these (src/adapters/openrouter.ts) so the model is never told a larger limit than the validator accepts.
+export const BRIEFING_LIMITS = { summary: 1000, body: 600, unconfirmed: 240, name: 60, keyword: 32, claim: 500, evidence: 500, alternative: 400, concern: CONCERN_MAX_CHARS } as const;
+
 function sentences(value: string): number {
   return (value.match(/[.!?。！？](?:["'”’)]*)/gu) ?? []).length;
 }
@@ -44,11 +48,11 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   if (!value || typeof value !== "object" || Array.isArray(value)) return fail("object_shape");
   const raw = value as Record<string, unknown>;
   if (Object.keys(raw).sort().join(",") !== "body,concerns,perspectives,related_refs,summary,unconfirmed") return fail("required_fields");
-  if (!text(raw.summary, 1000)) return fail("summary");
+  if (!text(raw.summary, BRIEFING_LIMITS.summary)) return fail("summary");
   if (!Array.isArray(raw.body) || raw.body.length < 1 || raw.body.length > 8) return fail("body_count");
-  if (!raw.body.every(item => text(item, 600))) return fail("body_text");
+  if (!raw.body.every(item => text(item, BRIEFING_LIMITS.body))) return fail("body_text");
   if (!raw.body.every(item => sentences(item as string) >= 1 && sentences(item as string) <= 2)) return fail("body_sentence_count");
-  if (!Array.isArray(raw.unconfirmed) || raw.unconfirmed.length > 10 || !raw.unconfirmed.every(item => text(item, 240))) return fail("unconfirmed");
+  if (!Array.isArray(raw.unconfirmed) || raw.unconfirmed.length > 10 || !raw.unconfirmed.every(item => text(item, BRIEFING_LIMITS.unconfirmed))) return fail("unconfirmed");
   if (!Array.isArray(raw.perspectives) || raw.perspectives.length > 8) return fail("perspectives_count");
   if (!Array.isArray(raw.concerns) || raw.concerns.length > 4 || !raw.concerns.every(item => text(item, CONCERN_MAX_CHARS))) return fail("concerns_count");
   const sources = new Set(sourceIds);
@@ -57,8 +61,8 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
     if (!item || typeof item !== "object" || Array.isArray(item)) return fail("perspective_shape");
     const perspective = item as Record<string, unknown>;
     if (Object.keys(perspective).sort().join(",") !== "alternative,claim,evidence,keyword,name,source_ref") return fail("perspective_shape");
-    if (!text(perspective.name, 60) || !text(perspective.keyword, 32) || !text(perspective.claim, 500)
-      || !text(perspective.evidence, 500) || !(perspective.alternative === null || text(perspective.alternative, 400))) return fail("perspective_text");
+    if (!text(perspective.name, BRIEFING_LIMITS.name) || !text(perspective.keyword, BRIEFING_LIMITS.keyword) || !text(perspective.claim, BRIEFING_LIMITS.claim)
+      || !text(perspective.evidence, BRIEFING_LIMITS.evidence) || !(perspective.alternative === null || text(perspective.alternative, BRIEFING_LIMITS.alternative))) return fail("perspective_text");
     if (!Number.isSafeInteger(perspective.source_ref) || !sources.has(perspective.source_ref as number)) return fail("source_ref");
     perspectives.push({
       name: perspective.name.trim(), keyword: perspective.keyword.trim(), claim: perspective.claim.trim(), evidence: perspective.evidence.trim(),
@@ -87,8 +91,8 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     const keys = Object.keys(data).sort().join(",");
     if (keys !== "body,perspectives,related,unconfirmed" && keys !== "body,concerns,perspectives,related,unconfirmed") return null;
     if (!Array.isArray(data.body) || data.body.length < 1 || data.body.length > 8
-      || !data.body.every(item => text(item, 600) && sentences(item) >= 1 && sentences(item) <= 2)
-      || !Array.isArray(data.unconfirmed) || data.unconfirmed.length > 10 || !data.unconfirmed.every(item => text(item, 240))
+      || !data.body.every(item => text(item, BRIEFING_LIMITS.body) && sentences(item) >= 1 && sentences(item) <= 2)
+      || !Array.isArray(data.unconfirmed) || data.unconfirmed.length > 10 || !data.unconfirmed.every(item => text(item, BRIEFING_LIMITS.unconfirmed))
       || !Array.isArray(data.perspectives) || data.perspectives.length > 8
       || !Array.isArray(data.related) || data.related.length > 8) return null;
     const allowedSources = new Set(sourceIds);
@@ -105,8 +109,8 @@ function cachedPerspective(value: unknown, sources: Set<number>): value is Brief
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   return Object.keys(item).sort().join(",") === "alternative,claim,evidence,keyword,name,source_ref"
-    && text(item.name, 60) && text(item.keyword, 32) && text(item.claim, 500) && text(item.evidence, 500)
-    && (item.alternative === null || text(item.alternative, 400))
+    && text(item.name, BRIEFING_LIMITS.name) && text(item.keyword, BRIEFING_LIMITS.keyword) && text(item.claim, BRIEFING_LIMITS.claim) && text(item.evidence, BRIEFING_LIMITS.evidence)
+    && (item.alternative === null || text(item.alternative, BRIEFING_LIMITS.alternative))
     && Number.isSafeInteger(item.source_ref) && sources.has(item.source_ref as number);
 }
 

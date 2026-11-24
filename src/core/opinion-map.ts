@@ -17,6 +17,9 @@ export type OpinionMapGroup = OpinionMapDraftGroup & { id: string };
 export type OpinionMapAnalysis = { groups: OpinionMapGroup[]; intersections: OpinionMapPair[] };
 export const MIN_PUBLIC_COMMENTS = 15;
 export const MIN_GROUP_COMMENTS = 3;
+// Text limits enforced by validateAndNormalizeDraft. The OpenRouter JSON schema imports these
+// (src/adapters/openrouter.ts) so the model is never told a larger limit than the validator accepts.
+export const OPINION_MAP_LIMITS = { nameMin: 2, nameMax: 7, coreClaim: 160, reason: 120, commonPoint: 100, divergence: 240 } as const;
 
 export function shouldRegenerate(previousCount: number, currentCount: number, analyzedAt: number, now: number): boolean {
   const increase = currentCount - previousCount;
@@ -27,7 +30,7 @@ function shortName(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const name = value.trim();
   const size = Array.from(name).length;
-  return size >= 2 && size <= 7 && /^[가-힣0-9·\s]+$/u.test(name);
+  return size >= OPINION_MAP_LIMITS.nameMin && size <= OPINION_MAP_LIMITS.nameMax && /^[가-힣0-9·\s]+$/u.test(name);
 }
 
 function text(value: unknown, max: number): value is string {
@@ -46,8 +49,8 @@ export function validateAndNormalizeDraft(value: unknown, commentIds: number[]):
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
     const group = candidate as Record<string, unknown>;
     if (Object.keys(group).sort().join(",") !== "comment_ids,core_claim,name,reasons") return null;
-    if (!shortName(group.name) || !text(group.core_claim, 160) || !Array.isArray(group.reasons) || group.reasons.length < 1 || group.reasons.length > 4) return null;
-    if (!group.reasons.every(reason => text(reason, 120)) || !Array.isArray(group.comment_ids) || group.comment_ids.length < 1) return null;
+    if (!shortName(group.name) || !text(group.core_claim, OPINION_MAP_LIMITS.coreClaim) || !Array.isArray(group.reasons) || group.reasons.length < 1 || group.reasons.length > 4) return null;
+    if (!group.reasons.every(reason => text(reason, OPINION_MAP_LIMITS.reason)) || !Array.isArray(group.comment_ids) || group.comment_ids.length < 1) return null;
     const ids = group.comment_ids as unknown[];
     if (!ids.every(id => Number.isSafeInteger(id) && allowed.has(id as number) && !seen.has(id as number))) return null;
     ids.forEach(id => seen.add(id as number));
@@ -64,7 +67,7 @@ export function validateAndNormalizeDraft(value: unknown, commentIds: number[]):
     if (typeof pair.group_a !== "string" || typeof pair.group_b !== "string" || pair.group_a === pair.group_b) return null;
     const key = pairKey(pair.group_a, pair.group_b);
     if (!expectedPairs.has(key) || pairs.some(item => pairKey(item.group_a, item.group_b) === key)) return null;
-    if (!Array.isArray(pair.common_points) || pair.common_points.length > 8 || !pair.common_points.every(point => text(point, 100)) || !text(pair.divergence, 240)) return null;
+    if (!Array.isArray(pair.common_points) || pair.common_points.length > 8 || !pair.common_points.every(point => text(point, OPINION_MAP_LIMITS.commonPoint)) || !text(pair.divergence, OPINION_MAP_LIMITS.divergence)) return null;
     pairs.push({ group_a: pair.group_a, group_b: pair.group_b, common_points: (pair.common_points as string[]).map(point => point.trim()), divergence: (pair.divergence as string).trim() });
   }
   if (pairs.length !== expectedPairs.size) return null;

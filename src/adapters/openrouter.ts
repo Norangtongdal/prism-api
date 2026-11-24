@@ -6,9 +6,9 @@ import {
   parseRewriteBody,
   type ArticleReport,
 } from "../core/article-rewrite";
-import { validateAndNormalizeDraft, type OpinionMapAnalysis } from "../core/opinion-map";
+import { OPINION_MAP_LIMITS, validateAndNormalizeDraft, type OpinionMapAnalysis } from "../core/opinion-map";
 import { systemPrompt, userContent } from "../core/prompts";
-import { validateBriefingDraft, type BriefingDraft, type BriefingValidationCheck } from "../core/briefing";
+import { BRIEFING_LIMITS, validateBriefingDraft, type BriefingDraft, type BriefingValidationCheck } from "../core/briefing";
 import type { Env } from "../types";
 
 const API_URL = "https://openrouter.ai/api/v1/chat/completions";
@@ -17,6 +17,30 @@ const MAX_TOKENS = 256;
 const ARTICLE_SUMMARY_MAX_TOKENS = 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const OPINION_MAP_MAX_INPUT_BYTES = 48_000;
+// Longest question the comment_questions validator accepts (also the JSON-schema limit).
+const COMMENT_QUESTION_MAX = 120;
+
+// Output-token cap per request kind. It is only a ceiling (you pay for tokens actually generated),
+// but too low a value truncates the JSON and the whole call fails as `json_parse`.
+// Korean text costs roughly 1+ token per character, so size caps from the schema's maximum output:
+//   comment_check / comment_rewrite  echo a comment of up to 1,000 characters
+//   comment_questions                3 questions + 3 phrases + up to 6 starters (~1,200 characters)
+//   comment_draft / issue            2-3 sentences, with headroom
+const MAX_TOKENS_BY_KIND: Partial<Record<AIRequestKind, number>> = {
+  opinion_map: 8192,
+  issue_briefing: 8192,
+  article_rewrite: 6144,
+  article_report: 3072,
+  article: ARTICLE_SUMMARY_MAX_TOKENS,
+  comment_questions: 2048,
+  comment_check: 2048,
+  comment_rewrite: 2048,
+  comment_draft: 1024,
+  issue: 768,
+};
+export function maxTokensFor(kind: AIRequestKind): number {
+  return MAX_TOKENS_BY_KIND[kind] ?? MAX_TOKENS;
+}
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
 const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
 
@@ -88,7 +112,7 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
       ? { name: "comment_rewrite", strict: true, schema: { type: "object", properties: { rewrite: { type: "string" } }, required: ["rewrite"], additionalProperties: false } }
       : kind === "comment_questions"
         ? { name: "comment_questions", strict: true, schema: { type: "object", properties: {
-            questions: { type: "array", minItems: 1, maxItems: 3, items: { type: "string" } },
+            questions: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", maxLength: COMMENT_QUESTION_MAX } },
             phrases: { type: "array", minItems: 3, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 12 } },
             m07: { type: "array", minItems: 1, maxItems: 6, items: { type: "object", properties: {
               label: { type: "string", minLength: 1, maxLength: 12 }, text: { type: "string", minLength: 1, maxLength: 120 },
@@ -100,25 +124,25 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
           ? { name: "issue_change_note", strict: true, schema: { type: "object", properties: { change_note: { type: "string", maxLength: 120 } }, required: ["change_note"], additionalProperties: false } }
         : kind === "issue_briefing"
           ? { name: "issue_briefing", strict: true, schema: { type: "object", properties: {
-            summary: { type: "string", minLength: 1, maxLength: 1000 },
-            body: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1, maxLength: 600 } },
-            unconfirmed: { type: "array", maxItems: 10, items: { type: "string", minLength: 1, maxLength: 240 } },
+            summary: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.summary },
+            body: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.body } },
+            unconfirmed: { type: "array", maxItems: 10, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.unconfirmed } },
             perspectives: { type: "array", maxItems: 8, items: { type: "object", properties: {
-              name: { type: "string", minLength: 1, maxLength: 120 }, keyword: { type: "string", minLength: 1, maxLength: 64 },
-              claim: { type: "string", minLength: 1, maxLength: 1000 }, evidence: { type: "string", minLength: 1, maxLength: 1000 },
-              alternative: { anyOf: [{ type: "string", maxLength: 800 }, { type: "null" }] }, source_ref: { type: "integer" },
+              name: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.name }, keyword: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.keyword },
+              claim: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.claim }, evidence: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.evidence },
+              alternative: { anyOf: [{ type: "string", maxLength: BRIEFING_LIMITS.alternative }, { type: "null" }] }, source_ref: { type: "integer" },
             }, required: ["name", "keyword", "claim", "evidence", "alternative", "source_ref"], additionalProperties: false } },
-            concerns: { type: "array", maxItems: 4, items: { type: "string", minLength: 1, maxLength: 32 } },
+            concerns: { type: "array", maxItems: 4, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.concern } },
             related_refs: { type: "array", maxItems: 8, items: { type: "integer" } },
           }, required: ["summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs"], additionalProperties: false } }
         : kind === "opinion_map"
           ? { name: "opinion_map", strict: true, schema: { type: "object", properties: {
             groups: { type: "array", minItems: 2, maxItems: 6, items: { type: "object", properties: {
-              name: { type: "string", minLength: 2, maxLength: 7 }, comment_ids: { type: "array", minItems: 1, items: { type: "integer" } },
-              core_claim: { type: "string", minLength: 1, maxLength: 640 }, reasons: { type: "array", minItems: 1, maxItems: 4, items: { type: "string", minLength: 1, maxLength: 480 } },
+              name: { type: "string", minLength: OPINION_MAP_LIMITS.nameMin, maxLength: OPINION_MAP_LIMITS.nameMax }, comment_ids: { type: "array", minItems: 1, items: { type: "integer" } },
+              core_claim: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.coreClaim }, reasons: { type: "array", minItems: 1, maxItems: 4, items: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.reason } },
             }, required: ["name", "comment_ids", "core_claim", "reasons"], additionalProperties: false } },
             intersections: { type: "array", items: { type: "object", properties: {
-              group_a: { type: "string" }, group_b: { type: "string" }, common_points: { type: "array", maxItems: 8, items: { type: "string", maxLength: 400 } }, divergence: { type: "string", minLength: 1, maxLength: 960 },
+              group_a: { type: "string" }, group_b: { type: "string" }, common_points: { type: "array", maxItems: 8, items: { type: "string", maxLength: OPINION_MAP_LIMITS.commonPoint } }, divergence: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.divergence },
             }, required: ["group_a", "group_b", "common_points", "divergence"], additionalProperties: false } },
           }, required: ["groups", "intersections"], additionalProperties: false } }
         : kind === "article_report"
@@ -143,11 +167,7 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
     ],
     response_format: { type: "json_schema", json_schema: schema },
     provider: { data_collection: "deny", ...(kind === "opinion_map" || kind === "issue_briefing" ? {} : { sort: "price" }), max_price: { request: maxRequestUsd, prompt: 1, completion: 1 } },
-    max_tokens: kind === "opinion_map" || kind === "issue_briefing" ? 8192
-      : kind === "article_report" ? 3072
-      : kind === "article_rewrite" ? 6144
-      : kind === "article" ? ARTICLE_SUMMARY_MAX_TOKENS
-      : MAX_TOKENS,
+    max_tokens: maxTokensFor(kind),
     temperature: 0.1,
   });
 }
@@ -507,7 +527,7 @@ export function validateCommentOutput(value: Record<string, unknown>, task: Comm
   // Closed-looking endings are rejected unless the question also uses an open interrogative.
   const hasOpenInterrogative = /(어떻게|왜|어떤|무엇|무슨|어디|언제|누가|누구)/u;
   if (!questions.every(q => typeof q === "string"
-    && q.trim().length <= 120
+    && q.trim().length <= COMMENT_QUESTION_MAX
     && q.includes("?")
     && (!/(인가요|맞나요|해야 하나요|할까요\?\s*$)/u.test(q) || hasOpenInterrogative.test(q)))) return null;
   if (!Array.isArray(value.phrases) || value.phrases.length !== 3) return null;
