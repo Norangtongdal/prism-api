@@ -34,7 +34,10 @@ function text(value: unknown, max: number): value is string {
 const CONCERN_MAX_CHARS = 32;
 
 function sentences(value: string): number {
-  return (value.match(/[.!?。！？](?:["'”’)]*)/gu) ?? []).length;
+  const normalized = value
+    .replace(/(?<=\d)\.(?=\d)/gu, "")
+    .replace(/\b(?:[A-Za-z]\.){2,}(?=\s|$|[),;:\]])/gu, match => match.replaceAll(".", ""));
+  return (normalized.match(/[.!?。！？](?:["'”’)]*)/gu) ?? []).length;
 }
 
 export type BriefingValidationCheck = "object_shape" | "required_fields" | "summary" | "body_count" | "body_text" | "body_sentence_count"
