@@ -188,9 +188,40 @@ describe("Activity and M01 private records", () => {
     expect(saved.status).toBe(201);
     const record = await saved.json() as { id: number; thought_v2: unknown; body: string };
     expect(record).toMatchObject({ thought_v2: payload.thought_v2, body: payload.thought_v2.draft });
+    const revisedPayload = {
+      issue_id: issueId,
+      thought_v2: {
+        answers: {
+          ...payload.thought_v2.answers,
+          step3: { keywords: ["답변 과정"], text: "풀이 설명을 평가하면 좋겠어요." },
+        },
+        draft: "저는 정답보다 풀이 과정을 더 중요하게 평가해야 한다고 생각해요.",
+      },
+    };
+    const revised = await call(`/v1/me/thoughts/${record.id}`, {
+      method: "PATCH", headers, body: JSON.stringify(revisedPayload),
+    });
+    expect(revised.status).toBe(200);
+    expect(await revised.json()).toMatchObject({
+      body: revisedPayload.thought_v2.draft,
+      thought_v2: revisedPayload.thought_v2,
+    });
+    const invalidV2 = await call(`/v1/me/thoughts/${record.id}`, {
+      method: "PATCH", headers,
+      body: JSON.stringify({ ...revisedPayload, thought_v2: { ...revisedPayload.thought_v2, draft: "x".repeat(501) } }),
+    });
+    expect(invalidV2.status).toBe(400);
+    const legacyEdit = await call(`/v1/me/thoughts/${record.id}`, {
+      method: "PATCH", headers,
+      body: JSON.stringify({ issue_id: issueId, q1: null, q2_text: "legacy edit", q3: { kind: "choice", value: "상권 영향" } }),
+    });
+    expect(legacyEdit.status).toBe(400);
+    const stillV2 = await call("/v1/me/thoughts", { headers });
+    expect((await stillV2.json() as { items: Array<{ id: number; thought_v2: unknown }> }).items)
+      .toContainEqual(expect.objectContaining({ id: record.id, thought_v2: revisedPayload.thought_v2 }));
     const listed = await call("/v1/me/thoughts", { headers });
     expect((await listed.json() as { items: Array<{ thought_v2: unknown }> }).items)
-      .toContainEqual(expect.objectContaining({ thought_v2: payload.thought_v2 }));
+      .toContainEqual(expect.objectContaining({ thought_v2: revisedPayload.thought_v2 }));
   });
 
   it("lists only the viewer's non-deleted comments with issue title", async () => {
