@@ -12,6 +12,8 @@ import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
 import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, setCommentHidden, setTeamIssueStatus, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
 import { dashboard, deleteNotice, getAdminUser, isUserSuspended, listAdminNotices, listAdminReports, listAdminUsers, listAuditLog, listCrawledIssues, listNotices, mutateNotice, resolveReport, scheduleBriefingRegeneration, setCrawledIssueState, setUserSuspended, validateNotice } from "../adapters/admin-extended";
+import { aiThoughtDraft, aiThoughtNext } from "../adapters/thought-ai";
+import { validateThoughtDraftRequest, validateThoughtNextRequest } from "../core/thought-flow";
 
 const MAX_BODY = 8192;
 
@@ -114,6 +116,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (path === "/v1/ai/toned-rewrite") return method === "POST";
   if (path === "/v1/ai/suggestions") return method === "POST";
   if (path === "/v1/ai/comment-draft") return method === "POST";
+  if (path === "/v1/ai/thought-next" || path === "/v1/ai/thought-draft") return method === "POST";
   if (/^\/v1\/me\/saved\/\d+$/.test(path)) return ["POST", "DELETE"].includes(method);
   return false;
 }
@@ -587,6 +590,33 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
     if (!issue) return reply(request, env, 404, { error: "not_found" });
     const draft = await aiCommentDraft(env, { title: issue.title, category: issue.category }, buffer);
     return reply(request, env, 200, { draft });
+  }
+  if (path === "/v1/ai/thought-next") {
+    const input = validateThoughtNextRequest(data);
+    if (!input) return reply(request, env, 400, { error: "invalid_input" });
+    const issue = await getIssue(env.DB, input.issue_id);
+    if (!issue) return reply(request, env, 404, { error: "not_found" });
+    const selectedIssue = input.answers.step1.value;
+    if (input.answers.step1.kind === "choice" && !["아직 잘 모르겠어요", "아직 모르겠어요"].includes(selectedIssue)
+      && !issue.briefing?.thought_start?.issues.includes(selectedIssue)) {
+      return reply(request, env, 400, { error: "invalid_input" });
+    }
+    const result = await aiThoughtNext(env, {
+      title: issue.title,
+      category: issue.category,
+      summary: issue.summary,
+      briefing: issue.briefing ? {
+        question: issue.briefing.question ?? null,
+        facts: issue.briefing.facts ?? null,
+        impacts: issue.briefing.impacts ?? null,
+      } : null,
+    }, input);
+    return reply(request, env, 200, { step: input.step, ...result });
+  }
+  if (path === "/v1/ai/thought-draft") {
+    const answers = validateThoughtDraftRequest(data);
+    if (!answers) return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await aiThoughtDraft(env, answers));
   }
   return reply(request, env, 404, { error: "not_found" });
 }

@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { thoughtMockOutput } from "./thought-mock-fixtures.mjs";
 
 const server = createServer(async (request, response) => {
   if (request.method !== "POST" || request.url !== "/api/v1/chat/completions") {
@@ -27,6 +28,7 @@ const server = createServer(async (request, response) => {
     applies_to: "대한민국의 20대도 상황에 따라 영향을 받을 수 있어요.",
   };
   else if (name === "comment_draft") output = { draft: "저는 여러 자료를 살펴보는 일이 중요하다고 생각해요." };
+  else if (name === "thought_next" || name === "thought_draft") output = thoughtMockOutput(name, requestBody);
   else if (name === "comment_questions") output = {
     questions: ["이 문제에서 가장 먼저 살펴볼 점은 무엇일까요?"],
     phrases: ["제 생각에는", "그 이유는", "한편으로는"],
