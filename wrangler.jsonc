@@ -11,9 +11,9 @@
   "ratelimits": [{ "name": "PASSWORD_HASH_LIMITER", "namespace_id": "2414291535942553", "simple": { "limit": 30, "period": 60 } }],
   "triggers": { "crons": ["0 * * * *"] },
   "vars": {
-    "PRISM_CORS_ORIGIN": "tauri://localhost,https://tauri.localhost,http://tauri.localhost,http://localhost:1420",
+    "PRISM_CORS_ORIGIN": "tauri://localhost,https://tauri.localhost,http://tauri.localhost,http://localhost:1420,https://wprism.bdev.io",
     "ARTICLE_BODY_RETENTION_DAYS": "30",
-    "LATEST_APP_VERSION": "0.3.3",
+    "LATEST_APP_VERSION": "0.3.4",
     "OPENROUTER_MODEL": "openai/gpt-6-luna",
     "OPENROUTER_FALLBACK_MODELS": "google/gemini-2.5-flash,meta-llama/llama-3.1-8b-instruct"
   },
