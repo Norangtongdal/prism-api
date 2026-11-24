@@ -207,7 +207,8 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
   }
   const relatedIds = new Set(generated.output.related_refs);
   const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
-    perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: issue.related.filter(item => relatedIds.has(item.id)) };
+    perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: issue.related.filter(item => relatedIds.has(item.id)),
+    question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts, applies_to: generated.output.applies_to };
   if (issue.archived) {
     await env.DB.prepare("UPDATE archived_issues SET summary=?,summary_model=?,briefing_data=? WHERE issue_id=? AND briefing_data IS NULL")
       .bind(generated.output.summary, generated.model, JSON.stringify(briefing), issue.id).run();
