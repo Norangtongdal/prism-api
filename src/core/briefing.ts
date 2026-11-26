@@ -34,17 +34,14 @@ function text(value: unknown, max: number): value is string {
 // Same bound as perspective keywords: each concern is a short Korean noun phrase used as a chip.
 const CONCERN_MAX_CHARS = 32;
 
-// A situation chip names the people an issue affects, so the chip itself must be
-// a person/group phrase. The endings are a backstop for the prompt, not a
-// lexicon: they reject the topic, policy and full-sentence chips that a loose
-// prompt produced ("제안 관세율", "AI·반도체주 급락", "법원의 명령으로 …중단됐어요.").
-const STAKEHOLDER_ENDINGS = [
-  "사람", "사람들", "생", "생들", "자", "자들", "인", "인들", "원", "원들", "사", "사들",
-  "교사", "교수", "학부모", "보호자", "주민", "시민", "청년", "노인", "아동", "환자", "의사",
-  "기자", "업주", "사장", "노동자", "근로자", "구직자", "투자자", "소비자", "이용자", "사용자",
-  "운영자", "창업자", "종사자", "연구자", "개발자", "전문가", "당사자", "가족", "부모", "학생",
-  "수험생", "대학생", "수강생", "재수생", "프리랜서", "회사원", "공무원",
-] as const;
+// An impact chip must be a short noun phrase, not a sentence, paragraph or bare
+// number. This is a shape check only: a Korean suffix list cannot decide who is
+// a stakeholder (it would reject 어린이·선수·농가 while accepting 투자·병원·항공사),
+// so the prompt's examples and the editorial review of real briefings carry that
+// judgement.
+const LABEL_MAX_CHARS = 32;
+const LABEL_SENTENCE_PUNCTUATION = /[.!?。！？]/u;
+const LABEL_VERBAL_ENDING = /(?:요|다|죠|냐|까|음|함)$/u;
 
 function sentences(value: string): number {
   const normalized = value
@@ -53,9 +50,13 @@ function sentences(value: string): number {
   return (normalized.match(/[.!?。！？](?:["'”’)]*)/gu) ?? []).length;
 }
 
-export type BriefingValidationCheck = "object_shape" | "required_fields" | "summary" | "body_count" | "body_text" | "body_sentence_count"
+// The three sections this contract changed. Exported so the one-time editorial
+// patch data can be checked against the same rules the generator uses.
+export type BriefingSectionCheck = "question" | "facts" | "impacts_count" | "impact_shape" | "impact_text" | "impact_label";
+
+export type BriefingValidationCheck = BriefingSectionCheck | "object_shape" | "required_fields" | "summary" | "body_count" | "body_text" | "body_sentence_count"
   | "unconfirmed" | "perspectives_count" | "concerns_count" | "perspective_shape" | "perspective_text" | "source_ref" | "related_refs"
-  | "question" | "thought_start" | "facts" | "impacts_count" | "impact_shape" | "impact_text" | "impact_stakeholder" | "applies_to";
+  | "thought_start" | "applies_to";
 
 function haeyoSentence(value: unknown, max: number): value is string {
   return text(value, max) && sentences(value) === 1 && /요[.!?]$/u.test(value.trim());
@@ -82,36 +83,36 @@ function tentativeQuestion(value: unknown, max: number): value is string {
     && trimmed.endsWith("까요?") && rieulFinal(Array.from(trimmed).at(-4) ?? "");
 }
 
-// ③ An impact chip is a stakeholder, so it is a person phrase, never a sentence.
-function stakeholderLabel(value: unknown): value is string {
-  if (!text(value, 32)) return false;
+// ③ An impact chip is a label for a group of people: a short noun phrase.
+function impactLabel(value: unknown): value is string {
+  if (!text(value, LABEL_MAX_CHARS)) return false;
   const label = value.trim();
-  if (/[.!?。！？]/u.test(label) || label.endsWith("요")) return false;
-  return STAKEHOLDER_ENDINGS.some(ending => label.endsWith(ending));
+  if (LABEL_SENTENCE_PUNCTUATION.test(label)) return false;
+  if (LABEL_VERBAL_ENDING.test(label)) return false;
+  return !/^[0-9\s.,%~]+$/u.test(label);
 }
 
-// True when a stored briefing already satisfies the three rules this contract
-// change introduced: the "-ㄹ까요?" question, two narrative paragraphs, and
-// stakeholder chips. It reads the persisted shape (no source ids), so the
-// one-time refresh can skip a row that is already conformant instead of paying
-// for a regeneration. A null section is not conformant.
-export function meetsBriefingRefreshContract(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+// First failing check among the three editorial sections, or null. One helper so
+// generated drafts and the reviewed patch data cannot drift apart.
+export function briefingSectionFailure(value: unknown): BriefingSectionCheck | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "question";
   const data = value as Record<string, unknown>;
-  if (!tentativeQuestion(data.question, 160)) return false;
-  if (!Array.isArray(data.facts) || data.facts.length !== 2 || !data.facts.every(item => haeyoParagraph(item, 300))) return false;
-  if (!Array.isArray(data.impacts) || data.impacts.length < 3 || data.impacts.length > 4) return false;
+  if (!tentativeQuestion(data.question, 160)) return "question";
+  if (!Array.isArray(data.facts) || data.facts.length !== 2 || !data.facts.every(item => haeyoParagraph(item, 300))) return "facts";
+  if (!Array.isArray(data.impacts) || data.impacts.length < 3 || data.impacts.length > 4) return "impacts_count";
   const situations = new Set<string>();
   for (const item of data.impacts) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    if (!item || typeof item !== "object" || Array.isArray(item)) return "impact_shape";
     const impact = item as Record<string, unknown>;
-    if (!stakeholderLabel(impact.situation) || !haeyoSentence(impact.change, 240)
-      || !haeyoSentence(impact.worry, 240) || !haeyoSentence(impact.unknown, 240)) return false;
+    if (Object.keys(impact).sort().join(",") !== "change,situation,unknown,worry") return "impact_shape";
+    if (!impactLabel(impact.situation)) return "impact_label";
+    if (!haeyoSentence(impact.change, 240) || !haeyoSentence(impact.worry, 240)
+      || !haeyoSentence(impact.unknown, 240)) return "impact_text";
     const situation = impact.situation.trim();
-    if (situations.has(situation)) return false;
+    if (situations.has(situation)) return "impact_text";
     situations.add(situation);
   }
-  return true;
+  return null;
 }
 
 export function validateBriefingDraft(value: unknown, sourceIds: number[], relatedIds: number[], onFailure?: (check: BriefingValidationCheck) => void): BriefingDraft | null {
@@ -123,24 +124,13 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   const raw = value as Record<string, unknown>;
   if (Object.keys(raw).sort().join(",") !== "applies_to,body,concerns,facts,impacts,perspectives,question,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
   if (!text(raw.summary, 1000)) return fail("summary");
-  if (!tentativeQuestion(raw.question, 160)) return fail("question");
+  const sectionFailure = briefingSectionFailure(raw);
+  if (sectionFailure) return fail(sectionFailure);
   if (!validThoughtStart(raw.thought_start)) return fail("thought_start");
-  if (!Array.isArray(raw.facts) || raw.facts.length !== 2 || !raw.facts.every(item => haeyoParagraph(item, 300))) return fail("facts");
-  if (!Array.isArray(raw.impacts) || raw.impacts.length < 3 || raw.impacts.length > 4) return fail("impacts_count");
-  const impacts: BriefingImpact[] = [];
-  const situations = new Set<string>();
-  for (const item of raw.impacts) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return fail("impact_shape");
-    const impact = item as Record<string, unknown>;
-    if (Object.keys(impact).sort().join(",") !== "change,situation,unknown,worry") return fail("impact_shape");
-    if (!stakeholderLabel(impact.situation)) return fail("impact_stakeholder");
-    if (!haeyoSentence(impact.change, 240) || !haeyoSentence(impact.worry, 240)
-      || !haeyoSentence(impact.unknown, 240)) return fail("impact_text");
-    const situation = impact.situation.trim();
-    if (situations.has(situation)) return fail("impact_text");
-    situations.add(situation);
-    impacts.push({ situation, change: impact.change.trim(), worry: impact.worry.trim(), unknown: impact.unknown.trim() });
-  }
+  const impacts: BriefingImpact[] = (raw.impacts as Record<string, unknown>[]).map(impact => ({
+    situation: (impact.situation as string).trim(), change: (impact.change as string).trim(),
+    worry: (impact.worry as string).trim(), unknown: (impact.unknown as string).trim(),
+  }));
   if (!text(raw.applies_to, 480) || sentences(raw.applies_to) < 1 || sentences(raw.applies_to) > 2
     || !/요[.!?]$/u.test(raw.applies_to.trim())) return fail("applies_to");
   if (!Array.isArray(raw.body) || raw.body.length < 1 || raw.body.length > 8) return fail("body_count");
@@ -172,7 +162,7 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
     summary: raw.summary.trim(), body: (raw.body as string[]).map(item => item.trim()),
     unconfirmed: (raw.unconfirmed as string[]).map(item => item.trim()), perspectives,
     concerns: [...new Set((raw.concerns as string[]).map(item => item.trim()))], related_refs: related as number[],
-    question: raw.question.trim(), thought_start: normalizeThoughtStart(raw.thought_start),
+    question: (raw.question as string).trim(), thought_start: normalizeThoughtStart(raw.thought_start),
     facts: (raw.facts as string[]).map(item => item.trim()) as [string, string],
     impacts: impacts as BriefingDraft["impacts"], applies_to: raw.applies_to.trim(),
   };
