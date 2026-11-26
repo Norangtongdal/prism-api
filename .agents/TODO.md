@@ -8,6 +8,7 @@ updated: 2026-11-26
 
 ## 2026-11-26 — 팀 이슈 AI 브리핑과 댓글
 - [x] (2026-11-26) 게시 팀 이슈에 AI 브리핑 생성·캐시·무효화와 댓글 회귀 테스트를 추가했다. `npm run typecheck`, `npm test`(25 files / 227 tests), `git diff --check` 통과. 남은 작업: 0027 원격 적용·배포·운영 관측(별도 승인) / DEC-261126-team-issue-briefing-comments-8f2c.
+- [x] (2026-11-26) OpenRouter live 상태와 AI 프롬프트/스키마/validator를 점검하고 change_note의 빈 출력 및 120자 상한 불일치를 수정했다. 10개 기존 backoff 대상은 유효한 "nothing to state"를 실패 처리하던 경로가 원인이다. 수정 브랜치 `fix/change-note-output-validation`, 코드 커밋 `0179595`. 활성화 순서: 유일한 pending 원격 migration `0028_nullable_change_notes.sql`을 적용한 뒤 Worker deploy(둘 다 별도 승인 필요). 근거/범위: 아래 PROGRESS 2026-11-26 및 코드 변경.
 - [ ] (2026-11-26) 앱이 팀 이슈 댓글을 기사 경로로 쓸 때 같은 기사를 공유하는 크롤 이슈로 귀속될 수 있는 위험을 확인한다. 완료 기준: prism-app이 팀 이슈를 `/v1/issues/{id}/comments`로 쓰거나, 운영 팀 이슈 출처가 크롤 이슈와 겹치지 않음을 확인한다. / DEC-261126-team-issue-briefing-comments-8f2c.
 
 ## Current session — nickname uniqueness and local E2E
@@ -38,7 +39,7 @@ updated: 2026-11-26
 - [x] 2026-11-03 — `feat/issue-archive`를 develop으로 ff 통합, 원격 push·D1 0016·0017 apply, 승인된 임시 크론+플래그 운영 백필(102행) 완료 후 원복·최종 배포(8e24e9e1)·스모크까지 실행했다. DEC-013.
 - [x] 2026-11-03 — 잔여 커서 소진 재실행 완료(tail 메트릭: slices 67 / updated 265 / skipped_live 7), 원복 배포(version 020f0406, `0 * * * *`만), 스모크 200 확인. DEC-013.
 - [x] 2026-11-04 — 수정본(version 24d3a240) 배포 후 cron 관측으로 실패 클래스 확정: 8건 전부 `http_error`/`billing=uncertain`, 더미 키 프로브는 auth 게이트 HTTP 401(엔드포인트·요청 형식 정상). DEC-014 후속.
-- [ ] OpenRouter provider 근본 원인 수정: (a) `OPENROUTER_API_KEY` 프로브 또는 (b) 임시 raw status 로그 + 다음 cron 캡처로 실제 status(500/403/fetch throw 의심)를 확인한 뒤 status별로 수정(provider 제약/모델/redirect/자격증명). DEC-014 후속.
+- [x] (2026-11-26) OpenRouter 전체 점검: key/model live OK(174 change notes, 최근 summaries/reports 모델 `openai/gpt-6-luna`), 20:50 KST scheduled cron `failuresByType {}`. 현재 남은 10개 change_note backoff는 provider 장애가 아니라 prompt가 허용한 빈 출력과 240/schema 대 120/비허용 validator의 모순으로 확인; 코드에서 empty marker를 settled NULL로 기록하고 schema maxLength를 120으로 맞춤. 적용은 migration 0028 후 deploy 순서이며 별도 승인 필요.
 - [ ] 2026-11 원장 정정: `summary_budget` 2026-11 `spent_micros`를 실제 청구액으로 설정(승인 "정정 승인" — 수정판 배포로 unbilled 실패는 charge 0이라 안전). DEC-014.
 - [ ] `origin/develop` push(7c27c95, d293594 — develop가 origin 대비 2커밋 ahead, 승인 대기). DEC-014.
 - [ ] 백필된 아카이브 이슈 요약은 시간당 4건 cron으로 순차 채워진다(모니터링). 2026-11 원장 정정은 별도 승인 단계. 무커서 발화의 커서 재생성(플래핑) 제거는 별도 코드 개선 과제. DEC-013.

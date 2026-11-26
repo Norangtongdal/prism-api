@@ -6,6 +6,25 @@ updated: 2026-11-26
 
 # Progress
 
+## 2026-11-26 — OpenRouter change-note prompt/validator 불일치 수정
+
+### Completed
+- OpenRouter key/model은 운영에서 정상 확인됐다: change note 174건, 최근 summary/report 생성 모델 `openai/gpt-6-luna`; 20:50 KST scheduled run의 `failuresByType`는 `{}`였다. 따라서 이전 TODO의 provider `http_error` 차단 진단은 현재 상황에 해당하지 않는다.
+- 지속 실패한 change_note 10개는 5–10회 backoff 후 저장된 note가 없었다. 원인은 프롬프트가 빈 change_note를 허용하지만 validator가 거부하고, JSON schema는 240자까지 허용하는 반면 validator는 120자를 초과하면 거부하는 계약 불일치다.
+- `fix/change-note-output-validation`의 코드 커밋 `0179595`에서 빈 note를 성공적으로 settle하고 `(issue_id, marker)`에 note/model `NULL`을 저장해 읽기 응답이 `null`을 유지한다. 실패 backoff는 지우며 후속 실행이 동일 marker를 반복 시도하지 않는다. Schema 상한은 validator와 같은 120자로 설정한다.
+- 회귀 검증: `npm run typecheck` 통과; `npm test` 25 files / 232 tests 통과; `git diff --check` 통과.
+
+### Blockers
+- 기능 활성화는 반드시 원격 D1 migration `0028_nullable_change_notes.sql` 적용 후 Worker deploy 순서다. `0028` 전 원격 테이블의 note/model 컬럼은 NOT NULL이며, 새 코드는 no-note 결과에 NULL을 저장한다. 현재 `wrangler d1 migrations list prism-api --remote` 기준 유일한 pending migration이 0028이다. 원격 변경과 deploy는 별도 승인 범위다.
+
+### Notes
+- API reader `src/adapters/issues.ts`는 nullable 저장값을 `row.issue_change_note ?? null`로 공개해 빈 문자열을 노출하지 않는다.
+- 기존 10개 backoff row에 별도 운영 조치는 필요하지 않다. migration/deploy 뒤 최신 marker와 같거나 낮은 row는 대상에서 제외된다; 최신 marker보다 큰 새 업데이트가 있으면 정상 처리된다.
+- AIRequestKind 전체를 비교했고, 실제 prompt/schema/validator 모순은 `issue_change_note`에서만 확인했다.
+
+### Next
+- 원격 migration 0028 적용 승인 이후 이를 적용하고 Worker를 배포한다. 배포 후 change-note 생성과 backoff 해소를 운영에서 확인한다.
+
 ## 2026-11-26 — 팀 이슈 AI 브리핑과 댓글
 
 ### Completed
