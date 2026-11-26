@@ -427,7 +427,8 @@ async function generateIssueChangeNote(env: Env, target: ChangeNoteTarget, month
   await env.DB.prepare(`INSERT INTO issue_change_notes(issue_id,change_note,change_note_model,marker,generated_at) VALUES(?,?,?,?,?)
     ON CONFLICT(issue_id) DO UPDATE SET change_note=excluded.change_note,change_note_model=excluded.change_note_model,
     marker=excluded.marker,generated_at=excluded.generated_at`)
-    .bind(target.id, generated.output.change_note, generated.model, changeNoteMarker(target.latest_fetched), nowSeconds).run();
+    .bind(target.id, generated.output.change_note || null, generated.output.change_note ? generated.model : null,
+      changeNoteMarker(target.latest_fetched), nowSeconds).run();
   await settleSummaryBudget(env.DB, reservation, generated.costMicros);
   await clearSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_CHANGE_NOTE, target.id);
   return "generated";
