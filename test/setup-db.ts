@@ -23,6 +23,7 @@ import adminToolsMigration from "../migrations/0023_admin_tools.sql?raw";
 import adminExtendedMigration from "../migrations/0024_admin_extended.sql?raw";
 import nicknameClaimsMigration from "../migrations/0025_nickname_claims.sql?raw";
 import thoughtFlowV2Migration from "../migrations/0026_thought_flow_v2.sql?raw";
+import teamIssueBriefingMigration from "../migrations/0027_team_issue_briefing.sql?raw";
 
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -57,4 +58,5 @@ export async function initializeSchema(db: D1Database): Promise<void> {
   await db.batch(adminExtendedMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(nicknameClaimsMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(thoughtFlowV2Migration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(teamIssueBriefingMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 }
