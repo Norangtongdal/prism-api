@@ -21,7 +21,10 @@ function publicImpactFields(draft: BriefingDraft) {
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
 const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
 const RESERVATION_LEASE_SECONDS = 120;
-const MAX_SUMMARIES_PER_RUN = 4;
+// Limit whole targets before dispatch. Two articles may each send twice
+// (Retry-After); two crawled issues and one team issue may each send a primary
+// briefing and a public-only impact request. Together: at most 10 fetches.
+const MAX_SUMMARIES_PER_RUN = 2; // per pool: articles and crawled issues
 // Article-level AI stages (article summaries, rewrite reports, rewrites) only
 // consider articles whose body was fetched inside this rolling window. The
 // dedicated AI cron would otherwise start draining the pre-existing
@@ -56,7 +59,7 @@ const MAX_CHANGE_NOTES_PER_RUN = 2;
 // smaller than the crawler issue cap. They are not subject to the crawler
 // recency window: a published team issue without a briefing stays eligible
 // until it is generated or its backoff cooldown suppresses it.
-const MAX_TEAM_BRIEFINGS_PER_RUN = 2;
+const MAX_TEAM_BRIEFINGS_PER_RUN = 1;
 // Source titles per update group fed to the change-note prompt (kept small on purpose).
 const CHANGE_NOTE_SOURCES_PER_GROUP = 4;
 

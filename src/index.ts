@@ -15,10 +15,9 @@ const BACKFILL_CRON = "7 7 7 7 *";
 
 // Dedicated AI-only stage cron: five runs per hour that generate pending
 // summaries, briefings, rewrites and change notes without crawling, clustering
-// or pruning. Per-run caps are unchanged, so this adds at most 5 x (8
-// summary-stage + 4 rewrite + 2 change-note) provider calls per hour on top of
-// the hourly run without touching the 50-subrequest ceiling of any single
-// invocation.
+// or pruning. Each invocation makes at most 20 provider requests (10 for
+// summaries/briefings including article retries, 8 for reports/rewrites,
+// 2 for change notes). Hourly ingestion adds at most 26 crawl requests.
 //
 // Minutes 10-50/10: `reserveSummaryBudget` grants one active reservation per
 // month row (`reserved_micros=0` guard), so a run that starts at minute 0

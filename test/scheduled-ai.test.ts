@@ -64,7 +64,8 @@ function briefingPayload(sourceId: number): string {
 
 // Routes every provider request by its strict schema name and records what was
 // sent, so a test can prove which article or issue reached a prompt.
-function providerMock(calls: ProviderCall[], options: { sourceRef?: number } = {}) {
+function providerMock(calls: ProviderCall[], options: { sourceRef?: number; retryFirstSummary?: boolean } = {}) {
+  const attemptedSummaries = new Set<string>();
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = JSON.parse(String(init?.body)) as {
       messages?: Array<{ content: string }>;
@@ -72,6 +73,13 @@ function providerMock(calls: ProviderCall[], options: { sourceRef?: number } = {
     };
     const kind = request.response_format?.json_schema?.name ?? "summary";
     calls.push({ url: String(input), kind, input: (request.messages ?? []).map(message => message.content).join("\n") });
+    if (kind === "summary" && options.retryFirstSummary) {
+      const prompt = request.messages![1].content;
+      if (!attemptedSummaries.has(prompt)) {
+        attemptedSummaries.add(prompt);
+        return new Response("", { status: 503, headers: { "Retry-After": "0" } });
+      }
+    }
     if (kind === "article_report") {
       return Response.json({ model: "test/report", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify(REPORT) } }] });
     }
@@ -79,7 +87,11 @@ function providerMock(calls: ProviderCall[], options: { sourceRef?: number } = {
       return Response.json({ model: "test/rewrite", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({ body: REWRITTEN }) } }] });
     }
     if (kind === "issue_briefing") {
-      return Response.json({ model: "test/structured", usage: { cost: 0.001 }, choices: [{ message: { content: briefingPayload(options.sourceRef ?? 1) } }] });
+      const sourceRef = options.sourceRef ?? JSON.parse(request.messages![1].content.split("\n", 2)[1]).sources[0].id;
+      return Response.json({ model: "test/structured", usage: { cost: 0.001 }, choices: [{ message: { content: briefingPayload(sourceRef) } }] });
+    }
+    if (kind === "public_impacts") {
+      return Response.json({ model: "test/public", usage: { cost: 0.001 }, choices: [{ message: { content: '{"impacts":[],"impact_evidence":[],"anchors":[]}' } }] });
     }
     if (kind === "issue_change_note") {
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({ change_note: "시민 의견 수렴 일정 내용을 추가했어요" }) } }] });
@@ -131,6 +143,58 @@ function aiEnv(): Env {
 }
 
 describe("AI-only scheduled cron", () => {
+  it("bounds saturated AI dispatch at 20 physical sends including article retries", async () => {
+    const now = Date.parse("2031-04-15T12:00:00Z") / 1000;
+    // Freeze selection and the ledger month, but let the zero-delay retry timer fire.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now * 1000);
+    const generation = await currentGenerationId();
+    const ids: number[] = [];
+    const calls: ProviderCall[] = [];
+    vi.stubGlobal("fetch", providerMock(calls, { retryFirstSummary: true }));
+    try {
+      for (let i = 0; i < 4; i++) {
+        ids.push(await insertArticle(`https://v.daum.net/v/ai-bound-${i}`, `${BODY_RECENT}\n\n기사 번호는 ${i}입니다.`, now - i));
+        if (i < 3) await insertIssue(generation, 992100 + i, `ai-bound-${i}`, `수집 이슈 ${i}`, ids[i], now - i);
+        if (i < 2) {
+          await env.DB.prepare(`INSERT INTO team_issues(id,title,category,summary,body,thought_chips_json,created_at,updated_at,status)
+            VALUES(?,?,'정치','팀 요약','팀 본문','{}',?,?,'published')`).bind(992200 + i, `팀 이슈 ${i}`, now - i, now - i).run();
+          await env.DB.prepare(`INSERT INTO team_issue_sources(issue_id,position,article_id,provider,title,published_at,url,attribution)
+            SELECT ?,1,id,provider,title,published_at,url,provider FROM articles WHERE id=?`).bind(992200 + i, ids[i]).run();
+        }
+      }
+      const scheduled: Promise<unknown>[] = [];
+      await worker.scheduled!({ cron: AI_CRON } as ScheduledController, aiEnv(),
+        { waitUntil: (p: Promise<unknown>) => scheduled.push(p) } as unknown as ExecutionContext);
+      await Promise.all(scheduled);
+
+      expect(calls).toHaveLength(20);
+      expect(calls.every(call => call.url.startsWith("https://openrouter.ai/"))).toBe(true);
+      const kinds = calls.map(call => call.kind);
+      for (const [kind, count] of Object.entries({
+        summary: 4, issue_briefing: 3, public_impacts: 3, article_report: 4, article_rewrite: 4, issue_change_note: 2,
+      })) expect(kinds.filter(value => value === kind), kind).toHaveLength(count);
+
+      const summaries = await env.DB.prepare("SELECT summary FROM articles WHERE id IN (?,?,?,?) ORDER BY body_fetched_at DESC")
+        .bind(...ids).all<{ summary: string | null }>();
+      expect(summaries.results.map(row => row.summary)).toEqual(["검증된 요약", "검증된 요약", null, null]);
+      const crawled = await env.DB.prepare(`SELECT briefing_data IS NOT NULL ready FROM issue_generation_issues
+        WHERE generation_id=? AND issue_id BETWEEN 992100 AND 992102 ORDER BY issue_id`).bind(generation).all<{ ready: number }>();
+      expect(crawled.results.map(row => row.ready)).toEqual([1, 1, 0]);
+      const team = await env.DB.prepare(`SELECT briefing_data IS NOT NULL ready FROM team_issues
+        WHERE id IN (992200,992201) ORDER BY id`).all<{ ready: number }>();
+      expect(team.results.map(row => row.ready)).toEqual([1, 0]);
+      // 18 billed successes at 1,000 micros plus two conservative 20,000-micro first attempts.
+      expect(await env.DB.prepare("SELECT spent_micros,reserved_micros FROM summary_budget WHERE month='2031-04'").first())
+        .toEqual({ spent_micros: 58_000, reserved_micros: 0 });
+    } finally {
+      await env.DB.prepare("DELETE FROM team_issues WHERE id IN (992200,992201)").run();
+      for (let i = 0; i < Math.min(ids.length, 3); i++) await cleanupIssue(generation, `ai-bound-${i}`, 992100 + i, ids[i]);
+      await cleanupArticles(ids.slice(3));
+      vi.useRealTimers();
+    }
+  });
+
   it("runs the AI stages without crawling, clustering or pruning and records an ai run", async () => {
     vi.useFakeTimers();
     const now = Math.floor(Date.parse("2030-01-15T12:00:00Z") / 1000);
