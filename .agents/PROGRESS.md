@@ -15,15 +15,18 @@ updated: 2026-11-26
 - 회귀 검증: `npm run typecheck` 통과; `npm test` 25 files / 232 tests 통과; `git diff --check` 통과.
 
 ### Blockers
-- 기능 활성화는 반드시 원격 D1 migration `0028_nullable_change_notes.sql` 적용 후 Worker deploy 순서다. `0028` 전 원격 테이블의 note/model 컬럼은 NOT NULL이며, 새 코드는 no-note 결과에 NULL을 저장한다. 현재 `wrangler d1 migrations list prism-api --remote` 기준 유일한 pending migration이 0028이다. 원격 변경과 deploy는 별도 승인 범위다.
+- None. 사용자 승인 후 `0028_nullable_change_notes.sql`을 Worker 배포보다 먼저 적용했다.
 
 ### Notes
 - API reader `src/adapters/issues.ts`는 nullable 저장값을 `row.issue_change_note ?? null`로 공개해 빈 문자열을 노출하지 않는다.
 - 기존 10개 backoff row에 별도 운영 조치는 필요하지 않다. migration/deploy 뒤 최신 marker와 같거나 낮은 row는 대상에서 제외된다; 최신 marker보다 큰 새 업데이트가 있으면 정상 처리된다.
 - AIRequestKind 전체를 비교했고, 실제 prompt/schema/validator 모순은 `issue_change_note`에서만 확인했다.
+- 실행 순서 및 결과: feature branch `fix/change-note-output-validation` push → `develop` fast-forward merge, 통합 결과 `npm run typecheck` 통과 및 `npm test` 25 files / 232 tests 통과 → `develop` push → D1 owner account `dc198a113e8dcc39c2258f8fbddecb99` 확인(설정 account). Backup `/private/var/folders/dc/jl2vnvjx7wg294hnm6lfxj7c0000gn/T/opencode/prism-api-production-pre-0028-20261126.sql` 생성.
+- Backup 복원본에서 0028 rehearsal: issue_change_notes 174→174행, `PRAGMA integrity_check` = `ok` (전/후), `PRAGMA foreign_key_check` 결과 없음, `change_note`/`change_note_model` nullable 확인. 원격 적용 후 migrations list `No migrations to apply!`, row count 174(사전 count 174), 두 컬럼 nullable 확인.
+- Worker deploy 성공, version `631cc88f-07ff-428f-852d-2e10b35b5aed`. Smoke: `GET /health` 200, `GET /v1/app/version` 200 (`{"latest":"0.3.7"}`), `GET /v1/home` 200.
 
 ### Next
-- 원격 migration 0028 적용 승인 이후 이를 적용하고 Worker를 배포한다. 배포 후 change-note 생성과 backoff 해소를 운영에서 확인한다.
+- 다음 scheduled AI 실행에서 change-note 생성과 기존 backoff 해소를 관측한다.
 
 ## 2026-11-26 — 팀 이슈 AI 브리핑과 댓글
 

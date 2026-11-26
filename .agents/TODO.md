@@ -8,7 +8,7 @@ updated: 2026-11-26
 
 ## 2026-11-26 — 팀 이슈 AI 브리핑과 댓글
 - [x] (2026-11-26) 게시 팀 이슈에 AI 브리핑 생성·캐시·무효화와 댓글 회귀 테스트를 추가했다. `npm run typecheck`, `npm test`(25 files / 227 tests), `git diff --check` 통과. 남은 작업: 0027 원격 적용·배포·운영 관측(별도 승인) / DEC-261126-team-issue-briefing-comments-8f2c.
-- [x] (2026-11-26) OpenRouter live 상태와 AI 프롬프트/스키마/validator를 점검하고 change_note의 빈 출력 및 120자 상한 불일치를 수정했다. 10개 기존 backoff 대상은 유효한 "nothing to state"를 실패 처리하던 경로가 원인이다. 수정 브랜치 `fix/change-note-output-validation`, 코드 커밋 `0179595`. 활성화 순서: 유일한 pending 원격 migration `0028_nullable_change_notes.sql`을 적용한 뒤 Worker deploy(둘 다 별도 승인 필요). 근거/범위: 아래 PROGRESS 2026-11-26 및 코드 변경.
+- [x] (2026-11-26) OpenRouter live 상태와 AI 프롬프트/스키마/validator를 점검하고 change_note의 빈 출력 및 120자 상한 불일치를 수정·활성화했다. key/model live OK(174 change notes, 최근 summaries/reports 모델 `openai/gpt-6-luna`), 20:50 KST cron `failuresByType {}`. root cause는 유효한 빈 출력을 실패 처리하고 schema 240자/validator 120자가 불일치한 점이다. 코드 `0179595`; migration 0028 적용 후 Worker deploy 완료(version `631cc88f-07ff-428f-852d-2e10b35b5aed`). D1 174행 보존, migration list pending 0, `/health`·`/v1/app/version`·`/v1/home` 모두 200. 상세/백업·rehearsal 결과는 아래 PROGRESS 참조.
 - [ ] (2026-11-26) 앱이 팀 이슈 댓글을 기사 경로로 쓸 때 같은 기사를 공유하는 크롤 이슈로 귀속될 수 있는 위험을 확인한다. 완료 기준: prism-app이 팀 이슈를 `/v1/issues/{id}/comments`로 쓰거나, 운영 팀 이슈 출처가 크롤 이슈와 겹치지 않음을 확인한다. / DEC-261126-team-issue-briefing-comments-8f2c.
 
 ## Current session — nickname uniqueness and local E2E
