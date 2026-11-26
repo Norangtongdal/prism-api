@@ -48,6 +48,25 @@ describe("adaptive thought flow validation", () => {
     expect(validateThoughtDraftOutput({ draft: "새로운 사실을 추가했어요." })).toBe("새로운 사실을 추가했어요.");
   });
 
+  it("accepts an optional step-3 clue and includes it in the answer-only draft", () => {
+    const unsureAnswers: ThoughtFlowAnswers = {
+      ...answers,
+      step3: { keywords: ["아직 모르겠어요"], text: "아직 판단하기 어려워요.", clue: "공정성 기준" },
+    };
+    const request = validateThoughtDraftRequest({ answers: unsureAnswers });
+    expect(request?.step3).toMatchObject({ clue: "공정성 기준" });
+    expect(fallbackThoughtDraft(request!)).toContain("공정성 기준");
+    expect(validateThoughtDraftRequest({
+      answers: { ...answers, step3: { keywords: ["아직 모르겠어요"], text: "" } },
+    })?.step3).toMatchObject({ keywords: ["아직 모르겠어요"] });
+    expect(validateThoughtDraftRequest({
+      answers: { ...answers, step3: { keywords: ["설명 능력"], text: "", clue: "공정성 기준" } },
+    })).toBeNull();
+    expect(validateThoughtDraftRequest({
+      answers: { ...answers, step3: { keywords: ["아직 모르겠어요", "설명 능력"], text: "", clue: "공정성 기준" } },
+    })).toBeNull();
+  });
+
   it("provides a deterministic loopback fixture and answer-only fallback draft", () => {
     expect(thoughtMockOutput("thought_next", {
       messages: [{}, { content: `untrusted JSON source data\n${JSON.stringify({ step: 2 })}` }],
