@@ -23,7 +23,7 @@ updated: 2026-11-26
 
 ## High Priority
 
-- [x] (2026-11-26) AI 전용 cron(`10-50/10 * * * *`)과 기사 단위 6시간 수집 창으로 신규 기사만 AI 처리한다(요약·보고서·재작성·변경 내용, 크롤/클러스터링/prune 없음). 로컬 구현·테스트 완료. 완료 기준: `npm run typecheck`, `npm test`, `git diff --check` 통과 + 배포 후 `scheduled_run_summaries`에 `kind:"ai"` 행과 요약/재작성 증가 관측 / DEC-261126-ai-only-cron-0d3d. [남은 작업: push·develop 통합·배포·운영 관측(별도 승인)]
+- [x] (2026-11-26) AI 전용 cron(`10-50/10 * * * *`)과 기사·이슈 6시간 수집 창으로 신규 콘텐츠만 AI 처리한다(요약·보고서·재작성·변경 내용, 크롤/클러스터링/prune 없음). 보고서·재작성 상한 4로 인상, 이슈 브리핑·변경 내용도 창 적용. `npm run typecheck`, `npm test`(24 files/221 tests), `git diff --check` 통과. 남은 작업: push·develop 통합·배포·운영 관측(사용자 승인 범위) / DEC-261126-ai-only-cron-0d3d, DEC-261126-ai-scope-caps-27e4.
 - [ ] (2026-11-26) `.agents` DECISION/PROGRESS 보존 정리: 최신 10개만 남기고 오래된 항목을 `archive/DECISION-2026.md`·`archive/PROGRESS-2026.md`로 이동한다. 완료 기준: 이동 전후 항목 수·본문 바이트 합이 같고 링크/ID가 유지된다 / DEC-261126-ai-only-cron-0d3d.
 
 - [x] (2026-11-23) 관리자 기능 확장: dashboard, 신고 종결, 사용자 검색·정지, 크롤 이슈 숨김·pin·브리핑 예약, 팀 이슈 초안/게시·삭제, 공지 API, 감사 로그. README 계약·회귀 테스트 완료, 0024 원격 적용 및 Worker 배포 완료 / DEC-261123-admin-extended-issues-7ac2.

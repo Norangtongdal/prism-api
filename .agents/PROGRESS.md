@@ -6,26 +6,26 @@ updated: 2026-11-26
 
 # Progress
 
-## 2026-11-26 — AI 전용 cron과 신규 기사 6시간 창 (로컬 구현)
+## 2026-11-26 — AI 전용 cron과 신규 기사 6시간 창 (적용 범위 확대)
 
 ### Completed
 - `wrangler.jsonc` triggers에 AI 전용 cron `10-50/10 * * * *`를 추가하고 `src/index.ts` scheduled handler에서 `AI_CRON` 분기를 만들어 `generatePendingSummaries`·`generatePendingRewrites`·`generatePendingChangeNotes`만 실행한다(크롤·클러스터링·prune 없음).
 - 두 scheduled 종류가 같은 metric shape를 쓰도록 `scheduledMetrics(kind)`와 `persistScheduledRun`을 분리했다. AI 실행은 `kind:"ai"`, 시간당 실행은 `kind:"ingest"`로 `scheduled_run_summaries`에 남는다.
 - 관리자 대시보드 `last_scheduled_run`은 `kind`가 ingest인 최신 행만 읽도록 `src/adapters/admin-extended.ts`를 조정해 기존 계약을 유지했다.
 - 기사 단위 AI 대상(기사 요약·재작성 보고서·재작성)을 `body_fetched_at` 6시간 창(`ARTICLE_AI_RECENCY_WINDOW_SECONDS`)으로 제한해 추가 실행이 기존 백로그를 건드리지 않게 했다. 백오프·상한·원장 의미는 그대로다.
-- 회귀 테스트: `test/scheduled-ai.test.ts`(AI cron이 크롤·클러스터링·prune 없이 AI 단계만 실행, 6시간 창 밖 기사 제외). `test/summaries.test.ts`의 overage fixture는 실행 시각 기준으로 `body_fetched_at`을 맞췄다.
-- 검증: `npm run typecheck`, `npm test` 24 files / 220 tests, `git diff --check` 통과.
+- 후속(사용자 결정): 재작성·보고서 상한을 실행당 4로 올려 시간당 재작성 24건으로 유입 15건을 따라잡았다. 이슈 브리핑·변경 내용에도 `ISSUE_AI_RECENCY_WINDOW_SECONDS`(6시간, 최신 구성 기사 `body_fetched_at` 기준)를 적용해 아카이브 이슈 백로그 소진을 막았다.
+- 회귀 테스트: `test/scheduled-ai.test.ts` 3건(AI cron이 크롤·클러스터링·prune 없이 AI 단계만 실행, 기사 6시간 창 밖 제외, 이슈 창 밖 브리핑·변경 내용 제외). `test/summaries.test.ts`의 overage fixture는 실행 시각 기준으로 `body_fetched_at`을 맞췄다.
+- 검증: `npm run typecheck`, `npm test` 24 files / 221 tests, `git diff --check` 통과.
 
 ### Blockers
-- None (로컬 구현만). 배포·원격 D1 작업은 별도 승인 필요.
+- None.
 
 ### Notes
-- AI 전용 실행 1회 외부 fetch는 14건(요약·브리핑 8 + 재작성 4 + 변경 내용 2)으로 시간당 실행 38건보다 작다.
-- 주제 이슈 브리핑은 기사 단위가 아니라 이번 창 제한 대상이 아니므로, AI 실행이 늘어난 만큼 아카이브 브리핑 백로그도 평소보다 빠르게 소진된다(비용은 처리량에 비례).
-- `.agents` DECISION/PROGRESS 보존 규칙(최신 10개, 오래된 항목 `archive/` 이동)은 이번 갱신에 적용하지 않았다. 별도 정리 작업이 필요하다.
+- 실행당 외부 fetch: AI 전용 18건(요약·브리핑 8 + 재작성 8 + 변경 내용 2), 시간당 수집 44건(크롤 26 포함). 50 한도 안에서 여유는 수집 실행 기준 6건이다.
+- `.agents` DECISION/PROGRESS 보존 규칙(최신 10개, 오래된 항목 `archive/` 이동)은 이번 갱신에도 적용하지 않았다. 별도 정리 작업이 필요하다.
 
 ### Next
-- 사용자 승인 후 `feat/ai-cron-throughput` push → develop 통합 → `npx wrangler deploy`로 cron 2개 등록 확인, 다음 정각·10분 실행의 `scheduled_run_summaries` `kind` 관측.
+- 배포 후 다음 정각·10분 실행에서 `scheduled_run_summaries`의 `kind`와 요약/재작성 증가를 관측한다.
 
 ## 2026-11-24 — v2 생각 기록 전용 수정 경로
 
