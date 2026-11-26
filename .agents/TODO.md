@@ -6,6 +6,10 @@ updated: 2026-11-26
 
 # TODO
 
+## 2026-11-26 — 팀 이슈 AI 브리핑과 댓글
+- [x] (2026-11-26) 게시 팀 이슈에 AI 브리핑 생성·캐시·무효화와 댓글 회귀 테스트를 추가했다. `npm run typecheck`, `npm test`(25 files / 227 tests), `git diff --check` 통과. 남은 작업: 0027 원격 적용·배포·운영 관측(별도 승인) / DEC-261126-team-issue-briefing-comments-8f2c.
+- [ ] (2026-11-26) 앱이 팀 이슈 댓글을 기사 경로로 쓸 때 같은 기사를 공유하는 크롤 이슈로 귀속될 수 있는 위험을 확인한다. 완료 기준: prism-app이 팀 이슈를 `/v1/issues/{id}/comments`로 쓰거나, 운영 팀 이슈 출처가 크롤 이슈와 겹치지 않음을 확인한다. / DEC-261126-team-issue-briefing-comments-8f2c.
+
 ## Current session — nickname uniqueness and local E2E
 - [x] (2026-11-24) Enforce normalized nickname claims while grandfathering existing duplicates and same-owner resubmission.
 - [x] (2026-11-24) Snapshot comment nickname at write time and preserve legacy rows by backfill.

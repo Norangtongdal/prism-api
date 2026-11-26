@@ -6,6 +6,27 @@ updated: 2026-11-26
 
 # Progress
 
+## 2026-11-26 — 팀 이슈 AI 브리핑과 댓글
+
+### Completed
+- 게시된 팀 이슈가 기존 스케줄 AI 단계(시간당·10-50/10 AI 전용)에서 크롤러 이슈와 같은 프롬프트/스키마·원장·백오프로 AI 브리핑을 생성하도록 `src/adapters/summaries.ts`에 `teamIssueTargets`/`generateTeamIssueBriefing`을 추가했다. 실행당 최대 2건, 게시된 이슈만 대상이다.
+- `migrations/0027_team_issue_briefing.sql`이 `team_issues.briefing_data`/`briefing_model`을 추가한다. 적용 전에는 대상 select가 예외를 잡아 `team_briefing_unavailable` 로그 후 0건으로 동작한다.
+- `PUT /admin/api/issues/{id}`가 두 컬럼을 NULL로 초기화하고, `POST /admin/api/issues/{id}/regenerate-briefing`이 캐시와 `team_issue` 백오프를 지운다(`src/adapters/admin.ts`, `src/entry/router.ts`).
+- 공개 투영(`src/adapters/issues.ts`)은 현재 출처 ID·빈 related 집합에 대해 캐시를 검증할 때만 AI 브리핑을 쓰고, 아니면 기존 결정적 브리핑으로 폴백한다. `summary`/`body`/`thought_chips`/`kind:"team"`/`ai_generated:false`는 유지한다.
+- 회귀 테스트 `test/team-briefing.test.ts` 6건: 생성·저장·공개 투영, 무효 캐시 폴백, regenerate 라우트, PUT 무효화, 게시 팀 이슈 댓글 작성/목록(이슈·기사 두 경로), 초안 팀 이슈 댓글 404.
+- 검증: `npm run typecheck`, `npm test` 25 files / 227 tests, `git diff --check` 통과.
+
+### Blockers
+- None.
+
+### Notes
+- 실행당 외부 fetch: AI 전용 20, 시간당 수집 46(50 한도 여유 4). 팀 브리핑은 6시간 신규 창에서 예외다.
+- README 계약과 DECISION(DEC-261126-team-issue-briefing-comments-8f2c, DEC-261123 개정, DEC-261119-no-monthly-cap-7d3b 재확인)을 갱신했다.
+- 댓글 실패 원인: API 라우트는 게시 팀 이슈를 정상 해석한다(운영 8187 `GET /v1/issues/8187/comments` 200). 앱은 팀 이슈를 별도 kind로 구분하지 않고 기사 경로로 댓글을 쓰므로, 같은 기사를 공유하는 크롤 이슈가 있으면 `issueIdForArticle` 첫 매칭으로 귀속될 수 있다. 앱 수정은 이 저장소 범위 밖이다.
+
+### Next
+- 0027 원격 적용 후 Worker 배포, 다음 AI 실행에서 팀 브리핑 생성·원장 증가를 관측한다(별도 승인 필요).
+
 ## 2026-11-26 — AI 전용 cron과 신규 기사 6시간 창 (적용 범위 확대)
 
 ### Completed

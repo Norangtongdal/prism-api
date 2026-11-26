@@ -4,6 +4,25 @@ created: 2026-10-27
 updated: 2026-11-26
 ---
 
+## DEC-261126-team-issue-briefing-comments-8f2c — 팀 이슈도 AI 브리핑을 생성하고 댓글을 받는다 (DEC-261123 개정)
+
+- **Date**: 2026-11-26
+- **Status**: Active. Amends DEC-261123-admin-team-issues-c159.
+
+### Context
+[Fact] DEC-261123은 팀 이슈를 `team_issues`/`team_issue_sources`에 분리 저장하고 공개 응답에는 결정적 브리핑(body/thought_chips)만 투영했다. 요약기는 `issue_generation_issues`/`archived_issues`의 `briefing_data IS NULL`만 스캔해 팀 이슈는 AI 브리핑 대상이 아니었다(`src/adapters/summaries.ts:124,131`).
+[Fact] 사용자 요구 원문: "한도를 200 으로 올리고, 댓글을 달수있도록 해야함 / 2. 팀 이슈에도 AI 브리핑을 생성하도록 기능을 추가해야함". 이번 라운드에서 한도 변경은 별도 확인으로 분리되었고, 사용자는 2026-11-26에 "지금처럼 무제한 유지"로 재확인했다(DEC-261119-no-monthly-cap-7d3b).
+[Fact] 공개 팀 이슈 8187(사회, 8개 출처, 본문 1,709자)이 운영에 존재한다. `GET /v1/issues/8187/comments`는 200 `{"items":[]}`를 반환했고, `isPublicIssue`는 게시된 `team_issues`를 포함한다(`src/adapters/issues.ts:232-240`).
+
+### Decision
+(1) 게시된 팀 이슈는 크롤러 이슈와 같은 AI 브리핑 경로를 재사용한다: 동일 프롬프트/스키마, 로컬 검증, OpenRouter 어댑터, UTC 월 예약 원장, `summary_backoff`(kind `team_issue`). 프롬프트 입력은 관리자가 쓴 summary·body와 출처 기사 제목/제공자이며, `source_ref`는 팀 이슈 출처의 `article_id`다. 실행당 최대 2건, 게시된 이슈만 대상으로 한다. (2) 생성 결과는 `team_issues.briefing_data`/`briefing_model`에 저장하고, `PUT /admin/api/issues/{id}`가 내용을 교체하면 두 컬럼을 비워 다음 실행에서 재생성한다. `POST /admin/api/issues/{id}/regenerate-briefing`도 같은 초기화를 제공한다. (3) 공개 투영은 현재 출처 `article_id` 집합과 빈 related 후보 집합에 대해 캐시가 검증될 때만 AI 브리핑을 쓰고, 아니면 기존 결정적 브리핑으로 폴백한다. `summary`, `body`, `thought_chips`, `kind:"team"`, `ai_generated:false`는 그대로 둔다. (4) 팀 이슈 댓글은 기존 라우트를 그대로 쓴다: `GET`/`POST /v1/issues/{id}/comments`와 `/v1/articles/{article_id}/comments`. 초안 팀 이슈는 404다. (5) 팀 브리핑은 DEC-261126의 6시간 신규 창에서 예외로 둔다. 관리자 생성 이슈는 수가 적고 실행당 2건 상한·백오프로 소진 속도가 제한되며, 6시간 창의 목적은 크롤 아카이브 백로그 소진 방지이기 때문이다.
+
+### Consequences
+[Fact] 마이그레이션 `0027_team_issue_briefing.sql`이 `team_issues`에 `briefing_data`, `briefing_model`을 추가한다. 적용 전에는 스케줄 단계가 `team_briefing_unavailable` 로그를 남기고 대상 0건으로 동작한다. [Risk] 실행당 외부 fetch가 AI 전용 18→20, 시간당 수집 44→46으로 늘어 50 한도 여유가 4로 줄었다. [Risk] 팀 이슈 캐시는 출처 기사 본문을 쓰지 않으므로(관리자 summary·body·출처 제목만) 크롤러 브리핑보다 근거가 얕을 수 있다. [Risk] 앱은 팀 이슈를 별도 kind로 구분하지 않고 기존 댓글 화면을 쓰므로, 앱이 기사 경로(`/v1/articles/{id}/comments`)로 댓글을 쓰면 `issueIdForArticle`의 첫 매칭 규칙상 같은 기사를 공유하는 크롤 이슈로 귀속될 수 있다. 운영 8187의 출처는 공개 크롤 이슈와 겹치지 않아 현재는 팀 이슈로 해석된다. 앱 수정은 이 저장소 범위 밖이다.
+
+### Alternatives
+별도 AI 스택(전용 프롬프트·전용 원장)은 중복과 비용 추적 분리를 만들어 제외했다. 팀 이슈를 크롤 generation 테이블로 옮기는 방안은 DEC-261123의 분리 결정을 뒤집고 크론 교체/보관 의미를 깨뜨려 제외했다. 댓글을 새 라우트로 분리하는 방안은 기존 `GET`/`POST /v1/issues/{id}/comments`가 이미 팀 이슈를 해석하므로 제외했다.
+
 ## DEC-261126-ai-scope-caps-27e4 — AI cron 후속: 재작성 상한 4/4, 이슈 단위 신규 제한, 승인된 배포
 
 - **Date**: 2026-11-26
@@ -140,7 +159,7 @@ Migration `0025_nickname_claims.sql`은 기존 duplicate nickname 데이터를 u
 ## DEC-261123-admin-team-issues-c159 — 관리자 API와 영구 팀 이슈 저장소를 분리한다
 
 - **Date**: 2026-11-23
-- **Status**: Active
+- **Status**: Active. Amended by DEC-261126-team-issue-briefing-comments-8f2c (team issues now receive AI briefings and public comments).
 
 ### Context
 [Fact] 크롤 이슈는 시간 세대 교체와 archive 생명주기를 따르며, 댓글 공개 목록과 Opinion Map은 별도 조회 경로를 사용한다. 별도 관리 UI는 `prism-admin` Worker(`aprism.bdev.io`)에서 만들며 Service Binding으로 API를 호출하기로 했다.
@@ -186,6 +205,7 @@ robots 제한을 계속 준수해 크롤을 중지하는 방안은 보고된 연
 
 ### Decision
 사용자 답변 원문(2026-11-19): "ㄱㅊ 그대로놔둬". `SUMMARY_MONTHLY_CAP_MICROS`는 미설정으로 둔다. 운영 환경은 변경하지 않는다.
+[Fact] 2026-11-26 사용자가 무제한 유지 여부를 다시 확인했고, 답변 원문은 "지금처럼 무제한 유지"다. 상한 변경은 하지 않는다.
 
 ### [Risk]
 - [Risk] 상한이 없으므로 요약·기사 재작성·변경 내용·이슈 브리핑의 월 비용이 제한되지 않는다. 11월 누적은 이미 $118.59로 $20 목표를 넘었다. 비용 상승은 사용자가 수용했다.
