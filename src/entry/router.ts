@@ -1,4 +1,6 @@
-import type { Env } from "../types";
+import type { Article, Env } from "../types";
+import { MIN_PUBLIC_COMMENTS } from "../core/opinion-map";
+import { hasRelatedTitle } from "../core/related";
 import { CATEGORIES } from "../types";
 import { article, articleDetail, records } from "../adapters/db";
 import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues } from "../adapters/issues";
@@ -236,7 +238,7 @@ async function articleRoute(request: Request, env: Env, url: URL, parts: string[
   }
   const item = await article(env.DB, id);
   if (!item) return reply(request, env, 404, { error: "not_found" });
-  if (parts[3] === "perspectives") return listPerspectives(request, env, item.category, id);
+  if (parts[3] === "perspectives") return listPerspectives(request, env, item);
   if (parts[3] === "opinion-map") return parts[4] === "intersection"
     ? opinionMapIntersectionRoute(request, env, url, id)
     : opinionMapRoute(request, env, id);
@@ -253,7 +255,7 @@ async function opinionMapRoute(request: Request, env: Env, articleId: number): P
   const offset = /^\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request, env, 400, { error: "invalid_filter" });
   const result = await opinionMap(env, issueId, user, offset);
-  return result ? reply(request, env, 200, result) : reply(request, env, 404, { error: "not_found" });
+  return result ? reply(request, env, 200, { ...result, minimum_public_comments: MIN_PUBLIC_COMMENTS }) : reply(request, env, 404, { error: "not_found" });
 }
 
 async function opinionMapIntersectionRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
@@ -293,15 +295,16 @@ async function listArticles(request: Request, env: Env, url: URL): Promise<Respo
   return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
-async function listPerspectives(request: Request, env: Env, category: string, id: number): Promise<Response> {
+async function listPerspectives(request: Request, env: Env, article: Article): Promise<Response> {
   const result = await env.DB.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE category=? AND id!=?
     AND NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
       WHERE s.article_id=articles.id AND t.status='draft' AND articles.fetched_at=0
         AND NOT EXISTS(SELECT 1 FROM issue_generation_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM issue_articles l WHERE l.article_id=articles.id))
-    ORDER BY fetched_at DESC LIMIT 10`).bind(category, id).all<Record<string, unknown>>();
-  return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
+    ORDER BY fetched_at DESC,id DESC LIMIT 10`).bind(article.category, article.id).all<Omit<Article, "ai_generated">>();
+  return reply(request, env, 200, { items: result.results.filter(item => hasRelatedTitle(item.title, [article.title]))
+    .map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
 async function recordRoute(request: Request, env: Env, user: number, table: "comments" | "thoughts", articleId?: number): Promise<Response> {

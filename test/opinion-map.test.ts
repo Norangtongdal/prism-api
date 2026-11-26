@@ -4,7 +4,7 @@ import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import worker from "../src/index";
-import { shouldRegenerate, validateAndNormalizeDraft } from "../src/core/opinion-map";
+import { expressedReasons, shouldRegenerate, validateAndNormalizeDraft } from "../src/core/opinion-map";
 import { initializeSchema } from "./setup-db";
 
 declare module "cloudflare:test" { interface ProvidedEnv extends Env {} }
@@ -110,9 +110,13 @@ describe("Opinion Map", () => {
     const result = validateAndNormalizeDraft(draft, ids);
     expect(result?.groups.find(group => group.name === "기타")?.comment_ids).toHaveLength(3);
     expect(validateAndNormalizeDraft({ ...draft, groups: draft.groups.map((group, i) => i === 0 ? { ...group, comment_ids: [...group.comment_ids, 999] } : group) }, ids)).toBeNull();
+    const reactionOnly = { ...draft, groups: draft.groups.map((group, index) => index === 0 ? { ...group, reasons: [] } : group) };
+    expect(validateAndNormalizeDraft(reactionOnly, ids)?.groups[0].reasons).toEqual([]);
   });
 
   it("regenerates only after both growth and the one-hour delay are satisfied", () => {
+    const reasons = ["i love it", "pretty nice", "좋아요", "비용 부담 때문에 걱정돼요", "교통비 때문에 걱정돼요"];
+    expect(expressedReasons(reasons, reasons.slice(0, 4))).toEqual(["비용 부담 때문에 걱정돼요"]);
     expect(shouldRegenerate(15, 17, 1_000, 5_000)).toBe(false);
     expect(shouldRegenerate(15, 20, 5_000, 8_599)).toBe(false);
     expect(shouldRegenerate(15, 20, 5_000, 8_600)).toBe(true);

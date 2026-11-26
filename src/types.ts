@@ -12,6 +12,7 @@ export type BriefingPerspective = { name: string; keyword: string; claim: string
 export type BriefingImpact = { situation: string; change: string; worry: string; unknown: string };
 export type BriefingThoughtStart = { question: string; issues: string[] };
 export type BriefingData = {
+  input_source_ids?: number[] | null;
   body: string[];
   unconfirmed: string[];
   perspectives: BriefingPerspective[];
