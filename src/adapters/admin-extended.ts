@@ -175,7 +175,9 @@ export async function dashboard(db: D1Database, now = new Date()): Promise<Recor
       (SELECT COUNT(*) FROM issue_admin_state WHERE hidden_at IS NOT NULL) hidden`)
       .first<Record<string, number>>(),
     db.prepare("SELECT spent_micros FROM summary_budget WHERE month=?").bind(month).first<{ spent_micros: number }>(),
-    db.prepare("SELECT started_at,finished_at,status,summary_json FROM scheduled_run_summaries ORDER BY finished_at DESC,id DESC LIMIT 1")
+    db.prepare(`SELECT started_at,finished_at,status,summary_json FROM scheduled_run_summaries
+      WHERE COALESCE(json_extract(summary_json,'$.kind'),'ingest')='ingest'
+      ORDER BY finished_at DESC,id DESC LIMIT 1`)
       .first<{ started_at: number; finished_at: number; status: string; summary_json: string }>(),
   ]);
   let runSummary: unknown = null;

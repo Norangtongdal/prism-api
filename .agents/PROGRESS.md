@@ -1,10 +1,31 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-24
+updated: 2026-11-26
 ---
 
 # Progress
+
+## 2026-11-26 — AI 전용 cron과 신규 기사 6시간 창 (로컬 구현)
+
+### Completed
+- `wrangler.jsonc` triggers에 AI 전용 cron `10-50/10 * * * *`를 추가하고 `src/index.ts` scheduled handler에서 `AI_CRON` 분기를 만들어 `generatePendingSummaries`·`generatePendingRewrites`·`generatePendingChangeNotes`만 실행한다(크롤·클러스터링·prune 없음).
+- 두 scheduled 종류가 같은 metric shape를 쓰도록 `scheduledMetrics(kind)`와 `persistScheduledRun`을 분리했다. AI 실행은 `kind:"ai"`, 시간당 실행은 `kind:"ingest"`로 `scheduled_run_summaries`에 남는다.
+- 관리자 대시보드 `last_scheduled_run`은 `kind`가 ingest인 최신 행만 읽도록 `src/adapters/admin-extended.ts`를 조정해 기존 계약을 유지했다.
+- 기사 단위 AI 대상(기사 요약·재작성 보고서·재작성)을 `body_fetched_at` 6시간 창(`ARTICLE_AI_RECENCY_WINDOW_SECONDS`)으로 제한해 추가 실행이 기존 백로그를 건드리지 않게 했다. 백오프·상한·원장 의미는 그대로다.
+- 회귀 테스트: `test/scheduled-ai.test.ts`(AI cron이 크롤·클러스터링·prune 없이 AI 단계만 실행, 6시간 창 밖 기사 제외). `test/summaries.test.ts`의 overage fixture는 실행 시각 기준으로 `body_fetched_at`을 맞췄다.
+- 검증: `npm run typecheck`, `npm test` 24 files / 220 tests, `git diff --check` 통과.
+
+### Blockers
+- None (로컬 구현만). 배포·원격 D1 작업은 별도 승인 필요.
+
+### Notes
+- AI 전용 실행 1회 외부 fetch는 14건(요약·브리핑 8 + 재작성 4 + 변경 내용 2)으로 시간당 실행 38건보다 작다.
+- 주제 이슈 브리핑은 기사 단위가 아니라 이번 창 제한 대상이 아니므로, AI 실행이 늘어난 만큼 아카이브 브리핑 백로그도 평소보다 빠르게 소진된다(비용은 처리량에 비례).
+- `.agents` DECISION/PROGRESS 보존 규칙(최신 10개, 오래된 항목 `archive/` 이동)은 이번 갱신에 적용하지 않았다. 별도 정리 작업이 필요하다.
+
+### Next
+- 사용자 승인 후 `feat/ai-cron-throughput` push → develop 통합 → `npx wrangler deploy`로 cron 2개 등록 확인, 다음 정각·10분 실행의 `scheduled_run_summaries` `kind` 관측.
 
 ## 2026-11-24 — v2 생각 기록 전용 수정 경로
 

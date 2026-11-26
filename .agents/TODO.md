@@ -1,7 +1,7 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-24
+updated: 2026-11-26
 ---
 
 # TODO
@@ -22,6 +22,9 @@ updated: 2026-11-24
 - [ ] 월 예산 상한 미설정(무제한) 유지. 2026-11 `spent_micros` 118597440(약 $118.60, micro-USD). / DEC-261119-no-monthly-cap-7d3b [Risk].
 
 ## High Priority
+
+- [x] (2026-11-26) AI 전용 cron(`10-50/10 * * * *`)과 기사 단위 6시간 수집 창으로 신규 기사만 AI 처리한다(요약·보고서·재작성·변경 내용, 크롤/클러스터링/prune 없음). 로컬 구현·테스트 완료. 완료 기준: `npm run typecheck`, `npm test`, `git diff --check` 통과 + 배포 후 `scheduled_run_summaries`에 `kind:"ai"` 행과 요약/재작성 증가 관측 / DEC-261126-ai-only-cron-0d3d. [남은 작업: push·develop 통합·배포·운영 관측(별도 승인)]
+- [ ] (2026-11-26) `.agents` DECISION/PROGRESS 보존 정리: 최신 10개만 남기고 오래된 항목을 `archive/DECISION-2026.md`·`archive/PROGRESS-2026.md`로 이동한다. 완료 기준: 이동 전후 항목 수·본문 바이트 합이 같고 링크/ID가 유지된다 / DEC-261126-ai-only-cron-0d3d.
 
 - [x] (2026-11-23) 관리자 기능 확장: dashboard, 신고 종결, 사용자 검색·정지, 크롤 이슈 숨김·pin·브리핑 예약, 팀 이슈 초안/게시·삭제, 공지 API, 감사 로그. README 계약·회귀 테스트 완료, 0024 원격 적용 및 Worker 배포 완료 / DEC-261123-admin-extended-issues-7ac2.
 - [x] (2026-11-23) 관리자 JSON API 및 영구 팀 이슈 등록: token 보호, 댓글 숨김/복구/삭제, 팀 이슈 CRUD와 기존 feed/detail 응답 통합. 이미지 attribution은 사용자 결정으로 API metadata에만 보존하고 앱 표시는 추가하지 않았다. migration 0023, Worker secret, 배포까지 완료 / DEC-261123-admin-team-issues-c159.
