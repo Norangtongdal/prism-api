@@ -132,15 +132,19 @@ describe("OpenRouter adapter", () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const request = JSON.parse(String(init?.body));
       expect(request.messages[0].content).toContain("Korean 해요체");
-      expect(request.messages[0].content).toContain("tentative '-ㄹ까요?' form");
+      expect(request.messages[0].content).toContain("in a natural tentative form ending in '할까요?' or '일까요?'");
       expect(request.messages[0].content).toContain("ending in '할까요?' or '일까요?'");
-      expect(request.messages[0].content).toContain("never a plain statement question ending in '~해요?'");
+      expect(request.messages[0].content).toContain("must never be a plain statement question ending in '~해요?'");
       expect(request.messages[0].content).toContain("two paragraphs that tell the story");
       expect(request.messages[0].content).toContain("how far it has spread or who is being affected");
       expect(request.messages[0].content).toContain("the second says what response is under way now");
-      expect(request.messages[0].content).toContain("situation names only a group of people affected by this issue");
-      expect(request.messages[0].content).toContain("from that stakeholder's own standpoint");
+      expect(request.messages[0].content).toContain("a short noun phrase naming one group of people affected by this issue");
+      expect(request.messages[0].content).toContain("from their own standpoint");
+      expect(request.messages[0].content).toContain("not '제안 관세율'");
       expect(request.messages[0].content).toContain("illustrative and must never be copied");
+      expect(request.messages[0].content).toContain("must leave the answer genuinely open");
+      expect(request.messages[0].content).toContain("say that a response is not confirmed in the available material");
+      expect(request.messages[0].content).not.toContain("no response has been announced. ");
       expect(request.messages[0].content).toContain("typical 20s resident of South Korea");
       const schema = request.response_format.json_schema.schema;
       expect(schema.required).toEqual(expect.arrayContaining([

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { meetsBriefingRefreshContract, parseCachedBriefing, validateBriefingDraft } from "../src/core/briefing";
+import { parseCachedBriefing, validateBriefingDraft } from "../src/core/briefing";
 
 const valid = {
   summary: "중립 요약입니다.",
@@ -54,20 +54,30 @@ describe("structured Briefing validation", () => {
     expect(validateBriefingDraft({ ...valid, facts: ["1.2조 원이 투입돼요. 내년부터 시행돼요.", valid.facts[1]] }, [10], [11])).not.toBeNull();
   });
 
-  it("requires stakeholder chips: affected people, never topics, institutions, or sentences", () => {
+  it("requires impact chips to be short noun-phrase labels, never sentences or clauses", () => {
     expect(validateBriefingDraft(valid, [10], [11])).not.toBeNull();
     const chips = (situation: string) => [
       { ...valid.impacts[0], situation },
       { ...valid.impacts[1], situation: "대학생" },
       { ...valid.impacts[2], situation: "이미 합격한 사람" },
     ];
-    expect(validateBriefingDraft({ ...valid, impacts: chips("수험생") }, [10], [11])).not.toBeNull();
-    expect(validateBriefingDraft({ ...valid, impacts: chips("시험을 앞둔 학생") }, [10], [11])).not.toBeNull();
-    for (const situation of ["제안 관세율", "정부", "25% 인상 가능성", "AI·반도체주 급락", "법원의 명령으로 공사가 중단됐어요."]) {
+    // Person-shaped labels the old suffix list wrongly rejected still pass.
+    for (const situation of ["수험생", "시험을 앞둔 학생", "어린이", "선수", "농가"]) {
+      expect(validateBriefingDraft({ ...valid, impacts: chips(situation) }, [10], [11])).not.toBeNull();
+    }
+    // Sentence- and clause-shaped labels are rejected by shape alone.
+    for (const situation of ["법원의 명령으로 공사가 중단됐어요.", "확진자 증가와 높은 치명률이 대응 부담을 키울 수 있어요", "이번 조치가 양측의 긴장을 키울 수 있다"]) {
       const checks: string[] = [];
       expect(validateBriefingDraft({ ...valid, impacts: chips(situation) }, [10], [11], check => checks.push(check))).toBeNull();
-      expect(checks).toContain("impact_stakeholder");
+      expect(checks).toContain("impact_label");
     }
+    // Shape alone cannot decide whether a noun phrase is a stakeholder: topics
+    // like "제안 관세율" pass here and are caught by the prompt and the editorial
+    // review of generated briefings instead. That limit is deliberate — a Korean
+    // suffix list would reject 어린이·선수·농가 while accepting 투자·병원·항공사.
+    expect(validateBriefingDraft({ ...valid, impacts: chips("제안 관세율") }, [10], [11])).not.toBeNull();
+    expect(validateBriefingDraft({ ...valid, impacts: chips("25% 인상 가능성") }, [10], [11])).not.toBeNull();
+    expect(validateBriefingDraft({ ...valid, impacts: chips("재원 지속 가능성과 기금 운용계획 변경 한도") }, [10], [11])).not.toBeNull();
   });
 
   it("requires one-sentence impact notes in 해요체 and 1-2 applies-to sentences", () => {
@@ -131,18 +141,6 @@ describe("structured Briefing validation", () => {
     expect(parseCachedBriefing(JSON.stringify({ ...withScreenFields, facts: ["하나만 있어요."] }), [10], [11])).toBeNull();
     expect(parseCachedBriefing(JSON.stringify({ ...legacy, concerns: ["상권 영향"] }), [10], [11])).toMatchObject({ concerns: ["상권 영향"] });
     expect(parseCachedBriefing(JSON.stringify({ ...legacy, concerns: "상권 영향" }), [10], [11])).toBeNull();
-  });
-
-  it("reports a stored briefing as already conformant only when all three new rules hold", () => {
-    const stored = { question: valid.question, facts: valid.facts, impacts: valid.impacts };
-    expect(meetsBriefingRefreshContract(stored)).toBe(true);
-    expect(meetsBriefingRefreshContract({ ...stored, question: "지금은 어떤 관리와 평가 방식이 필요해요?" })).toBe(false);
-    expect(meetsBriefingRefreshContract({ ...stored, question: null })).toBe(false);
-    expect(meetsBriefingRefreshContract({ ...stored, facts: null })).toBe(false);
-    expect(meetsBriefingRefreshContract({ ...stored, impacts: null })).toBe(false);
-    expect(meetsBriefingRefreshContract({ ...stored, facts: ["첫 문장이에요. 둘째 문장이에요. 셋째 문장이에요.", valid.facts[1]] })).toBe(false);
-    expect(meetsBriefingRefreshContract({ ...stored, impacts: [{ ...valid.impacts[0], situation: "제안 관세율" }, ...valid.impacts.slice(1)] })).toBe(false);
-    expect(meetsBriefingRefreshContract({ ...stored, impacts: [{ ...valid.impacts[0], worry: "걱정됩니다." }, ...valid.impacts.slice(1)] })).toBe(false);
   });
 
   it("keeps briefings generated before this contract readable: plain 해요체 question, topic chips, two-sentence paragraphs", () => {
