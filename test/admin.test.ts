@@ -241,6 +241,8 @@ describe("admin API", () => {
 
   it("returns the dashboard counters and scheduled run summary contract", async () => {
     await env.DB.prepare("INSERT INTO scheduled_run_summaries(started_at,finished_at,status,summary_json) VALUES(1,2,'ok','{\"clusters\":3}')").run();
+    // An AI-only run finishes later but is not the scheduled ingestion summary.
+    await env.DB.prepare("INSERT INTO scheduled_run_summaries(started_at,finished_at,status,summary_json) VALUES(3,4,'ok','{\"kind\":\"ai\",\"clusters\":0}')").run();
     const result = await call("/admin/api/dashboard");
     expect(result.status).toBe(200);
     expect(await result.json()).toMatchObject({

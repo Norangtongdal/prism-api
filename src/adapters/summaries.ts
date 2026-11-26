@@ -6,6 +6,16 @@ const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
 const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
 const RESERVATION_LEASE_SECONDS = 120;
 const MAX_SUMMARIES_PER_RUN = 4;
+// Article-level AI stages (article summaries, rewrite reports, rewrites) only
+// consider articles whose body was fetched inside this rolling window. The
+// dedicated AI cron would otherwise start draining the pre-existing
+// unprocessed backlog as soon as its throughput exceeds the hourly inflow;
+// the user decision is to generate AI output for newly ingested articles only.
+// Six hours spans 36 scheduled AI executions (six per hour: five AI-only runs
+// plus the hourly ingestion run), long enough for a transient provider failure
+// to clear, and every article older than the window — including the backlog
+// that predates this change — is never selected again.
+export const ARTICLE_AI_RECENCY_WINDOW_SECONDS = 6 * 3600;
 // Backoff: a target that failed this many consecutive provider attempts is
 // skipped until its last attempt is older than the cooldown, then retried
 // (one attempt per cooldown period) so failures never starve other targets
@@ -76,15 +86,18 @@ async function articleTargets(db: D1Database, nowSeconds: number): Promise<Targe
   // The backoff filter requires migration 0018; until it is applied remotely
   // the query degrades to the unfiltered target selection (structured log)
   // so the cron never fails on the missing table.
+  const since = nowSeconds - ARTICLE_AI_RECENCY_WINDOW_SECONDS;
   try {
     return (await db.prepare(`SELECT id,substr(body,1,12000) body FROM articles WHERE body IS NOT NULL AND summary IS NULL
+      AND body_fetched_at>=?
       AND NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_ARTICLE}' AND b.target_id=articles.id
         AND b.attempts>=? AND b.last_attempt>?)
-      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_SUMMARIES_PER_RUN).all<Target>()).results;
+      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(since, SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_SUMMARIES_PER_RUN).all<Target>()).results;
   } catch {
     console.warn(JSON.stringify({ event: "summary_backoff_unavailable", stage: "article", reason: "migration_0018_pending" }));
     return (await db.prepare(`SELECT id,substr(body,1,12000) body FROM articles WHERE body IS NOT NULL AND summary IS NULL
-      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(MAX_SUMMARIES_PER_RUN).all<Target>()).results;
+      AND body_fetched_at>=?
+      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(since, MAX_SUMMARIES_PER_RUN).all<Target>()).results;
   }
 }
 

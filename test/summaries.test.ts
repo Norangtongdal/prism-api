@@ -188,18 +188,19 @@ describe("summary generation and public fields", () => {
   });
 
   it("charges provider-reported overage, rejects its content, and blocks later requests", async () => {
+    const runAt = Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000);
     await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros) VALUES('2026-12',0,0)").run();
     const article = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
-      .bind("https://v.daum.net/v/1301", "over-cap test", "Daum", "정치", "2026-12-05T12:00:00Z", now, "over-cap body", now).first<{ id: number }>();
+      .bind("https://v.daum.net/v/1301", "over-cap test", "Daum", "정치", "2026-12-05T12:00:00Z", runAt, "over-cap body", runAt).first<{ id: number }>();
     vi.stubGlobal("fetch", vi.fn(async () => mockedSummary(25)));
-    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000));
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, runAt);
     const row = await env.DB.prepare("SELECT spent_micros,reserved_micros FROM summary_budget WHERE month='2026-12'").first<{ spent_micros: number; reserved_micros: number }>();
     expect(row?.spent_micros).toBeGreaterThan(20_000_000);
     expect(row?.reserved_micros).toBe(0);
     const uncached = await env.DB.prepare("SELECT summary FROM articles WHERE id=?").bind(article!.id).first<{ summary: string | null }>();
     expect(uncached?.summary).toBeNull();
     const callsBefore = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
-    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000));
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, runAt);
     expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore);
   });
 
