@@ -206,9 +206,8 @@ async function generateArticleRewrite(env: Env, target: RewriteTarget, month: st
 /// MAX_REWRITES_PER_RUN rewrites (4 + 4 = 8 provider calls). Reports must be
 /// raised with the rewrites because a rewrite needs a stored report first; at
 /// two reports per run the report stage, not the rewrite stage, would cap the
-/// hourly output. External fetches per run: the hourly ingestion run totals 44
-/// (crawl 26 + 8 summary-stage + 8 rewrite + 2 change notes) and an AI-only run
-/// totals 18 (no crawl), both below the Workers Free 50-subrequest limit.
+/// hourly output. The two passes share the invocation's external request
+/// budget with the other stages (see the cron breakdown in src/index.ts).
 export async function generatePendingRewrites(env: Env, nowSeconds: number): Promise<RewriteMetrics> {
   const month = utcMonth(nowSeconds);
   const capMicros = configuredCapMicros(env);
