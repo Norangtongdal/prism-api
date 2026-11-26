@@ -132,9 +132,10 @@ describe("OpenRouter adapter", () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const request = JSON.parse(String(init?.body));
       expect(request.messages[0].content).toContain("Korean 해요체");
-      expect(request.messages[0].content).toContain("in a natural tentative form ending in '할까요?' or '일까요?'");
-      expect(request.messages[0].content).toContain("ending in '할까요?' or '일까요?'");
-      expect(request.messages[0].content).toContain("must never be a plain statement question ending in '~해요?'");
+      expect(request.messages[0].content).toContain("in the natural -(으)ㄹ까요? form");
+      expect(request.messages[0].content).toContain("must not be a yes/no question");
+      expect(request.messages[0].content).toContain("'~할까요?', '~일까요?', '~될까요?', '~있을까요?'");
+      expect(request.messages[0].content).toContain("must never be a declarative statement ending in '~해요?'");
       expect(request.messages[0].content).toContain("two paragraphs that tell the story");
       expect(request.messages[0].content).toContain("how far it has spread or who is being affected");
       expect(request.messages[0].content).toContain("the second says what response is under way now");
