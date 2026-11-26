@@ -30,6 +30,9 @@ async function createIssue(email: string): Promise<{ articleId: number; issueId:
     .bind(`map-${crypto.randomUUID()}`, "주말 도심 차량 통행 제한 검토", "사회 · 환경", 1, 1).run();
   const issue = await env.DB.prepare("SELECT id FROM issues ORDER BY id DESC LIMIT 1").first<{ id: number }>();
   await env.DB.prepare("INSERT INTO issue_articles(issue_id,article_id) VALUES(?,?)").bind(issue!.id, article!.id).run();
+  await env.DB.prepare(`INSERT INTO archived_issues(issue_id,cluster_key,title,category,created_at,updated_at)
+    SELECT id,cluster_key,title,category,created_at,updated_at FROM issues WHERE id=?`).bind(issue!.id).run();
+  await env.DB.prepare("INSERT INTO archived_issue_articles(issue_id,article_id) VALUES(?,?)").bind(issue!.id, article!.id).run();
   return { articleId: article!.id, issueId: issue!.id, userId: author.id, token: author.token };
 }
 
@@ -114,9 +117,55 @@ describe("Opinion Map", () => {
     expect(validateAndNormalizeDraft(reactionOnly, ids)?.groups[0].reasons).toEqual([]);
   });
 
+  it("quotes only whole visible causal comments, not sentiment, clipped denials or other groups", () => {
+    const visible = ["비용 부담 때문은 아니에요", "그냥 좋아서 좋아요", "비용", "i love it", "pretty nice",
+      "I agree because I like it", "비용 부담 때문에 걱정돼요", "통학 시간이 늘어나서 반대해요"];
+    expect(expressedReasons([...visible, "비용 부담", "교통비 때문에 걱정돼요"], visible))
+      .toEqual(["비용 부담 때문에 걱정돼요", "통학 시간이 늘어나서 반대해요"]);
+  });
+
+  it("drills into exactly the visible analyzed ids including replies under another group", async () => {
+    const { articleId, issueId, userId, token } = await createIssue("map-drilldown@example.org");
+    const blocked = await signup("map-drilldown-blocked@example.org");
+    const ids = await addComments(issueId, userId, 20);
+    const analysis = validateAndNormalizeDraft(aiPayload(ids), ids)!;
+    const concrete = "통학 시간이 늘어나서 반대해요";
+    const hiddenReason = "유지 비용 때문에 걱정돼요";
+    analysis.groups[0].reasons = [hiddenReason, concrete];
+    analysis.groups[1].reasons = ["비용 부담", "그냥 좋아서 좋아요", concrete];
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result) VALUES(?,unixepoch(),?,?)")
+        .bind(issueId, ids.length, JSON.stringify(analysis)),
+      env.DB.prepare("UPDATE comments SET body=?, admin_hidden_at=1 WHERE id=?").bind(hiddenReason, ids[0]),
+      env.DB.prepare("UPDATE comments SET user_id=? WHERE id=?").bind(blocked.id, ids[1]),
+      env.DB.prepare("INSERT INTO user_blocks(blocker_id,blocked_id,created_at) VALUES(?,?,1)").bind(userId, blocked.id),
+      env.DB.prepare("UPDATE comments SET deleted_at=1 WHERE id=?").bind(ids[2]),
+      env.DB.prepare("UPDATE comments SET parent_id=?,body=? WHERE id=?").bind(ids[9], concrete, ids[3]),
+      env.DB.prepare("UPDATE comments SET body='비용 부담 때문은 아니에요' WHERE id=?").bind(ids[9]),
+      env.DB.prepare("UPDATE comments SET body='그냥 좋아서 좋아요' WHERE id=?").bind(ids[10]),
+    ]);
+    await addComments(issueId, userId, 1);
+    const headers = { Authorization: `Bearer ${token}` };
+    const map = await (await call(`/v1/articles/${articleId}/opinion-map`, { headers })).json() as {
+      state: string; public_comment_count: number; groups: Array<{ name: string; reasons: string[]; count: number; comment_ids: number[] }>;
+    };
+    expect(map).toMatchObject({ state: "ready", public_comment_count: 18 });
+    expect(map.groups[0].reasons).toEqual([concrete]);
+    expect(map.groups[1].reasons).toEqual([]);
+    expect(map.groups.flatMap(group => group.comment_ids).sort((a,b) => a-b)).toEqual(ids.slice(3).sort((a,b) => a-b));
+    for (const group of map.groups) {
+      for (const owner of [`issues/${issueId}`, `articles/${articleId}`]) {
+        const list = await call(`/v1/${owner}/comments?sort=diverse&group=${encodeURIComponent(group.name)}`, { headers });
+        const { items } = await list.json() as { items: Array<{ id: number; parent_id: number | null; replies: unknown[]; cluster: string }> };
+        expect(items).toHaveLength(group.count);
+        expect(items.map(item => item.id).sort((a,b) => a-b)).toEqual(group.comment_ids.sort((a,b) => a-b));
+        expect(items.every(item => item.cluster === group.name && item.replies.length === 0)).toBe(true);
+        if (group === map.groups[0]) expect(items).toContainEqual(expect.objectContaining({ id: ids[3], parent_id: ids[9] }));
+      }
+    }
+  });
+
   it("regenerates only after both growth and the one-hour delay are satisfied", () => {
-    const reasons = ["i love it", "pretty nice", "좋아요", "비용 부담 때문에 걱정돼요", "교통비 때문에 걱정돼요"];
-    expect(expressedReasons(reasons, reasons.slice(0, 4))).toEqual(["비용 부담 때문에 걱정돼요"]);
     expect(shouldRegenerate(15, 17, 1_000, 5_000)).toBe(false);
     expect(shouldRegenerate(15, 20, 5_000, 8_599)).toBe(false);
     expect(shouldRegenerate(15, 20, 5_000, 8_600)).toBe(true);

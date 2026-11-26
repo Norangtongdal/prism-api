@@ -18,11 +18,19 @@ export type OpinionMapAnalysis = { groups: OpinionMapGroup[]; intersections: Opi
 export const MIN_PUBLIC_COMMENTS = 15;
 export const MIN_GROUP_COMMENTS = 3;
 
-// Conservative extractive display rule, not a semantic fact checker. A
-// paraphrase, a bare reaction or a quote from another group stays unshown.
+// Quote a whole visible comment, never an excerpt stripped of its qualifier.
+// Only recognize explicit causal constructions; ambiguous comments remain
+// accessible in the drilldown, without a label certifying the author's reason.
 export function expressedReasons(reasons: string[], visibleBodies: string[]): string[] {
-  return reasons.filter(reason => /때문|왜냐하면|어서|아서|으니까|니까|부담|비용|because\b|due to\b/iu.test(reason)
-    && visibleBodies.some(body => body.includes(reason)));
+  const quoted = new Set(visibleBodies.map(body => body.trim()));
+  return reasons.filter(reason => {
+    if (!quoted.has(reason) || /아니|아닌|아닙|아님|않|[?？]|\bnot\b|n't\b/iu.test(reason)) return false;
+    const korean = reason.match(/^(.+?)\s*때문에\s+\S/u)
+      ?? reason.match(/^(.+?(?:이|가|을|를|은|는)\s+\S+?)(?:아서|어서|나서|져서|니까)\s+\S/u);
+    const english = reason.match(/\b(?:because(?: of)?|due to)\s+(.+)/iu);
+    const cause = (korean ?? english)?.[1];
+    return !!cause && !/좋|싫|그냥|기분|느낌|\b(?:love|like|hate|nice|great|good|bad|cool|feel)\b/iu.test(cause);
+  });
 }
 
 export function shouldRegenerate(previousCount: number, currentCount: number, analyzedAt: number, now: number): boolean {

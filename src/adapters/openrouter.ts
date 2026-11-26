@@ -98,10 +98,10 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
     : kind === "article" ? "Summarize this article in Korean in 2-3 sentences."
     : `Summarize this ${kind} in Korean.`;
   if (kind === "issue_briefing") {
-    task += " When fewer than three affected groups are named in the sources, return only those groups (zero is valid). Copy each chip name from the source material so it can be attributed.";
-    task += " Never assume the reader belongs to a group, even one explicitly mentioned in the article. Age, residence, occupation and identity of the reader are unknown. For applies_to state that the concrete personal impact is not yet confirmed. For impacts use only groups directly supported by supplied source material; do not convert parties' positions into affected-person groups.";
+    task += " The suggested chip count is not a minimum: zero is valid. For a chip, use a group named in a supplied public source title and copy the title's complete group explanation, preserving qualifiers. Omit the chip rather than using a private body quotation or an unsupported claim.";
+    task += " Never assume the reader belongs to a group, even one explicitly mentioned in the article. Age, residence, occupation and identity of the reader are unknown. For applies_to use the complete public title if it explicitly explains an affected group's situation; otherwise state that the concrete personal impact is not yet confirmed. Do not convert parties' positions into affected-person groups.";
   }
-  if (kind === "opinion_map") task += " Return each reason as a short verbatim excerpt that actually explains why, from a comment in its own group. Do not paraphrase. Leave reasons empty if none.";
+  if (kind === "opinion_map") task += " Return a reason only as a whole verbatim comment from its own group that explicitly explains why. Do not clip, paraphrase, or invent a cause from sentiment. Leave reasons empty if none.";
   const schema = kind === "comment_check"
     ? { name: "comment_check", strict: true, schema: { type: "object", properties: { flagged: { type: "boolean" }, rewrite: { type: "string" } }, required: ["flagged", "rewrite"], additionalProperties: false } }
     : kind === "comment_rewrite"

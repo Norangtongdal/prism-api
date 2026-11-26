@@ -1,7 +1,17 @@
 import { generateIssueBriefingAI, generateIssueChangeNoteAI, generateSummary, settleCharge, type ProviderFailureResult } from "./openrouter";
 import { utcMonth } from "../core/summaries";
 import { hasRelatedTitle } from "../core/related";
-import type { Article, BriefingData, Env } from "../types";
+import { attributedPersonalImpact, PERSONAL_IMPACT_UNKNOWN, sourcedGroups } from "../core/briefing";
+import type { Article, BriefingData, BriefingImpact, Env } from "../types";
+
+function publicImpactFields(draft: { impacts: BriefingImpact[]; applies_to: string }, sources: Pick<Article, "id" | "title">[]) {
+  const groups = sourcedGroups(draft.impacts, draft.applies_to, sources);
+  return {
+    impacts: draft.impacts.filter(impact => groups.some(group => group.situation === impact.situation))
+      .map(({ situation, change }) => ({ situation, change, worry: PERSONAL_IMPACT_UNKNOWN, unknown: PERSONAL_IMPACT_UNKNOWN })),
+    applies_to: attributedPersonalImpact(draft.applies_to, sources)?.title ?? PERSONAL_IMPACT_UNKNOWN,
+  };
+}
 
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
 const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
@@ -240,9 +250,8 @@ async function generateTeamIssueBriefing(env: Env, target: TeamBriefingTarget, m
   const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
     input_source_ids: target.sources.map(source => source.id),
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: [],
-    question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts.filter(impact =>
-      [target.body, target.summary, ...target.sources.map(source => source.title)].some(text => text.includes(impact.situation))),
-    applies_to: generated.output.applies_to, thought_start: generated.output.thought_start };
+    question: generated.output.question, facts: generated.output.facts,
+    ...publicImpactFields(generated.output, target.sources), thought_start: generated.output.thought_start };
   const result = await env.DB.prepare(`UPDATE team_issues SET briefing_data=?,briefing_model=?
     WHERE id=? AND status='published' AND briefing_data IS NULL`)
     .bind(JSON.stringify(briefing), generated.model, target.id).run();
@@ -322,9 +331,8 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
   const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
     input_source_ids: issue.sources.map(source => source.id),
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: issue.related.filter(item => relatedIds.has(item.id)),
-    question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts.filter(impact =>
-      issue.sources.some(source => source.title.includes(impact.situation) || source.body.includes(impact.situation))),
-    applies_to: generated.output.applies_to, thought_start: generated.output.thought_start };
+    question: generated.output.question, facts: generated.output.facts,
+    ...publicImpactFields(generated.output, issue.sources), thought_start: generated.output.thought_start };
   if (issue.archived) {
     await env.DB.prepare("UPDATE archived_issues SET summary=?,summary_model=?,briefing_data=? WHERE issue_id=? AND briefing_data IS NULL")
       .bind(generated.output.summary, generated.model, JSON.stringify(briefing), issue.id).run();
