@@ -353,6 +353,23 @@ const ISSUE_ROW_SQL = `
   LEFT JOIN archived_issue_articles aa ON selected.live=0 AND aa.issue_id=selected.issue_id
   JOIN articles a ON a.id=COALESCE(la.article_id,aa.article_id)`;
 
+// Use the same selected pool *and membership* as detail. In particular an
+// archived article link isn't public proof of membership in a re-formed live issue.
+export async function publicMapIssue(db: D1Database, articleId: number): Promise<number | null> {
+  return db.prepare(`${ISSUE_POOL_SQL}
+    SELECT issue_id FROM (
+      SELECT p.issue_id, 2 priority FROM pool p JOIN issue_generation_articles m
+        ON p.live=1 AND m.generation_id=(SELECT generation_id FROM active) AND m.cluster_key=p.cluster_key
+        WHERE m.article_id=?
+      UNION ALL SELECT p.issue_id, 1 priority FROM pool p JOIN archived_issue_articles m
+        ON p.live=0 AND m.issue_id=p.issue_id WHERE m.article_id=?
+      UNION ALL SELECT t.id, 0 priority FROM team_issue_sources m JOIN team_issues t ON t.id=m.issue_id
+        WHERE m.article_id=? AND t.status='published'
+        AND NOT EXISTS(SELECT 1 FROM pool p WHERE p.issue_id=t.id)
+        AND NOT EXISTS(SELECT 1 FROM issue_admin_state h WHERE h.issue_id=t.id AND h.hidden_at IS NOT NULL)
+    ) ORDER BY priority DESC,issue_id LIMIT 1`).bind(articleId, articleId, articleId).first<number>("issue_id");
+}
+
 export async function listIssues(db: D1Database, offset: number): Promise<PublicIssue[]> {
   const rows = await db.prepare(`${ISSUE_POOL_SQL},
     selected AS (SELECT pool.*,adm.pinned_position FROM pool LEFT JOIN issue_admin_state adm ON adm.issue_id=pool.issue_id
@@ -399,7 +416,7 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
   // it only when it still validates against the team issue's current source
   // article IDs and its empty related-candidate set; otherwise fall back to the
   // deterministic briefing built from the admin-written summary and body.
-  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, team.sources.map(source => source.article_id), []);
+  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, articles.map(source => source.id), [], undefined, articles);
   return {
     id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
     summary: team.summary, ai_generated: false, summary_model: null, comment_count: count?.count ?? 0,
@@ -462,7 +479,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
     });
   }
   for (const issue of issues.values()) {
-    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? [], [issue.title, ...issue.articles.map(article => article.title)]);
+    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? [], [issue.title, ...issue.articles.map(article => article.title)], issue.articles);
     issue.updates = updateHistory(fetchedByIssue.get(issue.id) ?? []);
     issue.image_url = earliestImage(imagesByIssue.get(issue.id) ?? []);
   }

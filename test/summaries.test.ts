@@ -71,7 +71,7 @@ describe("summary generation and public fields", () => {
     const runAt = Math.floor(Date.parse("2026-11-01T12:00:00Z") / 1000);
     const article = await env.DB.prepare(`INSERT INTO articles(id,url,title,provider,category,published_at,fetched_at,body,body_fetched_at)
       VALUES(?,?,?,?,?,?,?,?,?) RETURNING id`)
-      .bind(1799002, "https://v.daum.net/v/1799002", "아카이브 출처 제목", "Daum", "정치", "2026-11-01T12:00:00Z", runAt,
+      .bind(1799002, "https://v.daum.net/v/1799002", "대중교통 이용자, 대체 이동이 늘 수 있어요.", "Daum", "정치", "2026-11-01T12:00:00Z", runAt,
         "대중교통 이용자의 이동 경로가 바뀔 수 있다. 대응 방안과 감축 계획을 다룬다.", runAt).first<{ id: number }>();
     await env.DB.prepare(`INSERT INTO archived_issues(issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model,briefing_data)
       VALUES(1799001,'1799001','아카이브 이슈','정치',?,?,NULL,NULL,NULL)`).bind(runAt, runAt).run();
@@ -95,10 +95,34 @@ describe("summary generation and public fields", () => {
     expect(payload.briefing).toMatchObject({
       question: "통행 제한은 누구에게 영향을 줄까요?",
       facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],
-      impacts: [expect.objectContaining({ situation: "대중교통 이용자" })],
+      impacts: null,
+      sourced_groups: [{ situation: "대중교통 이용자", explanation: "대중교통 이용자, 대체 이동이 늘 수 있어요.", source_ref: 1799002 }],
       applies_to: "개인에게 미칠 구체적인 영향은 아직 확인되지 않았어요.",
       input_source_ids: [1799002],
     });
+    // A legacy cache can contain both valid and obsolete references. Reading it
+    // must not regenerate it, rewrite it, or attach the title to unrelated claims.
+    const cached = JSON.parse(row!.briefing_data!);
+    cached.applies_to = "대중교통 이용자, 대체 이동이 늘 수 있어요.";
+    cached.input_source_ids.push(999999);
+    cached.perspectives.push({ ...cached.perspectives[0], source_ref: 999999 });
+    cached.related.push({ id: 999999 });
+    const stored = JSON.stringify(cached);
+    await env.DB.prepare("UPDATE archived_issues SET briefing_data=? WHERE issue_id=1799001").bind(stored).run();
+    const get = async () => {
+      const response = await worker.fetch!(new Request("https://example.com/v1/issues/1799001"), env);
+      expect(response.status).toBe(200);
+      return await response.json() as { briefing: import("../src/types").BriefingData | null };
+    };
+    const partial = (await get()).briefing;
+    expect(partial).toMatchObject({ body: cached.body, perspectives: [cached.perspectives[0]], related: [], input_source_ids: [1799002],
+      applies_to: cached.applies_to, applies_to_source_ref: 1799002, sourced_groups: [{ explanation: cached.applies_to, source_ref: 1799002 }] });
+    expect(JSON.stringify(partial)).not.toContain("대응 방안과 감축 계획");
+    await env.DB.prepare("UPDATE articles SET title=? WHERE id=1799002").bind("대중교통 이용자, 대체 이동이 늘 수 있어요. 사실이 아닙니다.").run();
+    expect((await get()).briefing).toMatchObject({ body: cached.body, sourced_groups: [], applies_to_source_ref: null, applies_to: "개인에게 미칠 구체적인 영향은 아직 확인되지 않았어요." });
+    expect(await env.DB.prepare("SELECT briefing_data FROM archived_issues WHERE issue_id=1799001").first("briefing_data")).toBe(stored);
+    await env.DB.prepare("UPDATE archived_issues SET briefing_data=? WHERE issue_id=1799001").bind(JSON.stringify({ perspectives: [cached.perspectives[1]], related: cached.related })).run();
+    expect((await get()).briefing).toBeNull();
     await env.DB.prepare("DELETE FROM archived_issues WHERE issue_id=1799001").run();
     await env.DB.prepare("DELETE FROM articles WHERE id=1799002").run();
   });

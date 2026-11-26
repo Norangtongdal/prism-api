@@ -24,7 +24,7 @@ function teamInput(url: string) {
     thought_chips: TEAM_CHIPS,
     sources: [{
       provider: "기관",
-      title: "공공 자료",
+      title: "이용자는 이용 방식이 바뀌어요.",
       published_at: "2026-11-26T00:00:00Z",
       url,
       attribution: "공공누리",
@@ -51,7 +51,7 @@ function aiBriefing(sourceRef: number): string {
       { situation: "운영자", change: "운영 비용이 늘어나요.", worry: "부담이 커질까 걱정돼요.", unknown: "지원 여부는 아직 몰라요." },
       { situation: "공무원", change: "심사할 일이 늘어날 수 있어요.", worry: "일정이 늦어질까 걱정돼요.", unknown: "최종 결정은 아직 몰라요." },
     ],
-    applies_to: "이용자에게 해당돼요.",
+    applies_to: "이용자는 이용 방식이 바뀌어요.",
   });
 }
 
@@ -104,7 +104,7 @@ describe("team issue AI briefing", () => {
       expect(briefingCall).toBeDefined();
       expect(briefingCall!.input).toContain(TEAM_SUMMARY);
       expect(briefingCall!.input).toContain("첫 번째 팀 이슈 본문 문장입니다.");
-      expect(briefingCall!.input).toContain("공공 자료");
+      expect(briefingCall!.input).toContain("이용자는 이용 방식이 바뀌어요.");
 
       const row = await env.DB.prepare("SELECT briefing_data,briefing_model FROM team_issues WHERE id=?")
         .bind(team.id).first<{ briefing_data: string | null; briefing_model: string | null }>();
@@ -129,6 +129,8 @@ describe("team issue AI briefing", () => {
       expect(body.briefing.body).toEqual(["AI가 만든 팀 이슈 브리핑 본문입니다."]);
       expect(body.briefing.perspectives[0].source_ref).toBe(team.sourceId);
       expect(body.briefing.question).toBe("이 문제를 어떻게 볼까요?");
+      expect(body.briefing).toMatchObject({ impacts: null, applies_to: "이용자는 이용 방식이 바뀌어요.",
+        applies_to_source_ref: team.sourceId, sourced_groups: [{ situation: "이용자", explanation: "이용자는 이용 방식이 바뀌어요.", source_ref: team.sourceId }] });
     } finally {
       await env.DB.prepare("DELETE FROM team_issue_sources WHERE issue_id=?").bind(team.id).run();
       await env.DB.prepare("DELETE FROM team_issues WHERE id=?").bind(team.id).run();

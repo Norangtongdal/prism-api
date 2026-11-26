@@ -3,7 +3,7 @@ import { MIN_PUBLIC_COMMENTS } from "../core/opinion-map";
 import { hasRelatedTitle } from "../core/related";
 import { CATEGORIES } from "../types";
 import { article, articleDetail, records } from "../adapters/db";
-import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues } from "../adapters/issues";
+import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues, publicMapIssue } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
 import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, aiCommentDraft } from "../adapters/comments_ai";
@@ -172,9 +172,11 @@ async function authRoute(request: Request, env: Env, path: string): Promise<Resp
 async function articleCommentsRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
   // Resolve the issue that owns this article (legacy mapping, archive or the
   // live generation), then delegate to the comments adapter.
-  const issueId = await issueIdForArticle(env.DB, articleId);
+  const grouped = request.method === "GET" && url.searchParams.has("group");
+  const issueId = grouped ? await publicMapIssue(env.DB, articleId) : await issueIdForArticle(env.DB, articleId);
 
   if (!issueId) {
+    if (grouped) return reply(request, env, 404, { error: "not_found" });
     const user = await authenticate(request, env);
     if (!user) return reply(request, env, 401, { error: "login_required" });
     return recordRoute(request, env, user, "comments", articleId);
@@ -189,15 +191,7 @@ async function articleCommentsRoute(request: Request, env: Env, url: URL, articl
 
   if (request.method === "GET") {
     if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
-    const groups = sort === "diverse" ? await cachedGroupAssignments(env.DB, issueId) : undefined;
-    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse", groups);
-    const withReplies = await Promise.all(items.map(async (comment) => {
-      const root = await applyToneFilter(env, comment, toneFilter === "true");
-      const replies = await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
-        .map(reply => applyToneFilter(env, reply, toneFilter === "true")));
-      return { ...root, replies };
-    }));
-    return reply(request, env, 200, { items: withReplies });
+    return commentListResponse(request, env, url, issueId, user, sort as "latest" | "reactions" | "diverse", toneFilter === "true");
   }
 
   if (request.method === "POST") {
@@ -226,6 +220,19 @@ async function applyToneFilter<T extends { body: string; deleted: boolean; toned
   return { ...comment, body: "", toned_body: result.toned, toned: true, tone_flagged: true };
 }
 
+async function commentListResponse(request: Request, env: Env, url: URL, issueId: number, user: number | null,
+  sort: "latest" | "reactions" | "diverse", toneFilter: boolean): Promise<Response> {
+  const group = url.searchParams.get("group");
+  if (group !== null && (!group.trim() || group.length > 60)) return reply(request, env, 400, { error: "invalid_filter" });
+  const groups = sort === "diverse" || group !== null ? await cachedGroupAssignments(env.DB, issueId, user) : undefined;
+  const items = await listComments(env.DB, issueId, user, sort, groups, group);
+  return reply(request, env, 200, { items: await Promise.all(items.map(async comment => ({
+    ...await applyToneFilter(env, comment, toneFilter),
+    replies: group !== null ? [] : await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
+      .map(child => applyToneFilter(env, child, toneFilter))),
+  }))) });
+}
+
 async function articleRoute(request: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
   if (parts.length === 2) return listArticles(request, env, url);
   const id = Number(parts[2]);
@@ -249,18 +256,24 @@ async function opinionMapRoute(request: Request, env: Env, articleId: number): P
   const hasAuthorization = request.headers.has("Authorization");
   const user = hasAuthorization ? await authenticate(request, env) : null;
   if (hasAuthorization && user === null) return reply(request, env, 401, { error: "login_required" });
-  const issueId = await issueIdForArticle(env.DB, articleId);
+  const issueId = await publicMapIssue(env.DB, articleId);
   if (issueId === null) return reply(request, env, 404, { error: "not_found" });
   const rawOffset = new URL(request.url).searchParams.get("comments_offset") ?? "0";
   const offset = /^\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request, env, 400, { error: "invalid_filter" });
-  const result = await opinionMap(env, issueId, user, offset);
+  const detail = await getIssue(env.DB, issueId);
+  if (!detail?.articles.some(source => source.id === articleId)) return reply(request, env, 404, { error: "not_found" });
+  const result = await opinionMap(env, issueId, user, offset, {
+    title: detail.title, category: detail.category, updated_at: detail.updated_at, source_count: detail.articles.length,
+  });
   return result ? reply(request, env, 200, { ...result, minimum_public_comments: MIN_PUBLIC_COMMENTS }) : reply(request, env, 404, { error: "not_found" });
 }
 
 async function opinionMapIntersectionRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
-  const issueId = await issueIdForArticle(env.DB, articleId);
+  const issueId = await publicMapIssue(env.DB, articleId);
   if (issueId === null) return reply(request, env, 404, { error: "not_found" });
+  const detail = await getIssue(env.DB, issueId);
+  if (!detail?.articles.some(source => source.id === articleId)) return reply(request, env, 404, { error: "not_found" });
   const groupA = url.searchParams.get("group_a") ?? "";
   const groupB = url.searchParams.get("group_b") ?? "";
   const rawPage = url.searchParams.get("page") ?? "1";
@@ -449,15 +462,8 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
   if (request.headers.has("Authorization") && user === null) return reply(request, env, 401, { error: "login_required" });
   if (request.method === "GET") {
     if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
-    const groups = sort === "diverse" ? await cachedGroupAssignments(env.DB, issueId) : undefined;
-    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse", groups);
-    const withReplies = await Promise.all(items.map(async comment => {
-      const root = await applyToneFilter(env, comment, toneFilter === "true");
-      const replies = await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
-        .map(reply => applyToneFilter(env, reply, toneFilter === "true")));
-      return { ...root, replies };
-    }));
-    return reply(request, env, 200, { items: withReplies });
+    if (url.searchParams.has("group") && !await getIssue(env.DB, issueId)) return reply(request, env, 404, { error: "not_found" });
+    return commentListResponse(request, env, url, issueId, user, sort as "latest" | "reactions" | "diverse", toneFilter === "true");
   }
   if (request.method === "POST") {
     if (user === null) return reply(request, env, 401, { error: "login_required" });

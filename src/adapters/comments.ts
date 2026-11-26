@@ -37,7 +37,11 @@ export async function listComments(
   viewerId: number | null,
   sort: "latest" | "reactions" | "diverse",
   groups?: { groupByComment: Map<number, string> },
+  groupName?: string | null,
 ): Promise<Comment[]> {
+  const groupIds = groupName == null ? null : Array.from(groups?.groupByComment ?? [])
+    .filter(([, name]) => name === groupName).map(([id]) => id);
+  if (groupIds?.length === 0) return [];
   const blockedIds = viewerId === null ? [] : await blockedBy(db, viewerId);
   const rows = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,COALESCE(c.nickname_snapshot,u.nickname) nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at,
       (SELECT COUNT(*) FROM comment_reactions r WHERE r.comment_id=c.id) reaction_count,
@@ -45,8 +49,9 @@ export async function listComments(
       (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL AND r.admin_hidden_at IS NULL) reply_count
     FROM comments c JOIN users u ON u.id=c.user_id
     WHERE (c.issue_id=? OR c.article_id IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) AND cluster_key=(SELECT cluster_key FROM issue_generation_issues WHERE issue_id=? AND generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) LIMIT 1)))
-    AND c.parent_id IS NULL AND c.admin_hidden_at IS NULL`)
-    .bind(viewerId ?? -1, issueId, issueId).all<any>();
+    AND ${groupIds ? "c.id IN (SELECT value FROM json_each(?)) AND c.deleted_at IS NULL" : "c.parent_id IS NULL"}
+    AND c.admin_hidden_at IS NULL`)
+    .bind(viewerId ?? -1, issueId, issueId, ...(groupIds ? [JSON.stringify(groupIds)] : [])).all<any>();
   let comments = rows.results.map(row => toComment(row, viewerId, blockedIds));
   if (sort === "reactions") {
     comments.sort((a, b) => b.reaction_count - a.reaction_count || b.created_at - a.created_at);
@@ -62,7 +67,7 @@ export async function listComments(
   if (viewerId !== null) {
     comments = comments.filter(c => !blockedIds.includes(c.user_id));
   }
-  return comments;
+  return groupIds ? comments.map(comment => ({ ...comment, cluster: groupName, reply_count: 0 })) : comments;
 }
 
 export async function getReplies(db: D1Database, parentId: number, viewerId: number | null): Promise<Comment[]> {

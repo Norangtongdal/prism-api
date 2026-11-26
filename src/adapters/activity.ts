@@ -75,7 +75,7 @@ export async function savedIssues(db: D1Database, userId: number): Promise<Saved
     if (article) item.articles.push(article);
   }
   for (const item of byIssue.values()) {
-    item.briefing = parseCachedBriefing(briefingByIssue.get(item.id), item.articles.map(article => article.id), relatedIdsByIssue.get(item.id) ?? [], [item.title, ...item.articles.map(article => article.title)]);
+    item.briefing = parseCachedBriefing(briefingByIssue.get(item.id), item.articles.map(article => article.id), relatedIdsByIssue.get(item.id) ?? [], [item.title, ...item.articles.map(article => article.title)], item.articles);
   }
   const legacyRows = await db.prepare(`SELECT s.article_id,s.saved_at,a.url,a.title,a.provider,a.category,a.published_at,a.summary,a.summary_model,a.fetched_at
     FROM saved s JOIN articles a ON a.id=s.article_id WHERE s.user_id=? AND s.issue_id IS NULL ORDER BY s.saved_at DESC,a.id DESC`)
@@ -139,7 +139,9 @@ export async function listThoughts(db: D1Database, userId: number): Promise<Thou
     .bind(userId).all<Omit<ThoughtRecord, "q1" | "q3" | "q2_text" | "thought_v2" | "updated_at" | "q1_options" | "q3_options" | "is_private"> & { q1_json: string | null; q2_text: string | null; q3_json: string | null; thought_v2_json: string | null; updated_at: number | null; briefing_data: string | null; source_article_ids: string | null; related_article_ids: string | null }>();
   return rows.results.map(row => {
     const briefing = parseCachedBriefing(row.briefing_data, parseSourceIds(row.source_article_ids), parseSourceIds(row.related_article_ids));
-    return { ...row, q1: safeJsonAnswer(row.q1_json), q3: safeJsonAnswer(row.q3_json),
+    return { id: row.id, issue_id: row.issue_id, article_id: row.article_id, title: row.title,
+      body: row.body, created_at: row.created_at, q2_text: row.q2_text,
+      q1: safeJsonAnswer(row.q1_json), q3: safeJsonAnswer(row.q3_json),
       thought_v2: parseThoughtFlowData(row.thought_v2_json),
       q1_options: briefing?.perspectives.map(item => item.keyword) ?? [],
       q3_options: briefing?.concerns ?? [],

@@ -4,7 +4,6 @@ import { utcMonth } from "../core/summaries";
 import { generateOpinionMapAI } from "./openrouter";
 import { reserveSummaryBudget, settleSummaryBudget, configuredCapMicros } from "./summaries";
 import { settleCharge } from "./openrouter";
-import { issuePoolHeader } from "./issues";
 
 type CommentRow = { id: number; user_id: number; body: string; created_at: number };
 type AnalysisRow = { analyzed_at: number; public_comment_count: number; result: string };
@@ -20,11 +19,6 @@ async function publicComments(db: D1Database, issueId: number, viewerId: number 
   const blocked = viewerId === null ? "" : "AND c.user_id NOT IN (SELECT blocked_id FROM user_blocks WHERE blocker_id=?)";
   const statement = db.prepare(`SELECT c.id,c.user_id,c.body,c.created_at FROM comments c WHERE c.issue_id=? AND c.deleted_at IS NULL AND c.admin_hidden_at IS NULL ${blocked} ORDER BY c.created_at DESC,c.id DESC LIMIT ?`);
   return (viewerId === null ? await statement.bind(issueId, MAX_PUBLIC_COMMENTS).all<CommentRow>() : await statement.bind(issueId, viewerId, MAX_PUBLIC_COMMENTS).all<CommentRow>()).results;
-}
-
-async function header(db: D1Database, issueId: number): Promise<HeaderRow | null> {
-  // Shared pool resolver (live ∪ archive ∪ legacy) — single source of truth.
-  return issuePoolHeader(db, issueId);
 }
 
 async function cached(db: D1Database, issueId: number): Promise<AnalysisRow | null> {
@@ -66,11 +60,10 @@ export type OpinionMapResponse = {
   cached: boolean;
 };
 
-export async function opinionMap(env: Env, issueId: number, viewerId: number | null, commentOffset = 0): Promise<OpinionMapResponse | null> {
-  const [issueHeader, comments, allComments, previous] = await Promise.all([
-    header(env.DB, issueId), publicComments(env.DB, issueId, viewerId), publicComments(env.DB, issueId, null), cached(env.DB, issueId),
+export async function opinionMap(env: Env, issueId: number, viewerId: number | null, commentOffset: number, issueHeader: HeaderRow): Promise<OpinionMapResponse> {
+  const [comments, allComments, previous] = await Promise.all([
+    publicComments(env.DB, issueId, viewerId), publicComments(env.DB, issueId, null), cached(env.DB, issueId),
   ]);
-  if (!issueHeader) return null;
   if (comments.length < MIN_PUBLIC_COMMENTS) return {
     state: "insufficient", header: issueHeader, public_comment_count: comments.length, analyzed_at: previous?.analyzed_at ?? null,
     groups: [], comments: comments.slice(commentOffset, commentOffset + SHORTAGE_COMMENT_PAGE_SIZE).map(comment => ({ id: comment.id, body: comment.body, mine: comment.user_id === viewerId, created_at: comment.created_at })),
@@ -84,44 +77,46 @@ export async function opinionMap(env: Env, issueId: number, viewerId: number | n
     state: "unavailable", header: issueHeader, public_comment_count: comments.length, analyzed_at: previous?.analyzed_at ?? null,
     groups: [], comments: [], has_more_comments: false, cached: false,
   };
-  const visibleIds = new Set(comments.map(comment => comment.id));
+  const groups = visibleGroups(result, comments, viewerId);
+  if (!groups.length) return {
+    state: "unavailable", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
+    groups: [], comments: [], has_more_comments: false, cached: true,
+  };
+  return { state: "ready", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
+    groups, comments: [], has_more_comments: false, cached: !shouldUpdate || analysis.analyzed_at !== now };
+}
+
+function visibleGroups(result: Stored, comments: CommentRow[], viewerId: number | null): OpinionMapResponse["groups"] {
+  if (comments.length < MIN_PUBLIC_COMMENTS) return [];
   const byId = new Map(comments.map(comment => [comment.id, comment]));
   const mappedGroups = result.groups.map((group, index) => {
-    const ids = group.comment_ids.filter(id => visibleIds.has(id));
+    const ids = group.comment_ids.filter(id => byId.has(id));
     const own = ids.map(id => byId.get(id)).find(comment => comment?.user_id === viewerId);
     return { ...group, id: `g${index + 1}`, comment_ids: ids, count: ids.length, percent: Math.round(ids.length / Math.max(1, comments.length) * 100), mine: own !== undefined, my_comment: own ? { id: own.id, body: own.body, mine: true as const, created_at: own.created_at } : null };
   }).filter(group => group.count > 0);
   const retainedGroups = mappedGroups.filter(group => group.name !== "기타" && group.count >= 3);
   const retainedIds = new Set(retainedGroups.flatMap(group => group.comment_ids));
-  const remainderIds = comments.map(comment => comment.id).filter(id => !retainedIds.has(id));
-  if (retainedGroups.length < 2) return {
-    state: "unavailable", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
-    groups: [], comments: [], has_more_comments: false, cached: true,
-  };
+  const remainderIds = mappedGroups.flatMap(group => group.comment_ids).filter(id => !retainedIds.has(id));
+  if (retainedGroups.length < 2) return [];
   if (remainderIds.length > 0) {
     const existingOther = mappedGroups.find(group => group.name === "기타");
-    if (remainderIds.length < 3 || !existingOther) return {
-      state: "unavailable", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
-      groups: [], comments: [], has_more_comments: false, cached: true,
-    };
+    if (remainderIds.length < 3 || !existingOther) return [];
     const own = remainderIds.map(id => byId.get(id)).find(comment => comment?.user_id === viewerId);
     retainedGroups.push({ ...existingOther, comment_ids: remainderIds, count: remainderIds.length,
       percent: Math.round(remainderIds.length / comments.length * 100), mine: own !== undefined,
       my_comment: own ? { id: own.id, body: own.body, mine: true as const, created_at: own.created_at } : null });
   }
-  const groups = retainedGroups.map(group => ({
+  return retainedGroups.map(group => ({
     ...group, reasons: expressedReasons(group.reasons, group.comment_ids.flatMap(id => byId.get(id)?.body ?? [])),
   }));
-  return { state: "ready", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
-    groups, comments: [], has_more_comments: false, cached: !shouldUpdate || analysis.analyzed_at !== now };
 }
 
-export async function cachedGroupAssignments(db: D1Database, issueId: number): Promise<{ groupByComment: Map<number, string>; nameById: Map<string, string> }> {
+export async function cachedGroupAssignments(db: D1Database, issueId: number, viewerId: number | null): Promise<{ groupByComment: Map<number, string>; nameById: Map<string, string> }> {
   const row = await cached(db, issueId);
   const result = row && stored(row.result);
   const groupByComment = new Map<number, string>();
   const nameById = new Map<string, string>();
-  for (const group of result?.groups ?? []) {
+  for (const group of result ? visibleGroups(result, await publicComments(db, issueId, viewerId), viewerId) : []) {
     nameById.set(group.id, group.name);
     for (const id of group.comment_ids) groupByComment.set(id, group.name);
   }

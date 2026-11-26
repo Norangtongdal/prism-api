@@ -128,7 +128,7 @@ describe("OpenRouter adapter", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("requests additive 20s impact sections while preserving legacy fields and the 48,000-byte input bound", async () => {
+  it("requests attributable group impact without assuming a reader profile, preserving the 48,000-byte input bound", async () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const request = JSON.parse(String(init?.body));
       expect(request.messages[0].content).toContain("Korean 해요체");
@@ -148,6 +148,7 @@ describe("OpenRouter adapter", () => {
       expect(request.messages[0].content).not.toContain("no response has been announced. ");
       expect(request.messages[0].content).not.toContain("typical 20s resident of South Korea");
       expect(request.messages[0].content).toContain("Never assume the reader belongs to a group");
+      expect(request.messages[0].content).toContain("Omit the chip rather than using a private body quotation");
       const schema = request.response_format.json_schema.schema;
       expect(schema.required).toEqual(expect.arrayContaining([
         "summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs",
