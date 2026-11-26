@@ -30,7 +30,10 @@ const server = createServer(async (request, response) => {
   else if (name === "comment_draft") output = { draft: "저는 여러 자료를 살펴보는 일이 중요하다고 생각해요." };
   else if (name === "thought_next" || name === "thought_draft") output = thoughtMockOutput(name, requestBody);
   else if (name === "comment_questions") output = {
-    questions: ["이 문제에서 가장 먼저 살펴볼 점은 무엇일까요?"],
+    questions: [
+      "이 문제에서 가장 먼저 살펴볼 점은 무엇일까요?",
+      "다른 관점에서 우선 살펴볼 점은 무엇일까요?",
+    ],
     phrases: ["제 생각에는", "그 이유는", "한편으로는"],
     m07: [{ label: "경험", text: "이 문제를 직접 겪은 경험이 있나요?" }],
   };
