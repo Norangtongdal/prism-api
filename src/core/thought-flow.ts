@@ -42,14 +42,16 @@ function validStep1(value: unknown, allowedIssues: readonly string[] | null): va
 }
 
 function validStepAnswer(value: unknown, allowClue: boolean): value is ThoughtStepAnswer {
-  if (!object(value) || !exactKeys(value, allowClue ? "clue,keywords,text" : "keywords,text")) return false;
+  if (!object(value) || (allowClue
+    ? !exactKeys(value, "keywords,text") && !exactKeys(value, "clue,keywords,text")
+    : !exactKeys(value, "keywords,text"))) return false;
   if (!Array.isArray(value.keywords) || value.keywords.length > 3
     || !value.keywords.every(item => boundedText(item, MAX_CHOICE_CHARS))
     || new Set(value.keywords).size !== value.keywords.length
     || !boundedText(value.text, MAX_ANSWER_CHARS, true)) return false;
   const unsure = value.keywords.includes(THOUGHT_UNSURE);
   if (unsure && value.keywords.length !== 1) return false;
-  if (allowClue) {
+  if (allowClue && Object.hasOwn(value, "clue")) {
     if (value.clue !== null && !boundedText(value.clue, MAX_CLUE_CHARS)) return false;
     if (value.clue !== null && !unsure) return false;
   } else if (Object.hasOwn(value, "clue")) {
@@ -119,7 +121,7 @@ export function validateThoughtFlowData(value: unknown, allowedIssues: readonly 
     || !exactKeys(value.answers, "step1,step2,step3")
     || !validStep1(value.answers.step1, allowedIssues)
     || !validStepAnswer(value.answers.step2, true)
-    || !validStepAnswer(value.answers.step3, false)
+    || !validStepAnswer(value.answers.step3, true)
     || !boundedText(value.draft, MAX_DRAFT_CHARS)) return null;
   const step2 = normalizeStepAnswer(value.answers.step2);
   const step3 = normalizeStepAnswer(value.answers.step3);
@@ -168,6 +170,7 @@ export function fallbackThoughtDraft(answers: ThoughtFlowAnswers): string {
     answers.step2.clue ?? "",
     answers.step2.text,
     ...answers.step3.keywords.filter(item => item !== THOUGHT_UNSURE),
+    answers.step3.clue ?? "",
     answers.step3.text,
   ].map(item => item.trim()).filter(Boolean);
   const joined = values.join(" ");
@@ -179,7 +182,7 @@ export function validateThoughtDraftRequest(value: unknown): ThoughtFlowAnswers 
     || !exactKeys(value.answers, "step1,step2,step3")
     || !validStep1(value.answers.step1, null)
     || !validStepAnswer(value.answers.step2, true)
-    || !validStepAnswer(value.answers.step3, false)) return null;
+    || !validStepAnswer(value.answers.step3, true)) return null;
   const thought = validateThoughtFlowData({ answers: value.answers, draft: "임시 초안이에요." }, null);
   return thought?.answers ?? null;
 }
