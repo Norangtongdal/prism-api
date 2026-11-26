@@ -79,6 +79,21 @@ describe("one-time editorial briefing patch", () => {
     expect(rollback).toContain("AND briefing_data = json_set(");
   });
 
+  it("patches a published team row through team_issues and never its other columns", () => {
+    const team = { issue_id: 8187, pool: "team", before_sha256: "0".repeat(64), after: entry.after } as unknown as Entry;
+    const apply = applyStatement(team, beforeBlob);
+    expect(apply.startsWith("UPDATE team_issues SET briefing_data = json_set(briefing_data, '$.question', ")).toBe(true);
+    expect(apply).toContain("id=8187 AND status='published'");
+    expect(apply).not.toContain("issue_admin_state");
+    const setClause = apply.split("WHERE")[0];
+    expect(setClause).toContain("SET briefing_data = json_set(briefing_data");
+    expect(setClause).not.toMatch(/\b(summary|body|thought_chips|status|updated_at)\s*=/u);
+    const rollback = rollbackStatement(team, beforeBlob);
+    expect(rollback.startsWith(`UPDATE team_issues SET briefing_data = '`)).toBe(true);
+    expect(rollback).toContain("AND status='published'");
+    expect(rollback).toContain("AND briefing_data = json_set(");
+  });
+
   it("refuses rows that changed, moved pool, or are missing", () => {
     const snapshot = [{ id: entry.issue_id, pool: entry.pool, briefing_data: beforeBlob, hidden: 0 }];
     const mini = { expected_count: 1, targets: [{ ...entry, before_sha256: "0".repeat(64) }] } as unknown as Parameters<typeof build>[0];

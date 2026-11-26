@@ -49,6 +49,9 @@ SELECT 'archived','',a.issue_id,a.category,a.briefing_data,
 FROM archived_issues a
 WHERE a.issue_id IN (${list})
   AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN active ON c.generation_id=active.generation_id WHERE c.issue_id=a.issue_id)
+UNION ALL
+SELECT 'team','',t.id,t.category,t.briefing_data,0
+FROM team_issues t WHERE t.id IN (${list}) AND t.status='published'
 ORDER BY 3;`;
 }
 
@@ -82,19 +85,31 @@ function jsonSetArguments(after) {
   ].join(", ");
 }
 
+export const table = entry => {
+  if (entry.pool === "live") return "issue_generation_issues";
+  if (entry.pool === "archived") return "archived_issues";
+  if (entry.pool === "team") return "team_issues";
+  throw new Error(`unknown pool: ${String(entry.pool)}`);
+};
+
+// The guard pins each target to the row a reader currently gets: the singleton
+// live generation for a crawler issue, an unshadowed archive row, or a still
+// published team row. Hidden crawler rows are excluded; team issues have no
+// hidden state.
 export function targetGuard(entry) {
   if (entry.pool === "live") {
     return `generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1)
     AND issue_id=${entry.issue_id}
     AND NOT EXISTS(SELECT 1 FROM issue_admin_state WHERE issue_id=${entry.issue_id} AND hidden_at IS NOT NULL)`;
   }
-  return `issue_id=${entry.issue_id}
+  if (entry.pool === "archived") {
+    return `issue_id=${entry.issue_id}
     AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN issue_generation_state s ON s.generation_id=c.generation_id
       WHERE s.singleton=1 AND c.issue_id=${entry.issue_id})
     AND NOT EXISTS(SELECT 1 FROM issue_admin_state WHERE issue_id=${entry.issue_id} AND hidden_at IS NOT NULL)`;
+  }
+  return `id=${entry.issue_id} AND status='published'`;
 }
-
-const table = entry => (entry.pool === "live" ? "issue_generation_issues" : "archived_issues");
 
 // One guarded UPDATE per target. `briefing_data = <reviewed value>` is the CAS:
 // a row that drifted since the editorial review changes zero rows.
@@ -119,11 +134,20 @@ export function precheckSql(manifest, snapshot) {
   const lines = manifest.targets.map(entry => {
     const row = byId.get(entry.issue_id);
     const text = row?.briefing_data ?? "";
+    const currentPool = entry.pool === "team"
+      ? `(SELECT 'team' FROM team_issues t WHERE t.id=${entry.issue_id} AND t.status='published')`
+      : `(SELECT COALESCE((SELECT 'live' FROM issue_generation_issues c JOIN issue_generation_state s ON s.generation_id=c.generation_id
+      WHERE s.singleton=1 AND c.issue_id=${entry.issue_id}), 'archived'))`;
+    const hiddenRows = entry.pool === "team"
+      ? "0"
+      : `(SELECT COUNT(*) FROM issue_admin_state WHERE issue_id=${entry.issue_id} AND hidden_at IS NOT NULL)`;
+    const where = entry.pool === "live"
+      ? `issue_id=${entry.issue_id} AND generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1)`
+      : entry.pool === "archived" ? `issue_id=${entry.issue_id}` : `id=${entry.issue_id} AND status='published'`;
     return `SELECT ${entry.issue_id} AS issue_id, '${entry.pool}' AS reviewed_pool,
-  (SELECT COALESCE((SELECT 'live' FROM issue_generation_issues c JOIN issue_generation_state s ON s.generation_id=c.generation_id
-      WHERE s.singleton=1 AND c.issue_id=${entry.issue_id}), 'archived')) AS current_pool,
-  (SELECT COUNT(*) FROM issue_admin_state WHERE issue_id=${entry.issue_id} AND hidden_at IS NOT NULL) AS hidden_rows,
-  CASE WHEN ${quote(text)} = (SELECT briefing_data FROM ${table(entry)} WHERE ${entry.pool === "live" ? `issue_id=${entry.issue_id} AND generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1)` : `issue_id=${entry.issue_id}`}) THEN 1 ELSE 0 END AS cas_match;`;
+  ${currentPool} AS current_pool,
+  ${hiddenRows} AS hidden_rows,
+  CASE WHEN ${quote(text)} = (SELECT briefing_data FROM ${table(entry)} WHERE ${where}) THEN 1 ELSE 0 END AS cas_match;`;
   });
   return `${lines.join("\n")}`;
 }
@@ -136,7 +160,7 @@ function loadManifest(path) {
   const ids = manifest.targets.map(entry => entry.issue_id);
   if (new Set(ids).size !== ids.length) throw new Error("manifest repeats an issue id");
   for (const entry of manifest.targets) {
-    if (!["live", "archived"].includes(entry.pool)) throw new Error(`target ${entry.issue_id} has an unknown pool`);
+    if (!["live", "archived", "team"].includes(entry.pool)) throw new Error(`target ${entry.issue_id} has an unknown pool`);
     if (typeof entry.before_sha256 !== "string" || entry.before_sha256.length !== 64) throw new Error(`target ${entry.issue_id} has no before hash`);
     for (const field of PATCHED_FIELDS) {
       if (!(field in (entry.after ?? {}))) throw new Error(`target ${entry.issue_id} patch is missing ${field}`);
