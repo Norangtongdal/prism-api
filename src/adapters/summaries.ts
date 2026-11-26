@@ -16,6 +16,15 @@ const MAX_SUMMARIES_PER_RUN = 4;
 // to clear, and every article older than the window — including the backlog
 // that predates this change — is never selected again.
 export const ARTICLE_AI_RECENCY_WINDOW_SECONDS = 6 * 3600;
+// Issue-level AI stages (issue briefings, change notes) follow the same "new
+// content only" rule: an issue is recent when its newest member article body
+// was fetched inside this window. The issue row's `updated_at` is not usable —
+// every hourly rebuild rewrites it (stagedIssue/stagedCarriedIssue), so a
+// no-change rebuild looks as fresh as a new source. Kept as its own constant so
+// the article and issue windows can diverge; both start at 6 hours, which is
+// what keeps an issue eligible across the six AI executions per hour that
+// follow its newest source.
+export const ISSUE_AI_RECENCY_WINDOW_SECONDS = 6 * 3600;
 // Backoff: a target that failed this many consecutive provider attempts is
 // skipped until its last attempt is older than the cooldown, then retried
 // (one attempt per cooldown period) so failures never starve other targets
@@ -102,6 +111,7 @@ async function articleTargets(db: D1Database, nowSeconds: number): Promise<Targe
 }
 
 async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTarget[]> {
+  const since = nowSeconds - ISSUE_AI_RECENCY_WINDOW_SECONDS;
   const backoffFilter = (kind: string, idColumn: string) =>
     `NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${kind}' AND b.target_id=${idColumn}
       AND b.attempts>=${SUMMARY_BACKOFF_MAX_ATTEMPTS} AND b.last_attempt>${nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS})`;
@@ -113,7 +123,8 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
     FROM issue_generation_issues i JOIN issue_generation_state state ON state.generation_id=i.generation_id
     WHERE state.singleton=1 AND i.briefing_data IS NULL
       AND EXISTS(SELECT 1 FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
-        WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL)
+        WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL
+          AND a.body_fetched_at>=?)
       ${withBackoff ? "AND " + backoffFilter(SUMMARY_BACKOFF_KIND_ISSUE, "i.issue_id") : ""}
     UNION ALL
     SELECT a.issue_id,'' generation_id,a.cluster_key,a.title,a.category,1 archived,a.updated_at
@@ -121,7 +132,7 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
       AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN issue_generation_state s ON s.generation_id=c.generation_id
         WHERE s.singleton=1 AND c.issue_id=a.issue_id)
       AND EXISTS(SELECT 1 FROM archived_issue_articles ia JOIN articles x ON x.id=ia.article_id
-        WHERE ia.issue_id=a.issue_id AND x.body IS NOT NULL)
+        WHERE ia.issue_id=a.issue_id AND x.body IS NOT NULL AND x.body_fetched_at>=?)
       ${withBackoff ? "AND " + backoffFilter(SUMMARY_BACKOFF_KIND_ISSUE, "a.issue_id") : ""}
     ORDER BY updated_at DESC LIMIT ?`;
   const hydrate = async (issue: Omit<IssueTarget, "sources" | "related">): Promise<IssueTarget> => {
@@ -146,11 +157,11 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
     return { ...issue, sources: sources.results, related: related.results.map(item => ({ ...item, ai_generated: item.summary !== null })) };
   };
   try {
-    const rows = await db.prepare(selectBase(true)).bind(MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
+    const rows = await db.prepare(selectBase(true)).bind(since, since, MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
     return await Promise.all(rows.results.map(hydrate));
   } catch {
     console.warn(JSON.stringify({ event: "summary_backoff_unavailable", stage: "issue", reason: "migration_0018_pending" }));
-    const rows = await db.prepare(selectBase(false)).bind(MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
+    const rows = await db.prepare(selectBase(false)).bind(since, since, MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
     return await Promise.all(rows.results.map(hydrate));
   }
 }
@@ -247,9 +258,16 @@ type ChangeNoteTarget = { id: number; generation_id: string; cluster_key: string
 // Latest-update note selection (DEC-261119-article-image-change-note-6a4e): an issue is due only
 // when its newest source hour is newer than the stored marker. Identical crawls never re-trigger.
 async function changeNoteTargets(db: D1Database, nowSeconds: number): Promise<ChangeNoteTarget[]> {
+  const since = nowSeconds - ISSUE_AI_RECENCY_WINDOW_SECONDS;
   const liveLatest = `(SELECT MAX(a.fetched_at) FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
     WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key)`;
   const archivedLatest = `(SELECT MAX(a.fetched_at) FROM archived_issue_articles ia JOIN articles a ON a.id=ia.article_id
+    WHERE ia.issue_id=x.issue_id)`;
+  // Same "new content only" rule as briefings: only an issue whose newest member
+  // body was fetched inside the issue recency window is due.
+  const liveLatestBody = `(SELECT MAX(a.body_fetched_at) FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
+    WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key)`;
+  const archivedLatestBody = `(SELECT MAX(a.body_fetched_at) FROM archived_issue_articles ia JOIN articles a ON a.id=ia.article_id
     WHERE ia.issue_id=x.issue_id)`;
   const backoff = (idColumn: string) =>
     `NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_CHANGE_NOTE}' AND b.target_id=${idColumn}
@@ -258,17 +276,19 @@ async function changeNoteTargets(db: D1Database, nowSeconds: number): Promise<Ch
       SELECT i.issue_id id,i.generation_id,i.cluster_key,i.title,i.category,0 archived,${liveLatest} latest_fetched
       FROM issue_generation_issues i JOIN issue_generation_state state ON state.generation_id=i.generation_id
       WHERE state.singleton=1 AND ${liveLatest} IS NOT NULL
+        AND ${liveLatestBody}>=?
         AND NOT EXISTS(SELECT 1 FROM issue_change_notes n WHERE n.issue_id=i.issue_id AND n.marker>=CAST(${liveLatest}/3600 AS INTEGER))
         AND ${backoff("i.issue_id")}
       UNION ALL
       SELECT x.issue_id,'' generation_id,x.cluster_key,x.title,x.category,1 archived,${archivedLatest} latest_fetched
       FROM archived_issues x
       WHERE ${archivedLatest} IS NOT NULL
+        AND ${archivedLatestBody}>=?
         AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN issue_generation_state s ON s.generation_id=c.generation_id
           WHERE s.singleton=1 AND c.issue_id=x.issue_id)
         AND NOT EXISTS(SELECT 1 FROM issue_change_notes n WHERE n.issue_id=x.issue_id AND n.marker>=CAST(${archivedLatest}/3600 AS INTEGER))
         AND ${backoff("x.issue_id")}
-    ) ORDER BY latest_fetched DESC LIMIT ?`).bind(MAX_CHANGE_NOTES_PER_RUN).all<ChangeNoteTarget>();
+    ) ORDER BY latest_fetched DESC LIMIT ?`).bind(since, since, MAX_CHANGE_NOTES_PER_RUN).all<ChangeNoteTarget>();
   return rows.results;
 }
 

@@ -3,7 +3,7 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import worker from "../src/index";
-import { ARTICLE_AI_RECENCY_WINDOW_SECONDS, generatePendingSummaries } from "../src/adapters/summaries";
+import { ARTICLE_AI_RECENCY_WINDOW_SECONDS, ISSUE_AI_RECENCY_WINDOW_SECONDS, generatePendingChangeNotes, generatePendingSummaries } from "../src/adapters/summaries";
 import { generatePendingRewrites } from "../src/adapters/article-rewrites";
 import { initializeSchema } from "./setup-db";
 
@@ -41,9 +41,30 @@ const REWRITTEN = [
 
 type ProviderCall = { url: string; kind: string; input: string };
 
+function briefingPayload(sourceId: number): string {
+  return JSON.stringify({
+    summary: "검증된 이슈 요약",
+    body: ["지자체가 주말 통행 제한을 검토하고 있습니다."],
+    unconfirmed: ["시행 구간은 아직 확인되지 않았습니다."],
+    perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 이동 수단을 먼저 보강해야 합니다.",
+      evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }],
+    concerns: ["상권 영향"],
+    related_refs: [],
+    question: "통행 제한은 누구에게 영향을 줄까요?",
+    thought_start: { question: "통행 제한에서 가장 신경 쓰이는 점은 무엇인가요?", issues: ["이동 경로", "상권 영향", "운행 계획", "지원 방안"] },
+    facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],
+    impacts: [
+      { situation: "대중교통 이용자", change: "대체 이동이 늘 수 있어요.", worry: "혼잡이 커질 수 있어요.", unknown: "운행 계획은 아직 정해지지 않았어요." },
+      { situation: "상인", change: "방문 경로가 바뀔 수 있어요.", worry: "매출이 줄 수 있어요.", unknown: "지원 방안은 아직 정해지지 않았어요." },
+      { situation: "운전자", change: "이동 경로가 달라질 수 있어요.", worry: "이동 시간이 길어질 수 있어요.", unknown: "대상 구간은 아직 정해지지 않았어요." },
+    ],
+    applies_to: "대한민국 20대도 이동 경로에 따라 영향을 받을 수 있어요.",
+  });
+}
+
 // Routes every provider request by its strict schema name and records what was
-// sent, so a test can prove which article reached a prompt.
-function providerMock(calls: ProviderCall[]) {
+// sent, so a test can prove which article or issue reached a prompt.
+function providerMock(calls: ProviderCall[], options: { sourceRef?: number } = {}) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = JSON.parse(String(init?.body)) as {
       messages?: Array<{ content: string }>;
@@ -56,6 +77,12 @@ function providerMock(calls: ProviderCall[]) {
     }
     if (kind === "article_rewrite") {
       return Response.json({ model: "test/rewrite", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({ body: REWRITTEN }) } }] });
+    }
+    if (kind === "issue_briefing") {
+      return Response.json({ model: "test/structured", usage: { cost: 0.001 }, choices: [{ message: { content: briefingPayload(options.sourceRef ?? 1) } }] });
+    }
+    if (kind === "issue_change_note") {
+      return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({ change_note: "시민 의견 수렴 일정 내용을 추가했어요" }) } }] });
     }
     return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: '{"summary":"검증된 요약"}' } }] });
   });
@@ -74,6 +101,29 @@ async function cleanupArticles(ids: number[]): Promise<void> {
     await env.DB.prepare("DELETE FROM summary_backoff WHERE target_id=?").bind(id).run();
     await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(id).run();
   }
+}
+
+async function currentGenerationId(): Promise<string> {
+  const row = await env.DB.prepare("SELECT generation_id FROM issue_generation_state WHERE singleton=1")
+    .first<{ generation_id: string }>();
+  if (row) return row.generation_id;
+  await env.DB.prepare("INSERT OR IGNORE INTO issue_generations(generation_id,created_at) VALUES('legacy',0)").run();
+  await env.DB.prepare("INSERT INTO issue_generation_state(singleton,generation_id) VALUES(1,'legacy')").run();
+  return "legacy";
+}
+
+async function insertIssue(generationId: string, issueId: number, clusterKey: string, title: string, articleId: number, now: number): Promise<void> {
+  await env.DB.prepare(`INSERT INTO issue_generation_issues(generation_id,issue_id,cluster_key,title,category,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?)`).bind(generationId, issueId, clusterKey, title, "정치", now, now).run();
+  await env.DB.prepare("INSERT INTO issue_generation_articles(generation_id,cluster_key,article_id) VALUES(?,?,?)")
+    .bind(generationId, clusterKey, articleId).run();
+}
+
+async function cleanupIssue(generationId: string, clusterKey: string, issueId: number, articleId: number): Promise<void> {
+  await env.DB.prepare("DELETE FROM issue_change_notes WHERE issue_id=?").bind(issueId).run();
+  await env.DB.prepare("DELETE FROM issue_generation_articles WHERE generation_id=? AND cluster_key=?").bind(generationId, clusterKey).run();
+  await env.DB.prepare("DELETE FROM issue_generation_issues WHERE generation_id=? AND cluster_key=?").bind(generationId, clusterKey).run();
+  await cleanupArticles([articleId]);
 }
 
 function aiEnv(): Env {
@@ -174,6 +224,48 @@ describe("article AI recency window", () => {
       expect(prompts).not.toContain(STALE_MARKER);
     } finally {
       await cleanupArticles([recent, stale]);
+    }
+  });
+});
+
+describe("issue AI recency window", () => {
+  it("excludes old issues from briefings and change notes", async () => {
+    const now = Math.floor(Date.parse("2029-07-01T12:00:00Z") / 1000);
+    const generationId = await currentGenerationId();
+    const recent = await insertArticle("https://v.daum.net/v/issue-recent-source", BODY_RECENT, now - 120);
+    const stale = await insertArticle(
+      "https://v.daum.net/v/issue-stale-source",
+      BODY_STALE,
+      now - ISSUE_AI_RECENCY_WINDOW_SECONDS - 60,
+    );
+    // Article summaries are already present, so only the issue-level stages run.
+    await env.DB.prepare("UPDATE articles SET summary='preload' WHERE id IN (?,?)").bind(recent, stale).run();
+    await insertIssue(generationId, 991101, "ai-window-recent", "최근 수집 이슈", recent, now);
+    await insertIssue(generationId, 991102, "ai-window-old", "오래된 수집 이슈", stale, now);
+    const calls: ProviderCall[] = [];
+    vi.stubGlobal("fetch", providerMock(calls, { sourceRef: recent }));
+    try {
+      await generatePendingSummaries(aiEnv(), now);
+      const briefing = await generatePendingChangeNotes(aiEnv(), now);
+
+      const issues = await env.DB.prepare("SELECT issue_id,summary,briefing_data FROM issue_generation_issues WHERE issue_id IN (991101,991102)")
+        .all<{ issue_id: number; summary: string | null; briefing_data: string | null }>();
+      const byId = new Map(issues.results.map(row => [row.issue_id, row]));
+      expect(byId.get(991101)).toMatchObject({ summary: "검증된 이슈 요약" });
+      expect(byId.get(991101)?.briefing_data).toContain("지자체가 주말 통행 제한을 검토하고 있습니다.");
+      expect(byId.get(991102)).toMatchObject({ summary: null, briefing_data: null });
+
+      expect(briefing).toEqual({ generated: 1, skipped: 0 });
+      const notes = await env.DB.prepare("SELECT issue_id,change_note FROM issue_change_notes WHERE issue_id IN (991101,991102)")
+        .all<{ issue_id: number; change_note: string }>();
+      expect(notes.results).toEqual([{ issue_id: 991101, change_note: "시민 의견 수렴 일정 내용을 추가했어요" }]);
+
+      const briefingPrompts = calls.filter(call => call.kind === "issue_briefing").map(call => call.input).join("\n");
+      expect(briefingPrompts).toContain("최근 수집 이슈");
+      expect(briefingPrompts).not.toContain("오래된 수집 이슈");
+    } finally {
+      await cleanupIssue(generationId, "ai-window-recent", 991101, recent);
+      await cleanupIssue(generationId, "ai-window-old", 991102, stale);
     }
   });
 });
