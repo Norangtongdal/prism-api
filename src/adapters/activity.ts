@@ -1,5 +1,5 @@
 import type { Article } from "../types";
-import type { PublicIssue } from "./issues";
+import { getIssue, type PublicIssue } from "./issues";
 import { parseCachedBriefing } from "../core/briefing";
 import { issueIsNew, validateThoughtInput } from "../core/activity";
 import { parseThoughtFlowData, THOUGHT_UNSURE, validateThoughtFlowData, type ThoughtFlowData } from "../core/thought-flow";
@@ -155,25 +155,17 @@ function parseSourceIds(value: string | null): number[] {
   } catch { return []; }
 }
 
-async function thoughtContext(db: D1Database, issueId: number): Promise<{ articleId: number; title: string; keywords: string[]; concerns: string[]; thoughtStartIssues: string[] | null } | null> {
-  const issue = await db.prepare(`SELECT i.title,i.briefing_data,ia.article_id,
-      (SELECT json_group_array(source.article_id) FROM issue_generation_articles source WHERE source.generation_id=i.generation_id AND source.cluster_key=i.cluster_key) source_article_ids,
-      (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=i.category AND related.body IS NOT NULL
-        AND related.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=i.generation_id AND cluster_key=i.cluster_key)
-        ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids
-    FROM issue_generation_state state
-    JOIN issue_generation_issues i ON i.generation_id=state.generation_id
-    JOIN issue_generation_articles ia ON ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key
-    WHERE state.singleton=1 AND i.issue_id=? ORDER BY ia.article_id LIMIT 1`).bind(issueId)
-    .first<{ title: string; briefing_data: string | null; article_id: number; source_article_ids: string | null; related_article_ids: string | null }>();
+async function thoughtContext(db: D1Database, issueId: number): Promise<{ articleId: number | null; title: string; keywords: string[]; concerns: string[]; thoughtStartIssues: string[] | null } | null> {
+  // Use the public issue resolver so private thoughts follow the same live,
+  // archived, and published team issue pools as GET /v1/issues/:id.
+  const issue = await getIssue(db, issueId);
   if (!issue) return null;
-  const briefing = parseCachedBriefing(issue.briefing_data, parseSourceIds(issue.source_article_ids), parseSourceIds(issue.related_article_ids));
   return {
-    articleId: issue.article_id,
+    articleId: issue.articles[0]?.id ?? null,
     title: issue.title,
-    keywords: briefing?.perspectives.map(item => item.keyword) ?? [],
-    concerns: briefing?.concerns ?? [],
-    thoughtStartIssues: briefing?.thought_start?.issues ?? null,
+    keywords: issue.briefing?.perspectives.map(item => item.keyword) ?? [],
+    concerns: issue.briefing?.concerns ?? [],
+    thoughtStartIssues: issue.briefing?.thought_start?.issues ?? null,
   };
 }
 

@@ -39,6 +39,43 @@ async function createIssue(email: string): Promise<{ issueId: number; articleId:
   return { issueId: issue!.id, articleId: article!.id, owner };
 }
 
+async function nextPoolIssueId(): Promise<number> {
+  const row = await env.DB.prepare(`SELECT COALESCE(MAX(id),0)+1 id FROM (
+    SELECT issue_id id FROM issue_generation_issues
+    UNION ALL SELECT issue_id id FROM archived_issues
+    UNION ALL SELECT id FROM team_issues
+    UNION ALL SELECT id FROM issues
+  )`).first<{ id: number }>();
+  return row!.id;
+}
+
+async function insertPoolArticle(issueId: number): Promise<number> {
+  const now = Math.floor(Date.now() / 1000);
+  const row = await env.DB.prepare(`INSERT INTO articles(url,title,provider,category,published_at,fetched_at)
+    VALUES(?,?,?,?,?,?) RETURNING id`)
+    .bind(`https://example.com/thought-pool-${issueId}`, `생각 이슈 ${issueId}`, "test", "사회", "today", now)
+    .first<{ id: number }>();
+  return row!.id;
+}
+
+async function saveV2Thought(issueId: number, token: string, step1: { kind: "choice" | "custom"; value: string }) {
+  return call("/v1/me/thoughts", {
+    method: "POST",
+    headers: auth(token),
+    body: JSON.stringify({
+      issue_id: issueId,
+      thought_v2: {
+        answers: {
+          step1,
+          step2: { keywords: ["영향"], text: "" },
+          step3: { keywords: ["기준"], text: "" },
+        },
+        draft: "사용자가 작성한 비공개 생각 초안이에요.",
+      },
+    }),
+  });
+}
+
 const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 beforeAll(() => initializeSchema(env.DB));
 
@@ -222,6 +259,93 @@ describe("Activity and M01 private records", () => {
     const listed = await call("/v1/me/thoughts", { headers });
     expect((await listed.json() as { items: Array<{ thought_v2: unknown }> }).items)
       .toContainEqual(expect.objectContaining({ thought_v2: revisedPayload.thought_v2 }));
+  });
+
+  it("saves and edits a private M01 thought for a published team issue using its public cached briefing", async () => {
+    const owner = await signup("activity-team-thought@example.org");
+    const issueId = await nextPoolIssueId();
+    const articleId = await insertPoolArticle(issueId);
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare(`INSERT INTO team_issues(id,category,title,summary,body,thought_chips_json,created_at,updated_at,status,briefing_data)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(
+      issueId, "사회", "팀 이슈 생각 저장", "팀 요약", "팀 본문",
+      JSON.stringify({ important: ["공정성"], opposing_concerns: ["비용"] }), now, now, "published",
+      JSON.stringify({
+        body: ["캐시된 팀 브리핑입니다."], unconfirmed: [], related: [], concerns: ["비용"],
+        perspectives: [{ name: "공정성", keyword: "공정성", claim: "공정성 관점입니다.", evidence: "자료에서 확인돼요.", alternative: null, source_ref: articleId }],
+        thought_start: { question: "무엇을 살펴볼까요?", issues: ["공정성", "비용", "신뢰", "접근성"] },
+      }),
+    ).run();
+    await env.DB.prepare(`INSERT INTO team_issue_sources(issue_id,position,article_id,provider,title,published_at,url,attribution)
+      VALUES(?,?,?,?,?,?,?,?)`).bind(issueId, 0, articleId, "test", "원문", "today", `https://example.com/thought-pool-${issueId}`, "test").run();
+    try {
+      const created = await saveV2Thought(issueId, owner.token, { kind: "choice", value: "공정성" });
+      expect(created.status, await created.clone().text()).toBe(201);
+      const record = await created.json() as { id: number; article_id: number; issue_id: number; thought_v2: unknown };
+      expect(record).toMatchObject({ issue_id: issueId, article_id: articleId });
+
+      const edited = await call(`/v1/me/thoughts/${record.id}`, {
+        method: "PATCH",
+        headers: auth(owner.token),
+        body: JSON.stringify({
+          issue_id: issueId,
+          thought_v2: {
+            answers: {
+              step1: { kind: "choice", value: "공정성" },
+              step2: { keywords: ["영향"], text: "누가 영향을 받을까요?" },
+              step3: { keywords: ["기준"], text: "" },
+            },
+            draft: "수정한 팀 이슈 생각이에요.",
+          },
+        }),
+      });
+      expect(edited.status, await edited.clone().text()).toBe(200);
+      expect(await edited.json()).toMatchObject({ issue_id: issueId, body: "수정한 팀 이슈 생각이에요." });
+    } finally {
+      await env.DB.prepare("DELETE FROM thoughts WHERE issue_id=?").bind(issueId).run();
+      await env.DB.prepare("DELETE FROM team_issues WHERE id=?").bind(issueId).run();
+      await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(articleId).run();
+    }
+  });
+
+  it("saves a private M01 thought for an archived issue", async () => {
+    const owner = await signup("activity-archive-thought@example.org");
+    const issueId = await nextPoolIssueId();
+    const articleId = await insertPoolArticle(issueId);
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare(`INSERT INTO archived_issues(issue_id,cluster_key,title,category,created_at,updated_at)
+      VALUES(?,?,?,?,?,?)`).bind(issueId, `archive-${issueId}`, "보관된 생각 이슈", "사회", now, now).run();
+    await env.DB.prepare("INSERT INTO archived_issue_articles(issue_id,article_id) VALUES(?,?)").bind(issueId, articleId).run();
+    try {
+      const created = await saveV2Thought(issueId, owner.token, { kind: "custom", value: "직접 적은 쟁점" });
+      expect(created.status, await created.clone().text()).toBe(201);
+      expect(await created.json()).toMatchObject({ issue_id: issueId, article_id: articleId });
+    } finally {
+      await env.DB.prepare("DELETE FROM thoughts WHERE issue_id=?").bind(issueId).run();
+      await env.DB.prepare("DELETE FROM archived_issues WHERE issue_id=?").bind(issueId).run();
+      await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(articleId).run();
+    }
+  });
+
+  it("does not allow private M01 thoughts for draft team issues", async () => {
+    const owner = await signup("activity-draft-team-thought@example.org");
+    const issueId = await nextPoolIssueId();
+    const articleId = await insertPoolArticle(issueId);
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare(`INSERT INTO team_issues(id,category,title,summary,body,thought_chips_json,created_at,updated_at,status)
+      VALUES(?,?,?,?,?,?,?,?,?)`).bind(
+      issueId, "사회", "비공개 초안 이슈", "요약", "본문",
+      JSON.stringify({ important: ["공정성"], opposing_concerns: [] }), now, now, "draft",
+    ).run();
+    await env.DB.prepare(`INSERT INTO team_issue_sources(issue_id,position,article_id,provider,title,published_at,url,attribution)
+      VALUES(?,?,?,?,?,?,?,?)`).bind(issueId, 0, articleId, "test", "원문", "today", `https://example.com/thought-pool-${issueId}`, "test").run();
+    try {
+      const response = await saveV2Thought(issueId, owner.token, { kind: "custom", value: "직접 적은 쟁점" });
+      expect(response.status, await response.clone().text()).toBe(404);
+    } finally {
+      await env.DB.prepare("DELETE FROM team_issues WHERE id=?").bind(issueId).run();
+      await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(articleId).run();
+    }
   });
 
   it("lists only the viewer's non-deleted comments with issue title", async () => {
