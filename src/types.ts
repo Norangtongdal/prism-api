@@ -10,6 +10,10 @@ export type ArticleRewrite = { report: ArticleReport; body: string[]; model: str
 export type ArticleDetail = Article & { rewrite: ArticleRewrite | null };
 export type BriefingPerspective = { name: string; keyword: string; claim: string; evidence: string; alternative: string | null; source_ref: number };
 export type BriefingImpact = { situation: string; change: string; worry: string; unknown: string };
+export type ImpactEvidence = {
+  situation: string; kind: "editorial" | "source_attributed";
+  source_refs: number[]; change_refs: number[]; worry_refs: number[]; unknown_refs: number[];
+};
 export type BriefingThoughtStart = { question: string; issues: string[] };
 export type BriefingData = {
   input_source_ids?: number[] | null;
@@ -21,9 +25,9 @@ export type BriefingData = {
   question?: string | null;
   facts?: string[] | null;
   impacts?: BriefingImpact[] | null;
+  impact_evidence?: ImpactEvidence[];
   applies_to?: string | null;
   applies_to_source_ref?: number | null;
-  sourced_groups?: { situation: string; explanation: string; source_ref: number }[];
   thought_start: BriefingThoughtStart | null;
 };
 export type HomeIssue = {

@@ -66,6 +66,14 @@ function providerMock(sourceRef: () => number, calls: Array<{ kind: string; inpu
     if (kind === "issue_briefing") {
       return Response.json({ model: "test/structured", usage: { cost: 0.001 }, choices: [{ message: { content: aiBriefing(sourceRef()) } }] });
     }
+    if (kind === "public_impacts") {
+      const title = "이용자는 이용 방식이 바뀌어요.";
+      return Response.json({ model: "test/structured", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
+        impacts: [JSON.parse(aiBriefing(sourceRef())).impacts[0]],
+        impact_evidence: [{ situation: "이용자", role_ref: sourceRef(), change_ref: sourceRef(), worry_ref: sourceRef(), unknown_ref: -99 }],
+        anchors: [{ situation: "이용자", role: title, change: title, worry: "공개 출처에는 없는 문장이에요.", unknown: null }],
+      }) } }] });
+    }
     return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: "요약" } }] });
   });
 }
@@ -105,6 +113,10 @@ describe("team issue AI briefing", () => {
       expect(briefingCall!.input).toContain(TEAM_SUMMARY);
       expect(briefingCall!.input).toContain("첫 번째 팀 이슈 본문 문장입니다.");
       expect(briefingCall!.input).toContain("이용자는 이용 방식이 바뀌어요.");
+      const publicCallInput = calls.find(call => call.kind === "public_impacts")!.input;
+      expect(publicCallInput).toContain("이용자는 이용 방식이 바뀌어요.");
+      expect(publicCallInput).not.toContain(TEAM_SUMMARY);
+      expect(publicCallInput).not.toContain("첫 번째 팀 이슈 본문 문장입니다.");
 
       const row = await env.DB.prepare("SELECT briefing_data,briefing_model FROM team_issues WHERE id=?")
         .bind(team.id).first<{ briefing_data: string | null; briefing_model: string | null }>();
@@ -129,8 +141,11 @@ describe("team issue AI briefing", () => {
       expect(body.briefing.body).toEqual(["AI가 만든 팀 이슈 브리핑 본문입니다."]);
       expect(body.briefing.perspectives[0].source_ref).toBe(team.sourceId);
       expect(body.briefing.question).toBe("이 문제를 어떻게 볼까요?");
-      expect(body.briefing).toMatchObject({ impacts: null, applies_to: "이용자는 이용 방식이 바뀌어요.",
-        applies_to_source_ref: team.sourceId, sourced_groups: [{ situation: "이용자", explanation: "이용자는 이용 방식이 바뀌어요.", source_ref: team.sourceId }] });
+      expect(body.briefing).toMatchObject({ impacts: [{ situation: "이용자", change: "이용 방식이 바뀌어요.",
+        worry: "구체적인 우려는 자료에서 확인되지 않았어요.", unknown: "추가로 정해진 내용은 자료에서 확인되지 않았어요." }],
+        applies_to: "개인에게 미칠 구체적인 영향은 아직 확인되지 않았어요.",
+        impact_evidence: [{ situation: "이용자", kind: "source_attributed", source_refs: [team.sourceId],
+          change_refs: [team.sourceId], worry_refs: [], unknown_refs: [] }] });
     } finally {
       await env.DB.prepare("DELETE FROM team_issue_sources WHERE issue_id=?").bind(team.id).run();
       await env.DB.prepare("DELETE FROM team_issues WHERE id=?").bind(team.id).run();
