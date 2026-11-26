@@ -462,7 +462,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
     });
   }
   for (const issue of issues.values()) {
-    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? []);
+    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? [], [issue.title, ...issue.articles.map(article => article.title)]);
     issue.updates = updateHistory(fetchedByIssue.get(issue.id) ?? []);
     issue.image_url = earliestImage(imagesByIssue.get(issue.id) ?? []);
   }

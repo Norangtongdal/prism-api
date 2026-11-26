@@ -1,4 +1,5 @@
 import type { Article, BriefingData as StoredBriefingData, BriefingImpact, BriefingPerspective, BriefingThoughtStart } from "../types";
+import { hasRelatedTitle } from "./related";
 
 export type BriefingPerspectiveDraft = {
   name: string;
@@ -24,8 +25,11 @@ export type BriefingDraft = {
 };
 
 export type BriefingData = Omit<BriefingDraft, "summary" | "related_refs"> & {
+  input_source_ids: number[];
   related: Array<{ id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null }>;
 };
+
+export const PERSONAL_IMPACT_UNKNOWN = "개인에게 미칠 구체적인 영향은 아직 확인되지 않았어요.";
 
 function text(value: unknown, max: number): value is string {
   return typeof value === "string" && value.trim().length > 0 && Array.from(value).length <= max;
@@ -94,12 +98,12 @@ function impactLabel(value: unknown): value is string {
 
 // First failing check among the three editorial sections, or null. One helper so
 // generated drafts and the reviewed patch data cannot drift apart.
-export function briefingSectionFailure(value: unknown): BriefingSectionCheck | null {
+export function briefingSectionFailure(value: unknown, minimumImpacts = 3): BriefingSectionCheck | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "question";
   const data = value as Record<string, unknown>;
   if (!tentativeQuestion(data.question, 160)) return "question";
   if (!Array.isArray(data.facts) || data.facts.length !== 2 || !data.facts.every(item => haeyoParagraph(item, 300))) return "facts";
-  if (!Array.isArray(data.impacts) || data.impacts.length < 3 || data.impacts.length > 4) return "impacts_count";
+  if (!Array.isArray(data.impacts) || data.impacts.length < minimumImpacts || data.impacts.length > 4) return "impacts_count";
   const situations = new Set<string>();
   for (const item of data.impacts) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return "impact_shape";
@@ -124,7 +128,7 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   const raw = value as Record<string, unknown>;
   if (Object.keys(raw).sort().join(",") !== "applies_to,body,concerns,facts,impacts,perspectives,question,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
   if (!text(raw.summary, 1000)) return fail("summary");
-  const sectionFailure = briefingSectionFailure(raw);
+  const sectionFailure = briefingSectionFailure(raw, 0);
   if (sectionFailure) return fail(sectionFailure);
   if (!validThoughtStart(raw.thought_start)) return fail("thought_start");
   const impacts: BriefingImpact[] = (raw.impacts as Record<string, unknown>[]).map(impact => ({
@@ -164,21 +168,21 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
     concerns: [...new Set((raw.concerns as string[]).map(item => item.trim()))], related_refs: related as number[],
     question: (raw.question as string).trim(), thought_start: normalizeThoughtStart(raw.thought_start),
     facts: (raw.facts as string[]).map(item => item.trim()) as [string, string],
-    impacts: impacts as BriefingDraft["impacts"], applies_to: raw.applies_to.trim(),
+    impacts: impacts as BriefingDraft["impacts"], applies_to: PERSONAL_IMPACT_UNKNOWN,
   };
 }
 
-export function parseCachedBriefing(value: unknown, sourceIds: number[], relatedIds: number[]): StoredBriefingData | null {
+export function parseCachedBriefing(value: unknown, sourceIds: number[], relatedIds: number[], titles?: string[]): StoredBriefingData | null {
   if (typeof value !== "string" || value.length > 64_000) return null;
   try {
     const raw: unknown = JSON.parse(value);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const data = raw as Record<string, unknown>;
     const keys = Object.keys(data).sort().join(",");
-    const allowedKeys = new Set(["body", "concerns", "perspectives", "related", "unconfirmed", "question", "facts", "impacts", "applies_to", "thought_start"]);
+    const allowedKeys = new Set(["body", "concerns", "perspectives", "related", "unconfirmed", "question", "facts", "impacts", "applies_to", "thought_start", "input_source_ids"]);
     if (Object.keys(data).some(key => !allowedKeys.has(key))) return null;
     if (!["body,perspectives,related,unconfirmed", "body,concerns,perspectives,related,unconfirmed"].includes(
-      keys.split(",").filter(key => !["question", "facts", "impacts", "applies_to", "thought_start"].includes(key)).join(","))) return null;
+      keys.split(",").filter(key => !["question", "facts", "impacts", "applies_to", "thought_start", "input_source_ids"].includes(key)).join(","))) return null;
     if (!Array.isArray(data.body) || data.body.length < 1 || data.body.length > 8
       || !data.body.every(item => text(item, 600) && sentences(item) >= 1 && sentences(item) <= 2)
       || !Array.isArray(data.unconfirmed) || data.unconfirmed.length > 10 || !data.unconfirmed.every(item => text(item, 240))
@@ -187,27 +191,22 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     const allowedSources = new Set(sourceIds);
     const allowedRelated = new Set(relatedIds);
     if (!data.perspectives.every(item => cachedPerspective(item, allowedSources)) || !data.related.every(cachedArticle)
-      || !data.related.every(item => allowedRelated.has(item.id) && !allowedSources.has(item.id))
       || new Set(data.related.map(item => item.id)).size !== data.related.length) return null;
     if (data.concerns !== undefined && (!Array.isArray(data.concerns) || data.concerns.length > 4 || !data.concerns.every(item => text(item, CONCERN_MAX_CHARS)))) return null;
     // Cached rows keep the older, looser rules: a briefing generated before the
     // "-ㄹ까요?" question contract, or with topic chips, must stay readable.
-    if (data.question != null && (!text(data.question, 160) || sentences(data.question) !== 1
-      || (data.question.match(/\?/gu) ?? []).length !== 1 || !data.question.trim().endsWith("요?"))) return null;
-    if (data.facts != null && (!Array.isArray(data.facts) || data.facts.length !== 2 || !data.facts.every(item => haeyoParagraph(item, 300)))) return null;
-    if (data.impacts != null && (!Array.isArray(data.impacts) || data.impacts.length < 3 || data.impacts.length > 4
-      || !data.impacts.every(cachedImpact) || new Set(data.impacts.map(item => (item as BriefingImpact).situation)).size !== data.impacts.length)) return null;
-    if (data.applies_to != null && (!text(data.applies_to, 480) || sentences(data.applies_to) < 1 || sentences(data.applies_to) > 2
-      || !/요[.!?]$/u.test(data.applies_to.trim()))) return null;
-    if (data.thought_start != null && !validThoughtStart(data.thought_start)) return null;
+    const question = text(data.question, 160) && sentences(data.question) === 1
+      && (data.question.match(/\?/gu) ?? []).length === 1 && data.question.trim().endsWith("요?") ? data.question : null;
+    const facts = Array.isArray(data.facts) ? data.facts.slice(0, 2).filter(item => haeyoParagraph(item, 300)) : null;
+    const impacts = Array.isArray(data.impacts) ? data.impacts.slice(0, 4).filter(cachedImpact) : null;
     return {
       ...data,
+      input_source_ids: Array.isArray(data.input_source_ids) && data.input_source_ids.every(id => Number.isSafeInteger(id) && allowedSources.has(id)) ? data.input_source_ids : null,
+      related: data.related.filter(item => allowedRelated.has(item.id) && !allowedSources.has(item.id) && (!titles || hasRelatedTitle(item.title, titles))),
       concerns: (data.concerns as string[] | undefined) ?? [],
-      question: (data.question as string | null | undefined) ?? null,
-      facts: (data.facts as string[] | null | undefined) ?? null,
-      impacts: (data.impacts as BriefingImpact[] | null | undefined) ?? null,
-      applies_to: (data.applies_to as string | null | undefined) ?? null,
-      thought_start: data.thought_start == null ? null : normalizeThoughtStart(data.thought_start),
+      question, facts, impacts,
+      applies_to: data.applies_to == null ? null : PERSONAL_IMPACT_UNKNOWN,
+      thought_start: validThoughtStart(data.thought_start) ? normalizeThoughtStart(data.thought_start) : null,
     } as unknown as StoredBriefingData;
   } catch { return null; }
 }

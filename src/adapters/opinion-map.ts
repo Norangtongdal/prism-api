@@ -1,5 +1,5 @@
 import type { Env } from "../types";
-import { MIN_PUBLIC_COMMENTS, pairKey, shouldRegenerate, validateAndNormalizeDraft, type OpinionMapDraft, type OpinionMapGroup } from "../core/opinion-map";
+import { MIN_PUBLIC_COMMENTS, expressedReasons, pairKey, shouldRegenerate, validateAndNormalizeDraft, type OpinionMapDraft, type OpinionMapGroup } from "../core/opinion-map";
 import { utcMonth } from "../core/summaries";
 import { generateOpinionMapAI } from "./openrouter";
 import { reserveSummaryBudget, settleSummaryBudget, configuredCapMicros } from "./summaries";
@@ -109,7 +109,9 @@ export async function opinionMap(env: Env, issueId: number, viewerId: number | n
       percent: Math.round(remainderIds.length / comments.length * 100), mine: own !== undefined,
       my_comment: own ? { id: own.id, body: own.body, mine: true as const, created_at: own.created_at } : null });
   }
-  const groups = retainedGroups;
+  const groups = retainedGroups.map(group => ({
+    ...group, reasons: expressedReasons(group.reasons, group.comment_ids.flatMap(id => byId.get(id)?.body ?? [])),
+  }));
   return { state: "ready", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
     groups, comments: [], has_more_comments: false, cached: !shouldUpdate || analysis.analyzed_at !== now };
 }

@@ -146,14 +146,15 @@ describe("OpenRouter adapter", () => {
       expect(request.messages[0].content).toContain("must leave the answer genuinely open");
       expect(request.messages[0].content).toContain("say that a response is not confirmed in the available material");
       expect(request.messages[0].content).not.toContain("no response has been announced. ");
-      expect(request.messages[0].content).toContain("typical 20s resident of South Korea");
+      expect(request.messages[0].content).not.toContain("typical 20s resident of South Korea");
+      expect(request.messages[0].content).toContain("Never assume the reader belongs to a group");
       const schema = request.response_format.json_schema.schema;
       expect(schema.required).toEqual(expect.arrayContaining([
         "summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs",
         "question", "facts", "impacts", "applies_to", "thought_start",
       ]));
       expect(schema.properties.facts).toMatchObject({ minItems: 2, maxItems: 2 });
-      expect(schema.properties.impacts).toMatchObject({ minItems: 3, maxItems: 4 });
+      expect(schema.properties.impacts).toMatchObject({ minItems: 0, maxItems: 4 });
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용이에요."], unconfirmed: [], perspectives: [], concerns: [], related_refs: [],
         question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],

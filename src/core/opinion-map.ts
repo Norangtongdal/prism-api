@@ -18,6 +18,13 @@ export type OpinionMapAnalysis = { groups: OpinionMapGroup[]; intersections: Opi
 export const MIN_PUBLIC_COMMENTS = 15;
 export const MIN_GROUP_COMMENTS = 3;
 
+// Conservative extractive display rule, not a semantic fact checker. A
+// paraphrase, a bare reaction or a quote from another group stays unshown.
+export function expressedReasons(reasons: string[], visibleBodies: string[]): string[] {
+  return reasons.filter(reason => /때문|왜냐하면|어서|아서|으니까|니까|부담|비용|because\b|due to\b/iu.test(reason)
+    && visibleBodies.some(body => body.includes(reason)));
+}
+
 export function shouldRegenerate(previousCount: number, currentCount: number, analyzedAt: number, now: number): boolean {
   const increase = currentCount - previousCount;
   return increase > 0 && (increase >= Math.ceil(previousCount * 0.2) || increase >= 5) && now - analyzedAt >= 3600;
@@ -46,10 +53,10 @@ export function validateAndNormalizeDraft(value: unknown, commentIds: number[]):
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
     const group = candidate as Record<string, unknown>;
     if (Object.keys(group).sort().join(",") !== "comment_ids,core_claim,name,reasons") return null;
-    if (!shortName(group.name) || !text(group.core_claim, 160) || !Array.isArray(group.reasons) || group.reasons.length < 1 || group.reasons.length > 4) return null;
+    if (!shortName(group.name) || !text(group.core_claim, 160) || !Array.isArray(group.reasons) || group.reasons.length > 4) return null;
     if (!group.reasons.every(reason => text(reason, 120)) || !Array.isArray(group.comment_ids) || group.comment_ids.length < 1) return null;
     const ids = group.comment_ids as unknown[];
-    if (!ids.every(id => Number.isSafeInteger(id) && allowed.has(id as number) && !seen.has(id as number))) return null;
+    if (new Set(ids).size !== ids.length || !ids.every(id => Number.isSafeInteger(id) && allowed.has(id as number) && !seen.has(id as number))) return null;
     ids.forEach(id => seen.add(id as number));
     groups.push({ name: (group.name as string).trim(), core_claim: (group.core_claim as string).trim(), reasons: (group.reasons as string[]).map(reason => reason.trim()), comment_ids: ids as number[] });
   }

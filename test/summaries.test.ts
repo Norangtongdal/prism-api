@@ -72,7 +72,7 @@ describe("summary generation and public fields", () => {
     const article = await env.DB.prepare(`INSERT INTO articles(id,url,title,provider,category,published_at,fetched_at,body,body_fetched_at)
       VALUES(?,?,?,?,?,?,?,?,?) RETURNING id`)
       .bind(1799002, "https://v.daum.net/v/1799002", "아카이브 출처 제목", "Daum", "정치", "2026-11-01T12:00:00Z", runAt,
-        "아카이브 출처 본문입니다. 대응 방안과 감축 계획을 다룬다.", runAt).first<{ id: number }>();
+        "대중교통 이용자의 이동 경로가 바뀔 수 있다. 대응 방안과 감축 계획을 다룬다.", runAt).first<{ id: number }>();
     await env.DB.prepare(`INSERT INTO archived_issues(issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model,briefing_data)
       VALUES(1799001,'1799001','아카이브 이슈','정치',?,?,NULL,NULL,NULL)`).bind(runAt, runAt).run();
     await env.DB.prepare("INSERT INTO archived_issue_articles(issue_id,article_id) VALUES(1799001,?)").bind(article!.id).run();
@@ -95,8 +95,9 @@ describe("summary generation and public fields", () => {
     expect(payload.briefing).toMatchObject({
       question: "통행 제한은 누구에게 영향을 줄까요?",
       facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],
-      impacts: expect.arrayContaining([expect.objectContaining({ situation: "대중교통 이용자" })]),
-      applies_to: "대한민국 20대도 이동 경로에 따라 영향을 받을 수 있어요.",
+      impacts: [expect.objectContaining({ situation: "대중교통 이용자" })],
+      applies_to: "개인에게 미칠 구체적인 영향은 아직 확인되지 않았어요.",
+      input_source_ids: [1799002],
     });
     await env.DB.prepare("DELETE FROM archived_issues WHERE issue_id=1799001").run();
     await env.DB.prepare("DELETE FROM articles WHERE id=1799002").run();
