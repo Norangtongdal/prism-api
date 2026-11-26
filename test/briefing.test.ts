@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCachedBriefing, validateBriefingDraft } from "../src/core/briefing";
+import { meetsBriefingRefreshContract, parseCachedBriefing, validateBriefingDraft } from "../src/core/briefing";
 
 const valid = {
   summary: "중립 요약입니다.",
@@ -8,15 +8,18 @@ const valid = {
   perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 교통을 보강해야 합니다.", evidence: "배차 현황을 함께 봐야 합니다.", alternative: null, source_ref: 10 }],
   concerns: ["상권 영향", "도로 혼잡"],
   related_refs: [11],
-  question: "일하는 날을 줄이면 무엇을 얻을 수 있을까요?",
+  question: "통행 제한은 누구에게 영향을 줄까요?",
   thought_start: { question: "이 이슈에서 가장 신경 쓰이는 점은 무엇인가요?", issues: ["근로시간", "임금 변화", "돌봄 부담", "업무 방식"] },
-  facts: ["정부는 근로시간 조정 방안을 발표했어요.", "공식 통계에서 평균 근로시간이 공개됐어요."],
-  impacts: [
-    { situation: "직장인", change: "쉬는 날이 늘 수 있어요.", worry: "업무량이 유지되면 부담이 커질 수 있어요.", unknown: "적용 일정은 아직 정해지지 않았어요." },
-    { situation: "아르바이트생", change: "근무 일정이 달라질 수 있어요.", worry: "근무 시간이 줄면 수입이 줄 수 있어요.", unknown: "단시간 근로자 적용 여부는 아직 정해지지 않았어요." },
-    { situation: "자영업자", change: "운영 시간이 바뀔 수 있어요.", worry: "인력 배치에 부담이 생길 수 있어요.", unknown: "업종별 지원 여부는 아직 정해지지 않았어요." },
+  facts: [
+    "지자체가 주말 도심 차량 통행 제한을 검토한다고 밝혔고, 인근 지자체에서도 비슷한 논의가 이어지고 있어요.",
+    "지자체는 적용 구간을 다시 확인하고, 주민 의견을 받은 뒤 결정하기로 했어요.",
   ],
-  applies_to: "대한민국의 20대라면 근로 형태에 따라 영향을 받을 수 있어요. 구체적인 적용 범위는 아직 확인되지 않았어요.",
+  impacts: [
+    { situation: "직장인", change: "주말 이동 경로가 바뀔 수 있어요.", worry: "대체 교통비가 늘 수 있어요.", unknown: "적용 시간대는 아직 정해지지 않았어요." },
+    { situation: "대중교통 이용자", change: "버스와 지하철이 덜 붐빌 수 있어요.", worry: "배차가 조정되면 기다리는 시간이 길어질 수 있어요.", unknown: "노선 조정 여부는 아직 정해지지 않았어요." },
+    { situation: "주말 상인", change: "손님이 오는 방식이 달라질 수 있어요.", worry: "주말 매출이 줄 수 있어요.", unknown: "지원 방안은 아직 발표되지 않았어요." },
+  ],
+  applies_to: "대한민국의 20대라면 이동 수단에 따라 영향을 받을 수 있어요. 구체적인 적용 범위는 아직 확인되지 않았어요.",
 };
 
 describe("structured Briefing validation", () => {
@@ -32,17 +35,46 @@ describe("structured Briefing validation", () => {
     expect(validateBriefingDraft(withoutConcerns, [10], [11])).toBeNull();
   });
 
-  it("requires a 해요체 question, exactly two one-sentence facts, 3-4 distinct impact cards, and 1-2 applies-to sentences", () => {
+  it("requires today's question to end in the tentative '-ㄹ까요?' form", () => {
     expect(validateBriefingDraft(valid, [10], [11])).not.toBeNull();
-    expect(validateBriefingDraft({ ...valid, question: "무엇이 달라질까요? 그리고 누구에게 적용될까요?" }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, question: "지금은 어떤 관리와 평가 방식이 필요해요?" }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, question: "앞으로 어떤 관리와 평가 방식이 필요할까?" }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, question: "어떤 점을 살펴볼까요? 그리고 무엇을 더 볼까요?" }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, question: "어떤 관리와 평가 방식이 필요할까요?" }, [10], [11])).not.toBeNull();
+    expect(validateBriefingDraft({ ...valid, question: "누구에게 어떤 영향이 있을까요?" }, [10], [11])).not.toBeNull();
+  });
+
+  it("requires two narrative paragraphs: what happened and how far it spread, then the response under way", () => {
+    expect(validateBriefingDraft(valid, [10], [11])).not.toBeNull();
+    // Two sentences per paragraph are allowed; a third is rejected.
+    expect(validateBriefingDraft({ ...valid, facts: ["첫 문장이에요. 둘째 문장이에요. 셋째 문장이에요.", valid.facts[1]] }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, facts: [valid.facts[0]] }, [10], [11])).toBeNull();
-    expect(validateBriefingDraft({ ...valid, facts: ["확인된 사실이에요. 추가 사실이에요.", valid.facts[1]] }, [10], [11])).toBeNull();
-    expect(validateBriefingDraft({ ...valid, facts: ["실업률은 3.5%로 집계됐어요.", valid.facts[1]] }, [10], [11])).not.toBeNull();
-    expect(validateBriefingDraft({ ...valid, facts: ["1.2조 원이 투입돼요. 내년부터 시행돼요.", valid.facts[1]] }, [10], [11])).toBeNull();
-    expect(validateBriefingDraft({ ...valid, body: ["미국(U.S.) 실업률은 3.5%예요."] }, [10], [11])).not.toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: [valid.facts[0], "확인되지 않은 마지막 문장입니다."] }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: [valid.facts[0], "x".repeat(301) + "요."] }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: ["1.2조 원이 투입돼요. 내년부터 시행돼요.", valid.facts[1]] }, [10], [11])).not.toBeNull();
+  });
+
+  it("requires stakeholder chips: affected people, never topics, institutions, or sentences", () => {
+    expect(validateBriefingDraft(valid, [10], [11])).not.toBeNull();
+    const chips = (situation: string) => [
+      { ...valid.impacts[0], situation },
+      { ...valid.impacts[1], situation: "대학생" },
+      { ...valid.impacts[2], situation: "이미 합격한 사람" },
+    ];
+    expect(validateBriefingDraft({ ...valid, impacts: chips("수험생") }, [10], [11])).not.toBeNull();
+    expect(validateBriefingDraft({ ...valid, impacts: chips("시험을 앞둔 학생") }, [10], [11])).not.toBeNull();
+    for (const situation of ["제안 관세율", "정부", "25% 인상 가능성", "AI·반도체주 급락", "법원의 명령으로 공사가 중단됐어요."]) {
+      const checks: string[] = [];
+      expect(validateBriefingDraft({ ...valid, impacts: chips(situation) }, [10], [11], check => checks.push(check))).toBeNull();
+      expect(checks).toContain("impact_stakeholder");
+    }
+  });
+
+  it("requires one-sentence impact notes in 해요체 and 1-2 applies-to sentences", () => {
     expect(validateBriefingDraft({ ...valid, impacts: valid.impacts.slice(0, 2) }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, impacts: [{ ...valid.impacts[0], situation: "직장인" }, ...valid.impacts.slice(0, 2)] }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, impacts: [{ ...valid.impacts[0], worry: "부담이 커질 수 있습니다." }, ...valid.impacts.slice(1)] }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, impacts: [{ ...valid.impacts[0], worry: "부담이 커질 수 있어요. 다음 문장이에요." }, ...valid.impacts.slice(1)] }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, applies_to: "영향을 받을 수 있어요. 범위는 확인이 필요해요. 세 번째 문장이에요." }, [10], [11])).toBeNull();
   });
 
@@ -50,6 +82,8 @@ describe("structured Briefing validation", () => {
     expect(validateBriefingDraft(valid, [10], [11])).not.toBeNull();
     expect(validateBriefingDraft({ ...valid, thought_start: { ...valid.thought_start, issues: ["하나", "하나", "셋", "넷"] } }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, thought_start: { ...valid.thought_start, question: "무엇을 생각합니까?" } }, [10], [11])).toBeNull();
+    // thought_start keeps its older "요?" rule: only today's question changes.
+    expect(validateBriefingDraft({ ...valid, thought_start: { ...valid.thought_start, question: "가장 신경 쓰이는 점은 무엇인가요?" } }, [10], [11])).not.toBeNull();
   });
 
   it("reports stable validator check names for each newly added section", () => {
@@ -97,5 +131,32 @@ describe("structured Briefing validation", () => {
     expect(parseCachedBriefing(JSON.stringify({ ...withScreenFields, facts: ["하나만 있어요."] }), [10], [11])).toBeNull();
     expect(parseCachedBriefing(JSON.stringify({ ...legacy, concerns: ["상권 영향"] }), [10], [11])).toMatchObject({ concerns: ["상권 영향"] });
     expect(parseCachedBriefing(JSON.stringify({ ...legacy, concerns: "상권 영향" }), [10], [11])).toBeNull();
+  });
+
+  it("reports a stored briefing as already conformant only when all three new rules hold", () => {
+    const stored = { question: valid.question, facts: valid.facts, impacts: valid.impacts };
+    expect(meetsBriefingRefreshContract(stored)).toBe(true);
+    expect(meetsBriefingRefreshContract({ ...stored, question: "지금은 어떤 관리와 평가 방식이 필요해요?" })).toBe(false);
+    expect(meetsBriefingRefreshContract({ ...stored, question: null })).toBe(false);
+    expect(meetsBriefingRefreshContract({ ...stored, facts: null })).toBe(false);
+    expect(meetsBriefingRefreshContract({ ...stored, impacts: null })).toBe(false);
+    expect(meetsBriefingRefreshContract({ ...stored, facts: ["첫 문장이에요. 둘째 문장이에요. 셋째 문장이에요.", valid.facts[1]] })).toBe(false);
+    expect(meetsBriefingRefreshContract({ ...stored, impacts: [{ ...valid.impacts[0], situation: "제안 관세율" }, ...valid.impacts.slice(1)] })).toBe(false);
+    expect(meetsBriefingRefreshContract({ ...stored, impacts: [{ ...valid.impacts[0], worry: "걱정됩니다." }, ...valid.impacts.slice(1)] })).toBe(false);
+  });
+
+  it("keeps briefings generated before this contract readable: plain 해요체 question, topic chips, two-sentence paragraphs", () => {
+    const older = {
+      body: valid.body, unconfirmed: valid.unconfirmed, perspectives: valid.perspectives, concerns: valid.concerns, related: [],
+      question: "지금은 어떤 관리와 평가 방식이 필요해요?",
+      facts: ["국세청이 발표한 첫 번째 사실이에요.", "공단이 발표한 두 번째 사실이에요."],
+      impacts: [
+        { situation: "제안 관세율", change: "관세율이 달라질 수 있어요.", worry: "부담이 커질 수 있어요.", unknown: "확정 시점은 아직 몰라요." },
+        { situation: "25% 인상 가능성", change: "협상이 이어질 수 있어요.", worry: "수출이 줄 수 있어요.", unknown: "적용 품목은 아직 몰라요." },
+        { situation: "AI·반도체주 급락", change: "시장이 흔들릴 수 있어요.", worry: "손실이 생길 수 있어요.", unknown: "회복 시점은 아직 몰라요." },
+      ],
+      applies_to: valid.applies_to, thought_start: valid.thought_start,
+    };
+    expect(parseCachedBriefing(JSON.stringify(older), [10], [11])).toMatchObject({ question: older.question, facts: older.facts, impacts: older.impacts });
   });
 });

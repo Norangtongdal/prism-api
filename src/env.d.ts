@@ -17,6 +17,9 @@ declare namespace Cloudflare {
     // stays inert in production even if the unregistered cron were added.
     // Local verification passes `--var PRISM_BACKFILL_LOCAL:1`.
     PRISM_BACKFILL_LOCAL?: string;
+    // Same contract for the one-time frozen-briefing refresh: an approved
+    // window passes `--var PRISM_BRIEFING_REFRESH_LOCAL:1`.
+    PRISM_BRIEFING_REFRESH_LOCAL?: string;
     ADMIN_TOKEN?: string;
   }
 }

@@ -1,6 +1,7 @@
 import { handle, reply } from "./entry/router";
 import { configuredRetentionDays, ingestDaum, pruneExpiredBodies } from "./adapters/daum-crawler";
 import { backfillIssueArchive } from "./adapters/backfill";
+import { refreshFrozenBriefings } from "./adapters/briefing-refresh";
 import { rebuildIssueClusters } from "./adapters/issues";
 import { generatePendingChangeNotes, generatePendingSummaries } from "./adapters/summaries";
 import { generatePendingRewrites } from "./adapters/article-rewrites";
@@ -12,6 +13,12 @@ import type { Env } from "./types";
 // `wrangler dev --test-scheduled` and
 // `curl "http://localhost:8787/__scheduled?cron=7+7+7+7+*"`.
 const BACKFILL_CRON = "7 7 7 7 *";
+
+// One-time frozen-briefing refresh trigger (src/adapters/briefing-refresh.ts):
+// also absent from wrangler.jsonc, and gated on a flag that is likewise absent
+// from the config. An approved window runs it with the local code against the
+// production bindings, then never schedules it again.
+const BRIEFING_REFRESH_CRON = "8 8 8 6 *";
 
 // Dedicated AI-only stage cron: five runs per hour that generate pending
 // summaries, briefings, rewrites and change notes without crawling, clustering
@@ -149,6 +156,27 @@ export default {
       }).catch(error => {
         const errorType = error instanceof Error ? error.name : "unknown";
         console.error(JSON.stringify({ event: "issue_archive_backfill_failed", error: errorType }));
+        throw error;
+      }));
+      return;
+    }
+    if (event.cron === BRIEFING_REFRESH_CRON) {
+      // Same defense in depth as the backfill trigger: the cron is never
+      // registered and this flag is never set in wrangler.jsonc, so an approved
+      // window must pass `--var PRISM_BRIEFING_REFRESH_LOCAL:1` explicitly.
+      if (env.PRISM_BRIEFING_REFRESH_LOCAL !== "1") {
+        console.info(JSON.stringify({ event: "briefing_refresh_skipped", reason: "refresh_flag_absent" }));
+        return;
+      }
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      ctx.waitUntil(refreshFrozenBriefings(env, nowSeconds).then(result => {
+        console.info(JSON.stringify({
+          event: "briefing_refresh_run", status: "ok", generated: result.generated,
+          cost_micros: result.costMicros, rows: result.rows.length,
+        }));
+      }).catch(error => {
+        const errorType = error instanceof Error ? error.name : "unknown";
+        console.error(JSON.stringify({ event: "briefing_refresh_failed", error: errorType }));
         throw error;
       }));
       return;
