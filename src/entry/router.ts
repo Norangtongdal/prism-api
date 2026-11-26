@@ -10,7 +10,7 @@ import { charCount, emailPattern, validCategory, validDeviceKey, validNickname }
 import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
 import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
-import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, setCommentHidden, setTeamIssueStatus, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
+import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, scheduleTeamBriefingRegeneration, setCommentHidden, setTeamIssueStatus, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
 import { dashboard, deleteNotice, getAdminUser, isUserSuspended, listAdminNotices, listAdminReports, listAdminUsers, listAuditLog, listCrawledIssues, listNotices, mutateNotice, resolveReport, scheduleBriefingRegeneration, setCrawledIssueState, setUserSuspended, validateNotice } from "../adapters/admin-extended";
 import { aiThoughtDraft, aiThoughtNext } from "../adapters/thought-ai";
 import { validateThoughtDraftRequest, validateThoughtNextRequest } from "../core/thought-flow";
@@ -82,7 +82,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (/^\/admin\/api\/crawled-issues\/\d+\/(hide|unhide|pin|unpin|regenerate-briefing)$/.test(path)) return method === "POST";
   if (path === "/admin/api/notices") return ["GET","POST"].includes(method);
   if (/^\/admin\/api\/notices\/\d+$/.test(path)) return ["PUT","DELETE"].includes(method);
-  if (/^\/admin\/api\/issues\/\d+\/(publish|unpublish)$/.test(path)) return method === "POST";
+  if (/^\/admin\/api\/issues\/\d+\/(publish|unpublish|regenerate-briefing)$/.test(path)) return method === "POST";
   if (/^\/admin\/api\/issues\/\d+$/.test(path)) return ["GET", "PUT", "DELETE"].includes(method);
   if (/^\/admin\/api\/comments\/\d+\/(hide|unhide)$/.test(path)) return method === "POST";
   if (/^\/admin\/api\/comments\/\d+$/.test(path)) return method === "DELETE";
@@ -819,9 +819,14 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
     if (!await updateTeamIssue(env.DB, id, input)) return reply(request, env, 404, { error: "not_found" });
     return reply(request, env, 200, { item: await getTeamIssue(env.DB, id) });
   }
-  const teamStatusMatch = path.match(/^\/admin\/api\/issues\/(\d+)\/(publish|unpublish)$/);
+  const teamStatusMatch = path.match(/^\/admin\/api\/issues\/(\d+)\/(publish|unpublish|regenerate-briefing)$/);
   if (teamStatusMatch) {
     const id = Number(teamStatusMatch[1]);
+    if (teamStatusMatch[2] === "regenerate-briefing") {
+      return await scheduleTeamBriefingRegeneration(env.DB,id)
+        ? reply(request,env,200,{status:"ok",action:"regenerate-briefing"})
+        : reply(request,env,404,{error:"not_found"});
+    }
     const status = teamStatusMatch[2] === "publish" ? "published" : "draft";
     return await setTeamIssueStatus(env.DB,id,status) ? reply(request,env,200,{status}) : reply(request,env,404,{error:"not_found"});
   }

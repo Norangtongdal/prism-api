@@ -395,10 +395,15 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
     published_at: source.published_at, summary: null, ai_generated: false,
     summary_model: null, attribution: source.attribution,
   }));
+  // The scheduled AI stage caches a briefing for published team issues. Reuse
+  // it only when it still validates against the team issue's current source
+  // article IDs and its empty related-candidate set; otherwise fall back to the
+  // deterministic briefing built from the admin-written summary and body.
+  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, team.sources.map(source => source.article_id), []);
   return {
     id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
     summary: team.summary, ai_generated: false, summary_model: null, comment_count: count?.count ?? 0,
-    recommendation_interest: null, articles, briefing: {
+    recommendation_interest: null, articles, briefing: cachedBriefing ?? {
       body: team.body.split(/\n+/u).map(line => line.trim()).filter(Boolean),
       unconfirmed: [],
       perspectives: team.thought_chips.important.map(keyword => ({

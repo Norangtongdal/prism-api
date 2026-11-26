@@ -33,8 +33,14 @@ export const SUMMARY_BACKOFF_MAX_ATTEMPTS = 5;
 export const SUMMARY_BACKOFF_COOLDOWN_SECONDS = 86_400;
 const SUMMARY_BACKOFF_KIND_ARTICLE = "article";
 const SUMMARY_BACKOFF_KIND_ISSUE = "issue";
+const SUMMARY_BACKOFF_KIND_TEAM_ISSUE = "team_issue";
 const SUMMARY_BACKOFF_KIND_CHANGE_NOTE = "change_note";
 const MAX_CHANGE_NOTES_PER_RUN = 2;
+// Team issues are admin-created and few, so the per-run cap is deliberately
+// smaller than the crawler issue cap. They are not subject to the crawler
+// recency window: a published team issue without a briefing stays eligible
+// until it is generated or its backoff cooldown suppresses it.
+const MAX_TEAM_BRIEFINGS_PER_RUN = 2;
 // Source titles per update group fed to the change-note prompt (kept small on purpose).
 const CHANGE_NOTE_SOURCES_PER_GROUP = 4;
 
@@ -52,6 +58,8 @@ type Target = { id: number; body: string };
 type IssueSource = { id: number; title: string; provider: string; body: string };
 type IssueCandidate = Article;
 type IssueTarget = { id: number; generation_id: string; cluster_key: string; title: string; category: string; archived: boolean; sources: IssueSource[]; related: IssueCandidate[] };
+type TeamBriefingSource = { id: number; title: string; provider: string };
+type TeamBriefingTarget = { id: number; title: string; category: string; summary: string; body: string; sources: TeamBriefingSource[] };
 
 export async function reserveSummaryBudget(db: D1Database, month: string, nowSeconds: number, capMicros: number): Promise<Reservation | null> {
   await db.prepare("INSERT OR IGNORE INTO summary_budget(month) VALUES(?)").bind(month).run();
@@ -164,6 +172,81 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
     const rows = await db.prepare(selectBase(false)).bind(since, since, MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
     return await Promise.all(rows.results.map(hydrate));
   }
+}
+
+// Published team issues reuse the crawler briefing path: same prompt/schema,
+// same monthly reservation ledger, same backoff table. The only differences are
+// the target table, the admin-written summary/body as extra prompt context, and
+// the empty related-candidate set (team issues have no crawl pool). The select
+// degrades to an empty list until migration 0027 adds `briefing_data`, so the
+// cron keeps running between deploy and migration application.
+async function teamIssueTargets(db: D1Database, nowSeconds: number): Promise<TeamBriefingTarget[]> {
+  const backoff = `NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_TEAM_ISSUE}' AND b.target_id=team_issues.id
+    AND b.attempts>=${SUMMARY_BACKOFF_MAX_ATTEMPTS} AND b.last_attempt>${nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS})`;
+  try {
+    const rows = await db.prepare(`SELECT id,title,category,summary,body FROM team_issues
+      WHERE status='published' AND briefing_data IS NULL AND ${backoff}
+      ORDER BY updated_at DESC,id DESC LIMIT ?`).bind(MAX_TEAM_BRIEFINGS_PER_RUN)
+      .all<Omit<TeamBriefingTarget, "sources">>();
+    return await Promise.all(rows.results.map(async row => {
+      const sources = await db.prepare(`SELECT article_id id,title,provider FROM team_issue_sources
+        WHERE issue_id=? ORDER BY position LIMIT 8`).bind(row.id).all<TeamBriefingSource>();
+      return { ...row, sources: sources.results };
+    }));
+  } catch {
+    console.warn(JSON.stringify({ event: "team_briefing_unavailable", reason: "migration_0027_pending" }));
+    return [];
+  }
+}
+
+async function generateTeamIssueBriefing(env: Env, target: TeamBriefingTarget, month: string, nowSeconds: number, capMicros: number): Promise<"generated" | "skipped" | "budget_cap"> {
+  const reservation = await reserveSummaryBudget(env.DB, month, nowSeconds, capMicros);
+  if (!reservation) {
+    console.warn(JSON.stringify({ event: "summary_budget_cap", kind: "team_issue" }));
+    return "budget_cap";
+  }
+  const input = JSON.stringify({
+    issue: { id: target.id, title: target.title, category: target.category },
+    team_summary: target.summary,
+    team_body: target.body,
+    sources: target.sources,
+    related_candidates: [],
+  });
+  let generated: Awaited<ReturnType<typeof generateIssueBriefingAI>>;
+  try {
+    generated = await generateIssueBriefingAI(env, input, target.sources.map(source => source.id), [], reservation.amount);
+  } catch {
+    await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_TEAM_ISSUE, target.id, nowSeconds);
+    await settleSummaryBudget(env.DB, reservation, null);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "team_issue", issue_id: target.id, reason: "provider_failure" }));
+    return "skipped";
+  }
+  if (!generated.ok) {
+    await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_TEAM_ISSUE, target.id, nowSeconds);
+    await settleSummaryBudget(env.DB, reservation, settleCharge(generated));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "team_issue", issue_id: target.id, reason: generated.kind, stage_reason: generated.stageReason ?? null, billing: generated.billing }));
+    return "skipped";
+  }
+  if (generated.costMicros > reservation.amount) {
+    await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_TEAM_ISSUE, target.id, nowSeconds);
+    await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "team_issue", issue_id: target.id, reason: "provider_cost_exceeded_reservation" }));
+    return "skipped";
+  }
+  const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
+    perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: [],
+    question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
+    applies_to: generated.output.applies_to, thought_start: generated.output.thought_start };
+  const result = await env.DB.prepare(`UPDATE team_issues SET briefing_data=?,briefing_model=?
+    WHERE id=? AND status='published' AND briefing_data IS NULL`)
+    .bind(JSON.stringify(briefing), generated.model, target.id).run();
+  await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+  if (!result.meta.changes) {
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "team_issue", issue_id: target.id, reason: "stale_target" }));
+    return "skipped";
+  }
+  await clearSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_TEAM_ISSUE, target.id);
+  return "generated";
 }
 
 async function generateArticleSummary(env: Env, target: Target, month: string, nowSeconds: number, capMicros: number): Promise<"generated" | "skipped" | "budget_cap"> {
@@ -377,6 +460,11 @@ export async function generatePendingSummaries(env: Env, nowSeconds: number): Pr
   }
   for (const item of await issueTargets(env.DB, nowSeconds)) {
     const result = await generateIssueBriefing(env, item, month, nowSeconds, capMicros);
+    if (result === "generated") metrics.generated += 1;
+    else metrics.skipped += 1;
+  }
+  for (const item of await teamIssueTargets(env.DB, nowSeconds)) {
+    const result = await generateTeamIssueBriefing(env, item, month, nowSeconds, capMicros);
     if (result === "generated") metrics.generated += 1;
     else metrics.skipped += 1;
   }
