@@ -139,23 +139,19 @@ describe("OpenRouter adapter", () => {
       expect(request.messages[0].content).toContain("two paragraphs that tell the story");
       expect(request.messages[0].content).toContain("how far it has spread or who is being affected");
       expect(request.messages[0].content).toContain("the second says what response is under way now");
-      expect(request.messages[0].content).toContain("a short noun phrase naming one group of people affected by this issue");
-      expect(request.messages[0].content).toContain("from their own standpoint");
-      expect(request.messages[0].content).toContain("not '제안 관세율'");
       expect(request.messages[0].content).toContain("illustrative and must never be copied");
       expect(request.messages[0].content).toContain("must leave the answer genuinely open");
       expect(request.messages[0].content).toContain("say that a response is not confirmed in the available material");
       expect(request.messages[0].content).not.toContain("no response has been announced. ");
       expect(request.messages[0].content).not.toContain("typical 20s resident of South Korea");
-      expect(request.messages[0].content).toContain("Never assume the reader belongs to a group");
-      expect(request.messages[0].content).toContain("Omit the chip rather than using a private body quotation");
+      expect(request.messages[0].content).toContain("Stakeholder generation is a separate public-only task");
       const schema = request.response_format.json_schema.schema;
       expect(schema.required).toEqual(expect.arrayContaining([
         "summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs",
-        "question", "facts", "impacts", "applies_to", "thought_start",
+        "question", "facts", "impacts", "impact_evidence", "applies_to", "thought_start",
       ]));
       expect(schema.properties.facts).toMatchObject({ minItems: 2, maxItems: 2 });
-      expect(schema.properties.impacts).toMatchObject({ minItems: 0, maxItems: 4 });
+      expect(schema.properties.impacts).toMatchObject({ minItems: 0, maxItems: 0 });
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용이에요."], unconfirmed: [], perspectives: [], concerns: [], related_refs: [],
         question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
@@ -169,7 +165,7 @@ describe("OpenRouter adapter", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const result = await generateIssueBriefingAI(config, "{}", [42], [], 20_000);
-    expect(result).toMatchObject({ ok: true, output: { question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."] } });
+    expect(result).toMatchObject({ ok: true, output: { question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."], impacts: [], impact_evidence: [] } });
   });
 
   it("rejects oversized Briefing JSON instead of cutting the JSON at a byte boundary", async () => {

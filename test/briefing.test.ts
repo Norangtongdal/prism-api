@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseCachedBriefing, validateBriefingDraft } from "../src/core/briefing";
+import { IMPACT_UNKNOWN, parseCachedBriefing, validateBriefingDraft } from "../src/core/briefing";
+import manifest from "../scripts/briefing-patches/2026-11-26.manifest.json";
 
 const valid = {
   summary: "중립 요약입니다.",
@@ -137,7 +138,7 @@ describe("structured Briefing validation", () => {
       question: valid.question, facts: valid.facts, impacts: valid.impacts, applies_to: valid.applies_to, thought_start: valid.thought_start,
     };
     expect(parseCachedBriefing(JSON.stringify(withScreenFields), [10], [11])).toMatchObject({
-      question: valid.question, facts: valid.facts, impacts: null, sourced_groups: [], applies_to: "개인에게 미칠 구체적인 영향은 아직 확인되지 않았어요.", thought_start: valid.thought_start,
+      question: valid.question, facts: valid.facts, impacts: null, impact_evidence: [], applies_to: "개인에게 미칠 구체적인 영향은 아직 확인되지 않았어요.", thought_start: valid.thought_start,
     });
     expect(parseCachedBriefing(JSON.stringify({ ...withScreenFields, facts: ["하나만 있어요."] }), [10], [11])).toMatchObject({facts:["하나만 있어요."], body:valid.body});
     expect(parseCachedBriefing(JSON.stringify({ ...legacy, concerns: ["상권 영향"] }), [10], [11])).toMatchObject({ concerns: ["상권 영향"] });
@@ -157,6 +158,39 @@ describe("structured Briefing validation", () => {
       applies_to: valid.applies_to, thought_start: valid.thought_start,
     };
     const source = { id: 10, title: "제안 관세율, 관세율이 달라질 수 있어요." };
-    expect(parseCachedBriefing(JSON.stringify(older), [10], [11], undefined, [source])).toMatchObject({ question: older.question, facts: older.facts, impacts: null, sourced_groups: [] });
+    expect(parseCachedBriefing(JSON.stringify(older), [10], [11], undefined, [source])).toMatchObject({ question: older.question, facts: older.facts, impacts: null, impact_evidence: [] });
+  });
+
+  it("recognizes the reviewed edition only for the original issue, source set and exact impact rows", () => {
+    const target = manifest.targets.find(t => t.issue_id === 8187)!;
+    const sources = target.sources.map(s => ({id:s.article_id,title:s.title,provider:s.provider}));
+    const cached = {body:valid.body, impacts:target.after.impacts, applies_to:valid.applies_to};
+    const project = (raw: unknown, id = target.issue_id, members = sources) =>
+      parseCachedBriefing(JSON.stringify(raw), members.map(s => s.id), [], undefined, members, {id,title:target.title});
+    const result = project(cached)!;
+    expect(result.impacts).toEqual(target.after.impacts);
+    expect(result.impact_evidence).toHaveLength(4);
+    expect(result.impact_evidence?.every(e => e.kind === "editorial" && e.source_refs.length === sources.length && !e.change_refs.length)).toBe(true);
+    expect(result.applies_to).not.toContain("20대");
+    expect(project(cached, 8188)?.impacts).toBeNull();
+    expect(project(cached, 8187, sources.slice(1))?.impacts).toBeNull();
+    expect(project(cached, 8187, sources.map(s => ({...s,title:"다른 제목"})))?.impacts).toBeNull();
+    expect(project({...cached,impact_evidence:result.impact_evidence,
+      impacts:cached.impacts.map((r,i) => i ? r : {...r,worry:"다른 설명이에요."})}))
+      .toMatchObject({body:valid.body,impacts:null,impact_evidence:[]});
+  });
+
+  it("uses explicit beneficiary context and complete role-specific public summary statements for an unmarked legacy row", () => {
+    const role = "돌봄을 맡은 가족";
+    const change = "올해부터 돌봄을 맡은 가족도 온라인으로 신청할 수 있어요.";
+    const worry = "접수가 몰리면 돌봄을 맡은 가족의 대기 시간이 길어질 수 있어요.";
+    const source = {id:10,title:"시청, 접수 방식 변경",summary:`이번 지원 대상자는 ${role}이에요. ${change} ${worry}`};
+    const cache = { body:valid.body, impacts:[{situation:role,change,worry,unknown:"수입이 늘어날 거예요."}] };
+    expect(parseCachedBriefing(JSON.stringify(cache),[10],[],undefined,[source])).toMatchObject({
+      impacts:[{situation:role,change,worry,unknown:IMPACT_UNKNOWN.unknown}],
+      impact_evidence:[{kind:"source_attributed",change_refs:[10],worry_refs:[10],unknown_refs:[]}],
+    });
+    expect(parseCachedBriefing(JSON.stringify(cache),[10],[],undefined,[{...source,summary:"다른 내용이에요."}]))
+      .toMatchObject({body:valid.body,impacts:null});
   });
 });

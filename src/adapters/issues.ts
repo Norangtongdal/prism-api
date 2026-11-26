@@ -416,7 +416,7 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
   // it only when it still validates against the team issue's current source
   // article IDs and its empty related-candidate set; otherwise fall back to the
   // deterministic briefing built from the admin-written summary and body.
-  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, articles.map(source => source.id), [], undefined, articles);
+  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, articles.map(source => source.id), [], undefined, articles, team);
   return {
     id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
     summary: team.summary, ai_generated: false, summary_model: null, comment_count: count?.count ?? 0,
@@ -479,7 +479,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
     });
   }
   for (const issue of issues.values()) {
-    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? [], [issue.title, ...issue.articles.map(article => article.title)], issue.articles);
+    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? [], [issue.title, ...issue.articles.map(article => article.title)], issue.articles, issue);
     issue.updates = updateHistory(fetchedByIssue.get(issue.id) ?? []);
     issue.image_url = earliestImage(imagesByIssue.get(issue.id) ?? []);
   }

@@ -1,4 +1,5 @@
-import type { Article, BriefingData as StoredBriefingData, BriefingImpact, BriefingPerspective, BriefingThoughtStart } from "../types";
+import type { Article, BriefingData as StoredBriefingData, BriefingImpact, BriefingPerspective, BriefingThoughtStart, ImpactEvidence } from "../types";
+import { reviewedImpactEvidence } from "./reviewed-impact";
 import { hasRelatedTitle } from "./related";
 
 export type BriefingPerspectiveDraft = {
@@ -21,7 +22,15 @@ export type BriefingDraft = {
   thought_start: BriefingThoughtStart;
   facts: [string, string];
   impacts: BriefingImpact[];
+  impact_evidence?: DraftImpactEvidence[];
   applies_to: string;
+};
+
+export type DraftImpactEvidence = {
+  situation: string; role_ref: number;
+  change_ref: number | null; worry_ref: number | null; unknown_ref: number | null;
+  role_anchor?: string;
+  change_anchor?: string | null; worry_anchor?: string | null; unknown_anchor?: string | null;
 };
 
 export type BriefingData = Omit<BriefingDraft, "summary" | "related_refs"> & {
@@ -30,6 +39,12 @@ export type BriefingData = Omit<BriefingDraft, "summary" | "related_refs"> & {
 };
 
 export const PERSONAL_IMPACT_UNKNOWN = "개인에게 미칠 구체적인 영향은 아직 확인되지 않았어요.";
+export const IMPACT_UNKNOWN = {
+  change: "어떤 변화가 있을지는 자료에서 확인되지 않았어요.",
+  worry: "구체적인 우려는 자료에서 확인되지 않았어요.",
+  unknown: "추가로 정해진 내용은 자료에서 확인되지 않았어요.",
+} as const;
+const noteFields = ["change", "worry", "unknown"] as const;
 
 function text(value: unknown, max: number): value is string {
   return typeof value === "string" && value.trim().length > 0 && Array.from(value).length <= max;
@@ -126,7 +141,7 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   };
   if (!value || typeof value !== "object" || Array.isArray(value)) return fail("object_shape");
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).sort().join(",") !== "applies_to,body,concerns,facts,impacts,perspectives,question,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
+  if (Object.keys(raw).filter(k => k !== "impact_evidence").sort().join(",") !== "applies_to,body,concerns,facts,impacts,perspectives,question,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
   if (!text(raw.summary, 1000)) return fail("summary");
   const sectionFailure = briefingSectionFailure(raw, 0);
   if (sectionFailure) return fail(sectionFailure);
@@ -144,6 +159,17 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   if (!Array.isArray(raw.perspectives) || raw.perspectives.length > 8) return fail("perspectives_count");
   if (!Array.isArray(raw.concerns) || raw.concerns.length > 4 || !raw.concerns.every(item => text(item, CONCERN_MAX_CHARS))) return fail("concerns_count");
   const sources = new Set(sourceIds);
+  const evidence: DraftImpactEvidence[] = [];
+  if (raw.impact_evidence !== undefined) {
+    if (!Array.isArray(raw.impact_evidence) || raw.impact_evidence.length > 4) return fail("source_ref");
+    for (const row of raw.impact_evidence) {
+      if (!row || !impacts.some(i => i.situation === row.situation) || evidence.some(i => i.situation === row.situation)
+        || !sources.has(row.role_ref) || !noteFields.every(f => row[`${f}_ref`] === null || sources.has(row[`${f}_ref`]))
+        || !noteFields.every(f => row[`${f}_anchor`] == null || text(row[`${f}_anchor`], 1000))) return fail("source_ref");
+      evidence.push({ situation: row.situation, role_ref: row.role_ref, change_ref: row.change_ref,
+        worry_ref: row.worry_ref, unknown_ref: row.unknown_ref });
+    }
+  }
   const perspectives: BriefingPerspectiveDraft[] = [];
   for (const item of raw.perspectives) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return fail("perspective_shape");
@@ -168,11 +194,11 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
     concerns: [...new Set((raw.concerns as string[]).map(item => item.trim()))], related_refs: related as number[],
     question: (raw.question as string).trim(), thought_start: normalizeThoughtStart(raw.thought_start),
     facts: (raw.facts as string[]).map(item => item.trim()) as [string, string],
-    impacts, applies_to: raw.applies_to.trim(),
+    impacts, impact_evidence: evidence, applies_to: raw.applies_to.trim(),
   };
 }
 
-type PublicSource = Pick<Article, "id" | "title">;
+type PublicSource = Pick<Article, "id" | "title"> & Partial<Pick<Article, "summary" | "provider">>;
 
 // A quote is attributable, not independently fact-checked. Never reconstruct a
 // sentence from substrings: qualifiers or negation can reverse its meaning.
@@ -180,26 +206,61 @@ export function attributedPersonalImpact(value: unknown, sources: PublicSource[]
   return sources.find(source => text(value, 480) && source.title === value);
 }
 
-export function sourcedGroups(impacts: Pick<BriefingImpact, "situation" | "change">[], appliesTo: unknown, sources: PublicSource[]) {
-  return impacts.flatMap(({ situation, change }) => {
-    // Positive, conservative person labels only. Unknown labels may be topics;
-    // even a verbatim headline about a tariff rate does not make it a person.
-    if (!/(?:^|\s)(?:이용자|운영자|근로자|운전자|직장인|상인|주민|학생|대학생|수험생|어린이|선수|농가|공무원|사람|노동자|소비자|가입자|환자|보호자|거주자)$/u.test(situation)) return [];
-    const source = sources.find(({ title }) =>
-      title === `${situation}, ${change}` ||
-      (title === change || title === appliesTo) && title.startsWith(situation)
-        && /^(?:은|는|이|가|에게|의|도|,)\s/u.test(title.slice(situation.length)));
-    return source ? [{ situation, explanation: source.title, source_ref: source.id }] : [];
-  });
+function publicStatements(source: PublicSource): string[] {
+  return [source.title, ...(source.summary ?? "").split(/(?<=[.!?。！？])\s+|\n/u)].map(s => s.trim()).filter(Boolean);
 }
 
-export function parseCachedBriefing(value: unknown, sourceIds: number[], relatedIds: number[], titles?: string[], sources: PublicSource[] = []): StoredBriefingData | null {
+// Legacy rows have no model attribution contract. Accept only an explicitly
+// identified beneficiary in the public text, and only whole, attributable
+// role-specific statements. This is not a vocabulary of permissible roles.
+function legacyRefs(row: BriefingImpact, sources: PublicSource[]): ImpactEvidence | null {
+  const statements = sources.map(s => ({id:s.id, lines:publicStatements(s)}));
+  const role = statements.filter(s => s.lines.some(line =>
+    ["지원 대상자는 ", "신청 대상자는 ", "영향을 받는 사람은 "].some(intro =>
+      line.includes(intro + row.situation) && /^(?:입니다|이에요|예요|으로|로|[.,]|$)/u.test(line.split(intro + row.situation)[1] ?? ""))));
+  if (!role.length) return null;
+  const refs = (note: string) => role.filter(s => s.lines.some(line =>
+    line === note && line.includes(row.situation))).map(s => s.id);
+  return { situation:row.situation, kind:"source_attributed", source_refs:role.map(s => s.id),
+    change_refs:refs(row.change), worry_refs:refs(row.worry), unknown_refs:refs(row.unknown) };
+}
+
+function projectImpactRows(rows: BriefingImpact[], stored: unknown, sources: PublicSource[]) {
+  const allowed = new Set(sources.map(s => s.id));
+  const impacts: BriefingImpact[] = [], evidence: ImpactEvidence[] = [];
+  const validRefs = (ids: unknown): ids is number[] => Array.isArray(ids) && ids.every(id => allowed.has(id));
+  const stillPublic = (ids: number[], anchor: unknown) => typeof anchor === "string" && ids.every(id =>
+    sources.some(source => source.id === id && publicStatements(source).includes(anchor)));
+  for (const row of rows) {
+    if (impacts.some(i => i.situation === row.situation)) continue;
+    const generated = Array.isArray(stored);
+    const markers = generated ? stored.filter(e => e?.kind === "source_attributed" && e.situation === row.situation) : [];
+    if (generated && markers.length !== 1) continue;
+    const refs = generated ? markers[0] : legacyRefs(row, sources);
+    if (!refs || !validRefs(refs.source_refs) || !refs.source_refs.length) continue;
+    if (generated && (!stillPublic(refs.source_refs, refs.anchors?.role) || !refs.anchors.role.includes(row.situation))) continue;
+    const ev: ImpactEvidence = { situation:row.situation, kind:"source_attributed", source_refs:[...new Set<number>(refs.source_refs)],
+      change_refs:[], worry_refs:[], unknown_refs:[] };
+    const result = { ...row };
+    for (const f of noteFields) {
+      const ids = refs[`${f}_refs`];
+      if (validRefs(ids) && ids.length && text(row[f], 480) && (!generated || stillPublic(ids, refs.anchors?.[f]))) {
+        ev[`${f}_refs`] = [...new Set(ids)];
+      }
+      else result[f] = IMPACT_UNKNOWN[f];
+    }
+    if (noteFields.some(f => ev[`${f}_refs`].length)) { impacts.push(result); evidence.push(ev); }
+  }
+  return { impacts, evidence };
+}
+
+export function parseCachedBriefing(value: unknown, sourceIds: number[], relatedIds: number[], titles?: string[], sources: PublicSource[] = [], issue?: { id: number; title: string }): StoredBriefingData | null {
   if (typeof value !== "string" || value.length > 64_000) return null;
   try {
     const raw: unknown = JSON.parse(value);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const data = raw as Record<string, unknown>;
-    const allowedKeys = new Set(["body", "concerns", "perspectives", "related", "unconfirmed", "question", "facts", "impacts", "applies_to", "thought_start", "input_source_ids"]);
+    const allowedKeys = new Set(["body", "concerns", "perspectives", "related", "unconfirmed", "question", "facts", "impacts", "impact_evidence", "applies_to", "thought_start", "input_source_ids"]);
     if (Object.keys(data).some(key => !allowedKeys.has(key))) return null;
     const body = Array.isArray(data.body) ? data.body.slice(0, 8).filter(item => text(item, 600) && sentences(item) >= 1 && sentences(item) <= 2) : [];
     const allowedSources = new Set(sourceIds);
@@ -213,15 +274,17 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     const facts = Array.isArray(data.facts) ? data.facts.slice(0, 2).filter(item => haeyoParagraph(item, 300)) : null;
     const impacts = Array.isArray(data.impacts) ? data.impacts.slice(0, 4).filter(cachedImpact) : null;
     const publicSources = sources.filter(source => allowedSources.has(source.id));
-    const groups = sourcedGroups(impacts ?? [], data.applies_to, publicSources);
+    const reviewed = reviewedImpactEvidence(issue, publicSources, data.impacts);
+    const projected = reviewed ? { impacts: data.impacts as BriefingImpact[], evidence: reviewed }
+      : projectImpactRows(impacts ?? [], data.impact_evidence, publicSources);
     const attributed = attributedPersonalImpact(data.applies_to, publicSources);
-    if (!body.length && !perspectives.length && !question && !facts?.length && !groups.length && !attributed) return null;
+    if (!body.length && !perspectives.length && !question && !facts?.length && !projected.impacts.length && !attributed) return null;
     return {
       body, unconfirmed: Array.isArray(data.unconfirmed) ? data.unconfirmed.slice(0, 10).filter(item => text(item, 240)) : [],
       perspectives, input_source_ids: Array.isArray(data.input_source_ids) ? [...new Set(data.input_source_ids.filter(id => allowedSources.has(id)))] : null,
       related: related.filter((item, index) => related.findIndex(article => article.id === item.id) === index && allowedRelated.has(item.id) && !allowedSources.has(item.id) && (!titles || hasRelatedTitle(item.title, titles))),
       concerns: Array.isArray(data.concerns) ? data.concerns.slice(0, 4).filter(item => text(item, CONCERN_MAX_CHARS)) : [],
-      question, facts, impacts: null, sourced_groups: groups,
+      question, facts, impacts: projected.impacts.length ? projected.impacts : null, impact_evidence: projected.evidence,
       applies_to: attributed?.title ?? (data.applies_to == null && !impacts?.length ? null : PERSONAL_IMPACT_UNKNOWN),
       applies_to_source_ref: attributed?.id ?? null,
       thought_start: validThoughtStart(data.thought_start) ? normalizeThoughtStart(data.thought_start) : null,
@@ -245,12 +308,11 @@ function normalizeThoughtStart(value: unknown): BriefingThoughtStart {
   return { question: item.question.trim(), issues: item.issues.map(issue => issue.trim()) };
 }
 
-function cachedImpact(value: unknown): value is Pick<BriefingImpact, "situation" | "change"> {
+function cachedImpact(value: unknown): value is BriefingImpact {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
-  // Worry/unknown are never projected; a missing one cannot invalidate a
-  // separately attributable explanation. Older headlines need not end in 요.
-  return impactLabel(item.situation) && text(item.change, 480);
+  return Object.keys(item).every(k => k === "situation" || noteFields.some(f => f === k))
+    && impactLabel(item.situation) && noteFields.some(f => text(item[f], 480));
 }
 
 function cachedPerspective(value: unknown, sources: Set<number>): value is BriefingPerspective {
