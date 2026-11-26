@@ -112,7 +112,7 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
         : kind === "comment_draft"
           ? { name: "comment_draft", strict: true, schema: { type: "object", properties: { draft: { type: "string", minLength: 1, maxLength: 1000 } }, required: ["draft"], additionalProperties: false } }
         : kind === "issue_change_note"
-          ? { name: "issue_change_note", strict: true, schema: { type: "object", properties: { change_note: { type: "string", maxLength: 240 } }, required: ["change_note"], additionalProperties: false } }
+          ? { name: "issue_change_note", strict: true, schema: { type: "object", properties: { change_note: { type: "string", maxLength: 120 } }, required: ["change_note"], additionalProperties: false } }
         : kind === "issue_briefing"
           ? { name: "issue_briefing", strict: true, schema: { type: "object", properties: {
             summary: { type: "string", minLength: 1, maxLength: 1000 },
@@ -485,14 +485,14 @@ export async function generateThoughtDraftAI(
 
 export type ChangeNoteAIOutput = { change_note: string };
 
-// A change note is one short Korean sentence. Blank or over-long output is rejected so an
-// empty or runaway generation is never stored.
+// Empty means the marker has no meaningful update to state; the caller settles
+// that outcome without exposing empty text. Over-long output remains invalid.
 export function validateChangeNoteDraft(value: unknown): ChangeNoteAIOutput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const note = (value as { change_note?: unknown }).change_note;
   if (typeof note !== "string") return null;
   const text = note.replace(/\s+/gu, " ").trim();
-  return text.length >= 1 && text.length <= 120 ? { change_note: text } : null;
+  return Array.from(text).length <= 120 ? { change_note: text } : null;
 }
 
 export async function generateIssueChangeNoteAI(env: Env, input: string, maxCostMicros: number): Promise<{ ok: true; output: ChangeNoteAIOutput; model: string; costMicros: number } | ProviderFailureResult> {
