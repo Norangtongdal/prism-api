@@ -21,7 +21,6 @@ export type BriefingDraft = {
   thought_start: BriefingThoughtStart;
   facts: [string, string];
   impacts: [BriefingImpact, BriefingImpact, BriefingImpact] | [BriefingImpact, BriefingImpact, BriefingImpact, BriefingImpact];
-  applies_to: string;
 };
 
 export type BriefingData = Omit<BriefingDraft, "summary" | "related_refs"> & {
@@ -57,7 +56,7 @@ export type BriefingSectionCheck = "question" | "facts" | "impacts_count" | "imp
 
 export type BriefingValidationCheck = BriefingSectionCheck | "object_shape" | "required_fields" | "summary" | "body_count" | "body_text" | "body_sentence_count"
   | "unconfirmed" | "perspectives_count" | "concerns_count" | "perspective_shape" | "perspective_text" | "source_ref" | "related_refs"
-  | "thought_start" | "applies_to";
+  | "thought_start";
 
 function haeyoSentence(value: unknown, max: number): value is string {
   return text(value, max) && sentences(value) === 1 && /요[.!?]$/u.test(value.trim());
@@ -123,7 +122,7 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   };
   if (!value || typeof value !== "object" || Array.isArray(value)) return fail("object_shape");
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).sort().join(",") !== "applies_to,body,concerns,facts,impacts,perspectives,question,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
+  if (Object.keys(raw).sort().join(",") !== "body,concerns,facts,impacts,perspectives,question,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
   if (!text(raw.summary, 1000)) return fail("summary");
   const sectionFailure = briefingSectionFailure(raw);
   if (sectionFailure) return fail(sectionFailure);
@@ -132,8 +131,6 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
     situation: (impact.situation as string).trim(), change: (impact.change as string).trim(),
     worry: (impact.worry as string).trim(), unknown: (impact.unknown as string).trim(),
   }));
-  if (!text(raw.applies_to, 480) || sentences(raw.applies_to) < 1 || sentences(raw.applies_to) > 2
-    || !/요[.!?]$/u.test(raw.applies_to.trim())) return fail("applies_to");
   if (!Array.isArray(raw.body) || raw.body.length < 1 || raw.body.length > 8) return fail("body_count");
   if (!raw.body.every(item => text(item, 600))) return fail("body_text");
   if (!raw.body.every(item => sentences(item as string) >= 1 && sentences(item as string) <= 2)) return fail("body_sentence_count");
@@ -165,7 +162,7 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
     concerns: [...new Set((raw.concerns as string[]).map(item => item.trim()))], related_refs: related as number[],
     question: (raw.question as string).trim(), thought_start: normalizeThoughtStart(raw.thought_start),
     facts: (raw.facts as string[]).map(item => item.trim()) as [string, string],
-    impacts: impacts as BriefingDraft["impacts"], applies_to: raw.applies_to.trim(),
+    impacts: impacts as BriefingDraft["impacts"],
   };
 }
 
@@ -208,17 +205,15 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
       && (data.question.match(/\?/gu) ?? []).length === 1 && data.question.trim().endsWith("요?") ? data.question : null;
     const facts = Array.isArray(data.facts) ? data.facts.slice(0, 2).filter(item => haeyoParagraph(item, 300)) : null;
     const impacts = Array.isArray(data.impacts) ? data.impacts.slice(0, 4).filter(cachedImpact) : [];
-    const applies_to = text(data.applies_to, 480) && sentences(data.applies_to) >= 1 && sentences(data.applies_to) <= 2
-      && /요[.!?]$/u.test(data.applies_to.trim()) ? data.applies_to : null;
     const unconfirmed = Array.isArray(data.unconfirmed) ? data.unconfirmed.slice(0, 10).filter(item => text(item, 240)) : [];
     const concerns = Array.isArray(data.concerns) ? data.concerns.slice(0, 4).filter(item => text(item, CONCERN_MAX_CHARS)) : [];
     const thought_start = validThoughtStart(data.thought_start) ? normalizeThoughtStart(data.thought_start) : null;
-    if (!body.length && !perspectives.length && !question && !facts?.length && !impacts.length && !applies_to) return null;
+    if (!body.length && !perspectives.length && !question && !facts?.length && !impacts.length) return null;
     const members = sources.filter(s => allowedSources.has(s.id));
     const evidence = reviewedImpactEvidence(issue, members, data.impacts) ?? cachedEvidence(data.impact_evidence, impacts, members);
     return {
       body, unconfirmed, perspectives, concerns, related, question, facts,
-      impacts: impacts.length ? impacts : null, applies_to, thought_start,
+      impacts: impacts.length ? impacts : null, thought_start,
       ...(evidence.length ? { impact_evidence: evidence } : {}),
       input_source_ids: Array.isArray(data.input_source_ids) ? [...new Set(data.input_source_ids.filter(id => allowedSources.has(id)))] : null,
     };

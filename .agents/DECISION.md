@@ -1,8 +1,29 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-26
+updated: 2026-11-28
 ---
+## DEC-261128-remove-applies-to-1896 — 이슈 브리핑에서 적용 대상 문장을 제거한다
+
+- **Date**: 2026-11-28
+- **Status**: Active
+
+### Context
+
+[Fact] 사용자가 브리핑의 `applies_to` 생성·조회·UI를 제거하기로 결정했다. 기존 `briefing_data` 캐시는 원격 데이터 변경 없이 호환해야 한다.
+
+### Decision
+
+생성 스키마와 검증, 캐시 쓰기, 공개 응답에서 `applies_to`를 제거한다. 과거 캐시에 해당 키가 있어도 읽기를 거부하지 않고 출력에서는 제외한다. 영향 필드와 다른 브리핑 필드는 유지한다.
+
+### Consequences
+
+기존 D1 행은 수정하지 않아도 되고 새 API 응답에는 해당 키가 포함되지 않는다.
+
+### Alternatives
+
+해당 없음.
+
 
 ## DEC-261126-team-issue-briefing-comments-8f2c — 팀 이슈도 AI 브리핑을 생성하고 댓글을 받는다 (DEC-261123 개정)
 

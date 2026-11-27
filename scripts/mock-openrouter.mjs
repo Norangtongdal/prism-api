@@ -28,7 +28,6 @@ const server = createServer(async (request, response) => {
       { situation: "대학생", change: "자격시험 응시 일정이 바뀔 수 있어요.", worry: "재응시까지 준비 기간이 부족할 수 있어요.", unknown: "일정 변경 여부는 아직 정해지지 않았어요." },
       { situation: "이미 합격한 사람", change: "합격 결과를 다시 확인받을 수 있어요.", worry: "자격 효력이 흔들릴까 걱정돼요.", unknown: "재검증 범위는 아직 정해지지 않았어요." },
     ],
-    applies_to: "대한민국의 20대도 상황에 따라 영향을 받을 수 있어요.",
   };
   else if (name === "comment_draft") output = { draft: "저는 여러 자료를 살펴보는 일이 중요하다고 생각해요." };
   else if (name === "thought_next" || name === "thought_draft") output = thoughtMockOutput(name, requestBody);

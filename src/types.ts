@@ -26,8 +26,6 @@ export type BriefingData = {
   facts?: string[] | null;
   impacts?: BriefingImpact[] | null;
   impact_evidence?: ImpactEvidence[];
-  applies_to?: string | null;
-  applies_to_source_ref?: number | null;
   thought_start: BriefingThoughtStart | null;
 };
 export type HomeIssue = {

@@ -1,10 +1,29 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-26
+updated: 2026-11-28
 ---
 
 # Progress
+
+## 2026-11-28 — 브리핑 적용 대상 문장 제거 (DEC-261128-remove-applies-to-1896)
+
+### Completed
+
+- 생성 프롬프트·스키마·검증·캐시 쓰기·공개 응답에서 `applies_to`를 제거했다.
+- 기존 캐시 키는 무시하며 API 테스트와 타입 검사를 통과했다.
+
+### Blockers
+
+- None
+
+### Notes
+
+- 원격 D1 데이터는 변경하지 않았다.
+
+### Next
+
+- 로컬 커밋 후 앱 변경을 별도로 검증한다.
 
 ## 2026-11-26 — OpenRouter change-note prompt/validator 불일치 수정
 
