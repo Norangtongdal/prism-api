@@ -274,7 +274,7 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     const facts = Array.isArray(data.facts) ? data.facts.slice(0, 2).filter(item => haeyoParagraph(item, 300)) : null;
     const impacts = Array.isArray(data.impacts) ? data.impacts.slice(0, 4).filter(cachedImpact) : null;
     const publicSources = sources.filter(source => allowedSources.has(source.id));
-    const reviewed = reviewedImpactEvidence(issue, publicSources, data.impacts);
+    const reviewed = reviewedImpactEvidence(issue, publicSources, data.impacts, data.facts);
     const projected = reviewed ? { impacts: data.impacts as BriefingImpact[], evidence: reviewed }
       : projectImpactRows(impacts ?? [], data.impact_evidence, publicSources);
     const attributed = attributedPersonalImpact(data.applies_to, publicSources);
