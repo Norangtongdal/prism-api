@@ -99,12 +99,12 @@ describe("Prism sample article seed", () => {
     expect(item).toMatchObject({ id, url: APPROVED[0][0], title: APPROVED[0][2], category: APPROVED[0][1], provider: PROVIDER });
   });
 
-  it("filters two IT-science items without recommending one solely by category", async () => {
+  it("filters two IT-science items and relates them to each other", async () => {
     await applySeed();
     const science = await feed(`?category=${encodeURIComponent("과학·기술")}`);
     expect(science.filter(item => item.provider === PROVIDER).map(item => item.url).sort()).toEqual([APPROVED[3][0], APPROVED[4][0]]);
     const related = await get<{ items: Article[] }>(`/v1/articles/${await sampleId(3)}/perspectives`);
-    expect(related.items).toEqual([]);
+    expect(related.items.map(item => item.url)).toEqual([APPROVED[4][0]]);
   });
 
   it("finds a sample by title search", async () => {

@@ -18,21 +18,6 @@ export type OpinionMapAnalysis = { groups: OpinionMapGroup[]; intersections: Opi
 export const MIN_PUBLIC_COMMENTS = 15;
 export const MIN_GROUP_COMMENTS = 3;
 
-// Quote a whole visible comment, never an excerpt stripped of its qualifier.
-// Only recognize explicit causal constructions; ambiguous comments remain
-// accessible in the drilldown, without a label certifying the author's reason.
-export function expressedReasons(reasons: string[], visibleBodies: string[]): string[] {
-  const quoted = new Set(visibleBodies.map(body => body.trim()));
-  return reasons.filter(reason => {
-    if (!quoted.has(reason) || /아니|아닌|아닙|아님|않|[?？]|\bnot\b|n't\b/iu.test(reason)) return false;
-    const korean = reason.match(/^(.+?)\s*때문에\s+\S/u)
-      ?? reason.match(/^(.+?(?:이|가|을|를|은|는)\s+\S+?)(?:아서|어서|나서|져서|니까)\s+\S/u);
-    const english = reason.match(/\b(?:because(?: of)?|due to)\s+(.+)/iu);
-    const cause = (korean ?? english)?.[1];
-    return !!cause && !/좋|싫|그냥|기분|느낌|\b(?:love|like|hate|nice|great|good|bad|cool|feel)\b/iu.test(cause);
-  });
-}
-
 export function shouldRegenerate(previousCount: number, currentCount: number, analyzedAt: number, now: number): boolean {
   const increase = currentCount - previousCount;
   return increase > 0 && (increase >= Math.ceil(previousCount * 0.2) || increase >= 5) && now - analyzedAt >= 3600;
@@ -61,10 +46,10 @@ export function validateAndNormalizeDraft(value: unknown, commentIds: number[]):
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
     const group = candidate as Record<string, unknown>;
     if (Object.keys(group).sort().join(",") !== "comment_ids,core_claim,name,reasons") return null;
-    if (!shortName(group.name) || !text(group.core_claim, 160) || !Array.isArray(group.reasons) || group.reasons.length > 4) return null;
+    if (!shortName(group.name) || !text(group.core_claim, 160) || !Array.isArray(group.reasons) || group.reasons.length < 1 || group.reasons.length > 4) return null;
     if (!group.reasons.every(reason => text(reason, 120)) || !Array.isArray(group.comment_ids) || group.comment_ids.length < 1) return null;
     const ids = group.comment_ids as unknown[];
-    if (new Set(ids).size !== ids.length || !ids.every(id => Number.isSafeInteger(id) && allowed.has(id as number) && !seen.has(id as number))) return null;
+    if (!ids.every(id => Number.isSafeInteger(id) && allowed.has(id as number) && !seen.has(id as number))) return null;
     ids.forEach(id => seen.add(id as number));
     groups.push({ name: (group.name as string).trim(), core_claim: (group.core_claim as string).trim(), reasons: (group.reasons as string[]).map(reason => reason.trim()), comment_ids: ids as number[] });
   }

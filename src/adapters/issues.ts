@@ -1,6 +1,7 @@
 import { clusterArticles, ISSUE_WINDOW_SECONDS, MAX_CLUSTER_INPUTS, type ClusterInput, type IssueCluster } from "../core/issue-clustering";
 import { assignIssueIds, type ExistingIssueIdentity } from "../core/issue-identities";
 import { parseCachedBriefing } from "../core/briefing";
+import { PUBLIC_ARTICLE_FILTER } from "./db";
 import type { Article, BriefingData } from "../types";
 import { listTeamIssues, getTeamIssue, type TeamIssue } from "./admin";
 
@@ -341,11 +342,11 @@ const ISSUE_POOL_SQL = `WITH active AS (SELECT generation_id FROM issue_generati
 
 const ISSUE_ROW_SQL = `
     (SELECT COUNT(*) FROM comments c WHERE c.issue_id=selected.issue_id AND c.deleted_at IS NULL AND c.admin_hidden_at IS NULL) issue_comment_count,
-    (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=selected.issue_category
-      AND related.body IS NOT NULL AND related.id NOT IN
+    (SELECT json_group_array(candidate.id) FROM (SELECT articles.id FROM articles WHERE articles.category=selected.issue_category
+      AND articles.body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER} AND articles.id NOT IN
         (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM active) AND cluster_key=selected.cluster_key
          UNION SELECT article_id FROM archived_issue_articles WHERE issue_id=selected.issue_id)
-      ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
+      ORDER BY articles.fetched_at DESC,articles.id DESC LIMIT 8) candidate) related_article_ids,
     a.id article_id,a.url,a.title,a.provider,a.category,a.published_at,a.summary article_summary,a.summary_model article_model,
     a.fetched_at article_fetched_at,a.image_url article_image_url
   FROM selected
@@ -416,7 +417,7 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
   // it only when it still validates against the team issue's current source
   // article IDs and its empty related-candidate set; otherwise fall back to the
   // deterministic briefing built from the admin-written summary and body.
-  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, articles.map(source => source.id), [], undefined, articles, team);
+  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, articles.map(source => source.id), [], articles, team);
   return {
     id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
     summary: team.summary, ai_generated: false, summary_model: null, comment_count: count?.count ?? 0,
@@ -479,7 +480,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
     });
   }
   for (const issue of issues.values()) {
-    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? [], [issue.title, ...issue.articles.map(article => article.title)], issue.articles, issue);
+    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? [], issue.articles, issue);
     issue.updates = updateHistory(fetchedByIssue.get(issue.id) ?? []);
     issue.image_url = earliestImage(imagesByIssue.get(issue.id) ?? []);
   }

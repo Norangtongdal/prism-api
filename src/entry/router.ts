@@ -1,6 +1,5 @@
 import type { Article, Env } from "../types";
 import { MIN_PUBLIC_COMMENTS } from "../core/opinion-map";
-import { hasRelatedTitle } from "../core/related";
 import { CATEGORIES } from "../types";
 import { article, articleDetail, records } from "../adapters/db";
 import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues, publicMapIssue } from "../adapters/issues";
@@ -228,7 +227,7 @@ async function commentListResponse(request: Request, env: Env, url: URL, issueId
   const items = await listComments(env.DB, issueId, user, sort, groups, group);
   return reply(request, env, 200, { items: await Promise.all(items.map(async comment => ({
     ...await applyToneFilter(env, comment, toneFilter),
-    replies: group !== null ? [] : await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
+    replies: await Promise.all((await getReplies(env.DB, comment.id, user)).filter(child => group === null || !child.deleted).slice(0, 2)
       .map(child => applyToneFilter(env, child, toneFilter))),
   }))) });
 }
@@ -316,7 +315,7 @@ async function listPerspectives(request: Request, env: Env, article: Article): P
         AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM issue_articles l WHERE l.article_id=articles.id))
     ORDER BY fetched_at DESC,id DESC LIMIT 10`).bind(article.category, article.id).all<Omit<Article, "ai_generated">>();
-  return reply(request, env, 200, { items: result.results.filter(item => hasRelatedTitle(item.title, [article.title]))
+  return reply(request, env, 200, { items: result.results
     .map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 

@@ -1,30 +1,12 @@
 import { generateIssueBriefingAI, generateIssueChangeNoteAI, generateSummary, settleCharge, type ProviderFailureResult } from "./openrouter";
 import { utcMonth } from "../core/summaries";
-import { hasRelatedTitle } from "../core/related";
-import type { BriefingDraft } from "../core/briefing";
+import { PUBLIC_ARTICLE_FILTER } from "./db";
 import type { Article, BriefingData, Env } from "../types";
-
-function publicImpactFields(draft: BriefingDraft) {
-  return {
-    impacts: draft.impacts,
-    impact_evidence: (draft.impact_evidence ?? []).map(({ situation, role_ref, change_ref, worry_ref, unknown_ref,
-      role_anchor, change_anchor, worry_anchor, unknown_anchor }) => ({
-      situation, kind: "source_attributed" as const, source_refs: [role_ref],
-      change_refs: change_ref === null ? [] : [change_ref], worry_refs: worry_ref === null ? [] : [worry_ref],
-      unknown_refs: unknown_ref === null ? [] : [unknown_ref],
-      anchors: { role: role_anchor!, change: change_anchor ?? null, worry: worry_anchor ?? null, unknown: unknown_anchor ?? null },
-    })),
-    applies_to: draft.applies_to,
-  };
-}
 
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
 const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
 const RESERVATION_LEASE_SECONDS = 120;
-// Limit whole targets before dispatch. Two articles may each send twice
-// (Retry-After); two crawled issues and one team issue may each send a primary
-// briefing and a public-only impact request. Together: at most 10 fetches.
-const MAX_SUMMARIES_PER_RUN = 2; // per pool: articles and crawled issues
+const MAX_SUMMARIES_PER_RUN = 2;
 // Article-level AI stages (article summaries, rewrite reports, rewrites) only
 // consider articles whose body was fetched inside this rolling window. The
 // dedicated AI cron would otherwise start draining the pre-existing
@@ -74,7 +56,7 @@ export function configuredCapMicros(env: Pick<Env, "SUMMARY_MONTHLY_CAP_MICROS">
 
 type Reservation = { month: string; amount: number; id: string };
 type Target = { id: number; body: string };
-type IssueSource = { id: number; title: string; provider: string; body: string; summary: string | null };
+type IssueSource = { id: number; title: string; provider: string; body: string };
 type IssueCandidate = Article;
 type IssueTarget = { id: number; generation_id: string; cluster_key: string; title: string; category: string; archived: boolean; sources: IssueSource[]; related: IssueCandidate[] };
 type TeamBriefingSource = { id: number; title: string; provider: string };
@@ -165,26 +147,23 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
   const hydrate = async (issue: Omit<IssueTarget, "sources" | "related">): Promise<IssueTarget> => {
     const [sources, related] = await Promise.all([
       issue.archived
-        ? db.prepare(`SELECT a.id,a.title,a.provider,a.summary,substr(a.body,1,2000) body FROM archived_issue_articles ia
+        ? db.prepare(`SELECT a.id,a.title,a.provider,substr(a.body,1,2000) body FROM archived_issue_articles ia
             JOIN articles a ON a.id=ia.article_id WHERE ia.issue_id=? AND a.body IS NOT NULL
             ORDER BY a.id LIMIT 4`).bind(issue.id).all<IssueSource>()
-        : db.prepare(`SELECT a.id,a.title,a.provider,a.summary,substr(a.body,1,2000) body FROM issue_generation_articles ia
+        : db.prepare(`SELECT a.id,a.title,a.provider,substr(a.body,1,2000) body FROM issue_generation_articles ia
             JOIN articles a ON a.id=ia.article_id WHERE ia.generation_id=? AND ia.cluster_key=? AND a.body IS NOT NULL
             ORDER BY a.id LIMIT 4`).bind(issue.generation_id, issue.cluster_key).all<IssueSource>(),
       issue.archived
-        ? db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles a
-            WHERE a.category=? AND a.body IS NOT NULL AND a.id NOT IN
+        ? db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles
+            WHERE category=? AND body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER} AND id NOT IN
               (SELECT article_id FROM archived_issue_articles WHERE issue_id=?)
-            ORDER BY a.fetched_at DESC,a.id DESC LIMIT 8`).bind(issue.category, issue.id).all<Omit<Article, "ai_generated">>()
-        : db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles a
-            WHERE a.category=? AND a.body IS NOT NULL AND a.id NOT IN
+            ORDER BY fetched_at DESC,id DESC LIMIT 8`).bind(issue.category, issue.id).all<Omit<Article, "ai_generated">>()
+        : db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles
+            WHERE category=? AND body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER} AND id NOT IN
               (SELECT article_id FROM issue_generation_articles WHERE generation_id=? AND cluster_key=?)
-            ORDER BY a.fetched_at DESC,a.id DESC LIMIT 8`).bind(issue.category, issue.generation_id, issue.cluster_key).all<Omit<Article, "ai_generated">>(),
+            ORDER BY fetched_at DESC,id DESC LIMIT 8`).bind(issue.category, issue.generation_id, issue.cluster_key).all<Omit<Article, "ai_generated">>(),
     ]);
-    const titles = [issue.title, ...sources.results.map(source => source.title)];
-    return { ...issue, sources: sources.results, related: related.results
-      .filter(item => hasRelatedTitle(item.title, titles))
-      .map(item => ({ ...item, ai_generated: item.summary !== null })) };
+    return { ...issue, sources: sources.results, related: related.results.map(item => ({ ...item, ai_generated: item.summary !== null })) };
   };
   try {
     const rows = await db.prepare(selectBase(true)).bind(since, since, MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
@@ -236,7 +215,7 @@ async function generateTeamIssueBriefing(env: Env, target: TeamBriefingTarget, m
   });
   let generated: Awaited<ReturnType<typeof generateIssueBriefingAI>>;
   try {
-    generated = await generateIssueBriefingAI(env, input, target.sources.map(source => source.id), [], reservation.amount, target.sources);
+    generated = await generateIssueBriefingAI(env, input, target.sources.map(source => source.id), [], reservation.amount);
   } catch {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_TEAM_ISSUE, target.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, null);
@@ -258,8 +237,8 @@ async function generateTeamIssueBriefing(env: Env, target: TeamBriefingTarget, m
   const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
     input_source_ids: target.sources.map(source => source.id),
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: [],
-    question: generated.output.question, facts: generated.output.facts,
-    ...publicImpactFields(generated.output), thought_start: generated.output.thought_start };
+    question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
+    applies_to: generated.output.applies_to, thought_start: generated.output.thought_start };
   const result = await env.DB.prepare(`UPDATE team_issues SET briefing_data=?,briefing_model=?
     WHERE id=? AND status='published' AND briefing_data IS NULL`)
     .bind(JSON.stringify(briefing), generated.model, target.id).run();
@@ -312,12 +291,11 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
     console.warn(JSON.stringify({ event: "summary_budget_cap", kind: "issue" }));
     return "budget_cap";
   }
-  const input = JSON.stringify({ issue: { id: issue.id, title: issue.title, category: issue.category },
-    sources: issue.sources.map(({ id, title, provider, body }) => ({ id, title, provider, body })),
+  const input = JSON.stringify({ issue: { id: issue.id, title: issue.title, category: issue.category }, sources: issue.sources,
     related_candidates: issue.related.map(({ id, title, provider }) => ({ id, title, provider })) });
   let generated: Awaited<ReturnType<typeof generateIssueBriefingAI>>;
   try {
-    generated = await generateIssueBriefingAI(env, input, issue.sources.map(source => source.id), issue.related.map(item => item.id), reservation.amount, issue.sources);
+    generated = await generateIssueBriefingAI(env, input, issue.sources.map(source => source.id), issue.related.map(item => item.id), reservation.amount);
   } catch {
     await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_ISSUE, issue.id, nowSeconds);
     await settleSummaryBudget(env.DB, reservation, null);
@@ -340,8 +318,8 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
   const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
     input_source_ids: issue.sources.map(source => source.id),
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: issue.related.filter(item => relatedIds.has(item.id)),
-    question: generated.output.question, facts: generated.output.facts,
-    ...publicImpactFields(generated.output), thought_start: generated.output.thought_start };
+    question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
+    applies_to: generated.output.applies_to, thought_start: generated.output.thought_start };
   if (issue.archived) {
     await env.DB.prepare("UPDATE archived_issues SET summary=?,summary_model=?,briefing_data=? WHERE issue_id=? AND briefing_data IS NULL")
       .bind(generated.output.summary, generated.model, JSON.stringify(briefing), issue.id).run();

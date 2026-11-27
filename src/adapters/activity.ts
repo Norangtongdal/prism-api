@@ -1,6 +1,7 @@
 import type { Article } from "../types";
 import { getIssue, type PublicIssue } from "./issues";
 import { parseCachedBriefing } from "../core/briefing";
+import { PUBLIC_ARTICLE_FILTER } from "./db";
 import { issueIsNew, validateThoughtInput } from "../core/activity";
 import { parseThoughtFlowData, THOUGHT_UNSURE, validateThoughtFlowData, type ThoughtFlowData } from "../core/thought-flow";
 
@@ -42,10 +43,10 @@ export async function savedIssues(db: D1Database, userId: number): Promise<Saved
           JOIN active ON c.generation_id=active.generation_id WHERE c.issue_id=a.issue_id)
       )
     SELECT pool.issue_id id,s.issue_id,pool.title,pool.category,pool.updated_at,pool.summary,pool.summary_model,pool.briefing_data,
-      (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=pool.category AND related.body IS NOT NULL
-        AND related.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM active) AND cluster_key=pool.cluster_key
+      (SELECT json_group_array(candidate.id) FROM (SELECT articles.id FROM articles WHERE articles.category=pool.category AND articles.body IS NOT NULL
+        AND ${PUBLIC_ARTICLE_FILTER} AND articles.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM active) AND cluster_key=pool.cluster_key
           UNION SELECT article_id FROM archived_issue_articles WHERE issue_id=pool.issue_id)
-        ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
+        ORDER BY articles.fetched_at DESC,articles.id DESC LIMIT 8) candidate) related_article_ids,
       MAX(s.saved_at) saved_at,h.last_viewed_at,a.id article_id,a.url,a.title article_title,a.provider,a.category article_category,a.published_at,
       a.summary article_summary,a.summary_model article_model,
       (SELECT COUNT(*) FROM comments c WHERE c.issue_id=pool.issue_id AND c.deleted_at IS NULL AND c.admin_hidden_at IS NULL) comment_count
@@ -75,7 +76,7 @@ export async function savedIssues(db: D1Database, userId: number): Promise<Saved
     if (article) item.articles.push(article);
   }
   for (const item of byIssue.values()) {
-    item.briefing = parseCachedBriefing(briefingByIssue.get(item.id), item.articles.map(article => article.id), relatedIdsByIssue.get(item.id) ?? [], [item.title, ...item.articles.map(article => article.title)], item.articles, item);
+    item.briefing = parseCachedBriefing(briefingByIssue.get(item.id), item.articles.map(article => article.id), relatedIdsByIssue.get(item.id) ?? [], item.articles, item);
   }
   const legacyRows = await db.prepare(`SELECT s.article_id,s.saved_at,a.url,a.title,a.provider,a.category,a.published_at,a.summary,a.summary_model,a.fetched_at
     FROM saved s JOIN articles a ON a.id=s.article_id WHERE s.user_id=? AND s.issue_id IS NULL ORDER BY s.saved_at DESC,a.id DESC`)

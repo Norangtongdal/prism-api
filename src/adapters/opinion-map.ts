@@ -1,5 +1,5 @@
 import type { Env } from "../types";
-import { MIN_PUBLIC_COMMENTS, expressedReasons, pairKey, shouldRegenerate, validateAndNormalizeDraft, type OpinionMapDraft, type OpinionMapGroup } from "../core/opinion-map";
+import { MIN_PUBLIC_COMMENTS, pairKey, shouldRegenerate, type OpinionMapDraft, type OpinionMapGroup } from "../core/opinion-map";
 import { utcMonth } from "../core/summaries";
 import { generateOpinionMapAI } from "./openrouter";
 import { reserveSummaryBudget, settleSummaryBudget, configuredCapMicros } from "./summaries";
@@ -92,11 +92,14 @@ function visibleGroups(result: Stored, comments: CommentRow[], viewerId: number 
   const mappedGroups = result.groups.map((group, index) => {
     const ids = group.comment_ids.filter(id => byId.has(id));
     const own = ids.map(id => byId.get(id)).find(comment => comment?.user_id === viewerId);
-    return { ...group, id: `g${index + 1}`, comment_ids: ids, count: ids.length, percent: Math.round(ids.length / Math.max(1, comments.length) * 100), mine: own !== undefined, my_comment: own ? { id: own.id, body: own.body, mine: true as const, created_at: own.created_at } : null };
+    // Cached reasons may quote a now-hidden comment. Without per-reason
+    // provenance only a wholly visible group's reasons can be served as-is.
+    const reasons = ids.length === group.comment_ids.length ? group.reasons : [];
+    return { ...group, reasons, id: `g${index + 1}`, comment_ids: ids, count: ids.length, percent: Math.round(ids.length / Math.max(1, comments.length) * 100), mine: own !== undefined, my_comment: own ? { id: own.id, body: own.body, mine: true as const, created_at: own.created_at } : null };
   }).filter(group => group.count > 0);
   const retainedGroups = mappedGroups.filter(group => group.name !== "기타" && group.count >= 3);
   const retainedIds = new Set(retainedGroups.flatMap(group => group.comment_ids));
-  const remainderIds = mappedGroups.flatMap(group => group.comment_ids).filter(id => !retainedIds.has(id));
+  const remainderIds = comments.map(comment => comment.id).filter(id => !retainedIds.has(id));
   if (retainedGroups.length < 2) return [];
   if (remainderIds.length > 0) {
     const existingOther = mappedGroups.find(group => group.name === "기타");
@@ -106,9 +109,7 @@ function visibleGroups(result: Stored, comments: CommentRow[], viewerId: number 
       percent: Math.round(remainderIds.length / comments.length * 100), mine: own !== undefined,
       my_comment: own ? { id: own.id, body: own.body, mine: true as const, created_at: own.created_at } : null });
   }
-  return retainedGroups.map(group => ({
-    ...group, reasons: expressedReasons(group.reasons, group.comment_ids.flatMap(id => byId.get(id)?.body ?? [])),
-  }));
+  return retainedGroups;
 }
 
 export async function cachedGroupAssignments(db: D1Database, issueId: number, viewerId: number | null): Promise<{ groupByComment: Map<number, string>; nameById: Map<string, string> }> {
@@ -116,9 +117,11 @@ export async function cachedGroupAssignments(db: D1Database, issueId: number, vi
   const result = row && stored(row.result);
   const groupByComment = new Map<number, string>();
   const nameById = new Map<string, string>();
-  for (const group of result ? visibleGroups(result, await publicComments(db, issueId, viewerId), viewerId) : []) {
+  const visible = new Set(result ? (await publicComments(db, issueId, viewerId)).map(comment => comment.id) : []);
+  if (visible.size < MIN_PUBLIC_COMMENTS) return { groupByComment, nameById };
+  for (const group of result?.groups ?? []) {
     nameById.set(group.id, group.name);
-    for (const id of group.comment_ids) groupByComment.set(id, group.name);
+    for (const id of group.comment_ids) if (visible.has(id)) groupByComment.set(id, group.name);
   }
   return { groupByComment, nameById };
 }
