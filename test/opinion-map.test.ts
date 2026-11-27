@@ -117,6 +117,15 @@ describe("Opinion Map", () => {
     expect(validateAndNormalizeDraft(reactionOnly, ids)).toBeNull();
   });
 
+  it("rejects a duplicate comment id within one group even when all supplied ids are present", () => {
+    const ids = Array.from({ length: 15 }, (_, index) => index + 1);
+    const draft = aiPayload(ids) as { groups: Array<{ comment_ids: number[] }> };
+    expect(validateAndNormalizeDraft(draft, ids)).not.toBeNull();
+    const group = draft.groups[1].comment_ids;
+    group.push(group[0]);
+    expect(validateAndNormalizeDraft(draft, ids)).toBeNull();
+  });
+
   it("reads both outline editions, groups new comments in 기타 and drills into root threads", async () => {
     const { articleId, issueId, userId, token } = await createIssue("map-drilldown@example.org");
     const blocked = await signup("map-drilldown-blocked@example.org");
