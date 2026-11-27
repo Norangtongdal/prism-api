@@ -6,6 +6,26 @@ updated: 2026-11-28
 
 # Progress
 
+## 2026-11-28 — 0.3.11 패치 릴리스
+
+### Completed
+
+- `fix/remove-applies-to-briefing`을 `develop`에 fast-forward 통합하고 원격에 반영했다.
+- 0.3.11 앱 버전과 `LATEST_APP_VERSION`을 배포했다. Worker 배포 성공: prism-api `427be64f-0628-42a7-9742-87204f67e418`.
+- 원격 migration 목록은 pending 없음. `/health` 200, `/v1/app/version`은 0.3.11이며 공개 이슈 상세 응답에서 레거시 키는 노출되지 않는다.
+
+### Blockers
+
+- None
+
+### Notes
+
+- 원격 D1 데이터와 마이그레이션은 변경하지 않았다.
+
+### Next
+
+- None
+
 ## 2026-11-28 — 브리핑 적용 대상 문장 제거 (DEC-261128-remove-applies-to-1896)
 
 ### Completed
@@ -23,7 +43,7 @@ updated: 2026-11-28
 
 ### Next
 
-- 로컬 커밋 후 앱 변경을 별도로 검증한다.
+- 해당 변경은 0.3.11 패치 릴리스에 포함되어 완료했다.
 
 ## 2026-11-26 — OpenRouter change-note prompt/validator 불일치 수정
 
