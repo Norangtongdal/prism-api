@@ -238,7 +238,7 @@ async function generateTeamIssueBriefing(env: Env, target: TeamBriefingTarget, m
     input_source_ids: target.sources.map(source => source.id),
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: [],
     question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
-    applies_to: generated.output.applies_to, thought_start: generated.output.thought_start };
+    thought_start: generated.output.thought_start };
   const result = await env.DB.prepare(`UPDATE team_issues SET briefing_data=?,briefing_model=?
     WHERE id=? AND status='published' AND briefing_data IS NULL`)
     .bind(JSON.stringify(briefing), generated.model, target.id).run();
@@ -319,7 +319,7 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
     input_source_ids: issue.sources.map(source => source.id),
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: issue.related.filter(item => relatedIds.has(item.id)),
     question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
-    applies_to: generated.output.applies_to, thought_start: generated.output.thought_start };
+    thought_start: generated.output.thought_start };
   if (issue.archived) {
     await env.DB.prepare("UPDATE archived_issues SET summary=?,summary_model=?,briefing_data=? WHERE issue_id=? AND briefing_data IS NULL")
       .bind(generated.output.summary, generated.model, JSON.stringify(briefing), issue.id).run();

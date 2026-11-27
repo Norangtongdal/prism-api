@@ -51,7 +51,6 @@ function aiBriefing(sourceRef: number): string {
       { situation: "운영자", change: "운영 비용이 늘어나요.", worry: "부담이 커질까 걱정돼요.", unknown: "지원 여부는 아직 몰라요." },
       { situation: "공무원", change: "심사할 일이 늘어날 수 있어요.", worry: "일정이 늦어질까 걱정돼요.", unknown: "최종 결정은 아직 몰라요." },
     ],
-    applies_to: "이용자에게 해당돼요.",
   });
 }
 

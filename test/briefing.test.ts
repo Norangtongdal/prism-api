@@ -19,7 +19,6 @@ const valid = {
     { situation: "대중교통 이용자", change: "버스와 지하철이 덜 붐빌 수 있어요.", worry: "배차가 조정되면 기다리는 시간이 길어질 수 있어요.", unknown: "노선 조정 여부는 아직 정해지지 않았어요." },
     { situation: "주말 상인", change: "손님이 오는 방식이 달라질 수 있어요.", worry: "주말 매출이 줄 수 있어요.", unknown: "지원 방안은 아직 발표되지 않았어요." },
   ],
-  applies_to: "대한민국의 20대라면 이동 수단에 따라 영향을 받을 수 있어요. 구체적인 적용 범위는 아직 확인되지 않았어요.",
 };
 
 describe("structured Briefing validation", () => {
@@ -80,12 +79,11 @@ describe("structured Briefing validation", () => {
     expect(validateBriefingDraft({ ...valid, impacts: chips("재원 지속 가능성과 기금 운용계획 변경 한도") }, [10], [11])).not.toBeNull();
   });
 
-  it("requires one-sentence impact notes in 해요체 and 1-2 applies-to sentences", () => {
+  it("requires one-sentence impact notes in 해요체", () => {
     expect(validateBriefingDraft({ ...valid, impacts: valid.impacts.slice(0, 2) }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, impacts: [{ ...valid.impacts[0], situation: "직장인" }, ...valid.impacts.slice(0, 2)] }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, impacts: [{ ...valid.impacts[0], worry: "부담이 커질 수 있습니다." }, ...valid.impacts.slice(1)] }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, impacts: [{ ...valid.impacts[0], worry: "부담이 커질 수 있어요. 다음 문장이에요." }, ...valid.impacts.slice(1)] }, [10], [11])).toBeNull();
-    expect(validateBriefingDraft({ ...valid, applies_to: "영향을 받을 수 있어요. 범위는 확인이 필요해요. 세 번째 문장이에요." }, [10], [11])).toBeNull();
   });
 
   it("requires four short issue choices in the precomputed thought-start field", () => {
@@ -101,7 +99,6 @@ describe("structured Briefing validation", () => {
       ["question", "설명이에요. 무엇이 달라질까요?", "question"],
       ["facts", ["첫 사실이에요."], "facts"],
       ["impacts", valid.impacts.slice(0, 2), "impacts_count"],
-      ["applies_to", "아직 확인되지 않았습니다.", "applies_to"],
     ] as const) {
       const checks: string[] = [];
       validateBriefingDraft({ ...valid, [field]: value }, [10], [11], check => checks.push(check));
@@ -122,8 +119,9 @@ describe("structured Briefing validation", () => {
     expect(parseCachedBriefing(JSON.stringify(cached), [10], [11])?.related).toEqual(cached.related);
     expect(parseCachedBriefing(JSON.stringify(cached), [11], [10])).toMatchObject({body:valid.body, perspectives:[],related:[]});
     const mixed = parseCachedBriefing(JSON.stringify({ ...cached, impacts:valid.impacts, impact_evidence:"invalid",
-      applies_to:valid.applies_to, input_source_ids:[10,99], unexpected:"private" }), [10], [12]);
-    expect(mixed).toMatchObject({impacts:valid.impacts, applies_to:valid.applies_to, input_source_ids:[10], related:[]});
+      applies_to:"레거시 캐시 필드예요.", input_source_ids:[10,99], unexpected:"private" }), [10], [12]);
+    expect(mixed).toMatchObject({impacts:valid.impacts, input_source_ids:[10], related:[]});
+    expect(mixed).not.toHaveProperty("applies_to");
     expect(JSON.stringify(mixed)).not.toMatch(/private|impact_evidence/);
     expect(parseCachedBriefing(JSON.stringify({ ...cached, body: ["x".repeat(601) + "."] }), [10], [11])).toMatchObject({body:[], perspectives:cached.perspectives});
     expect(parseCachedBriefing('{"input_source_ids":[10],"impact_evidence":[]}', [10], [])).toBeNull();
@@ -135,9 +133,10 @@ describe("structured Briefing validation", () => {
       url:"https://example.org/10", published_at:"today", ai_generated:true, summary_model:"test"};
     const marker = {situation:impact.situation, kind:"source_attributed", source_refs:[10], change_refs:[10],
       worry_refs:[], unknown_refs:[], anchors:{role:member.title, change:member.summary}};
-    const cache = JSON.stringify({impacts:[impact], impact_evidence:[marker], applies_to:"아직 확인되지 않았어요."});
+    const cache = JSON.stringify({impacts:[impact], impact_evidence:[marker], applies_to:"레거시 캐시 필드예요."});
     const read = (title: string) => parseCachedBriefing(cache, [10], [], [{...member, title}]);
-    expect(read(member.title)).toMatchObject({impacts:[impact], impact_evidence:[{change_refs:[10]}], applies_to:"아직 확인되지 않았어요."});
+    expect(read(member.title)).toMatchObject({impacts:[impact], impact_evidence:[{change_refs:[10]}]});
+    expect(read(member.title)).not.toHaveProperty("applies_to");
     expect(read("changed title")).toMatchObject({impacts:[impact]});
     expect(read("changed title")?.impact_evidence).toBeUndefined();
   });
@@ -145,14 +144,14 @@ describe("structured Briefing validation", () => {
   it("reads legacy cached Briefings without concerns as empty concerns, and validates concerns when present", () => {
     const legacy = { body: valid.body, unconfirmed: valid.unconfirmed, perspectives: valid.perspectives, related: [] };
     expect(parseCachedBriefing(JSON.stringify(legacy), [10], [11])).toMatchObject({
-      concerns: [], question: null, facts: null, impacts: null, applies_to: null, thought_start: null,
+      concerns: [], question: null, facts: null, impacts: null, thought_start: null,
     });
     const withScreenFields = {
       body: valid.body, unconfirmed: valid.unconfirmed, perspectives: valid.perspectives, concerns: valid.concerns, related: [],
-      question: valid.question, facts: valid.facts, impacts: valid.impacts, applies_to: valid.applies_to, thought_start: valid.thought_start,
+      question: valid.question, facts: valid.facts, impacts: valid.impacts, thought_start: valid.thought_start,
     };
     expect(parseCachedBriefing(JSON.stringify(withScreenFields), [10], [11])).toMatchObject({
-      question: valid.question, facts: valid.facts, impacts: valid.impacts, applies_to: valid.applies_to, thought_start: valid.thought_start,
+      question: valid.question, facts: valid.facts, impacts: valid.impacts, thought_start: valid.thought_start,
     });
     expect(parseCachedBriefing(JSON.stringify({ ...withScreenFields, facts: ["하나만 있어요."] }), [10], [11])).toMatchObject({facts:["하나만 있어요."]});
     expect(parseCachedBriefing(JSON.stringify({ ...legacy, concerns: ["상권 영향"] }), [10], [11])).toMatchObject({ concerns: ["상권 영향"] });
@@ -169,7 +168,6 @@ describe("structured Briefing validation", () => {
         { situation: "25% 인상 가능성", change: "협상이 이어질 수 있어요.", worry: "수출이 줄 수 있어요.", unknown: "적용 품목은 아직 몰라요." },
         { situation: "AI·반도체주 급락", change: "시장이 흔들릴 수 있어요.", worry: "손실이 생길 수 있어요.", unknown: "회복 시점은 아직 몰라요." },
       ],
-      applies_to: valid.applies_to, thought_start: valid.thought_start,
     };
     expect(parseCachedBriefing(JSON.stringify(older), [10], [11])).toMatchObject({ question: older.question, facts: older.facts, impacts: older.impacts });
   });

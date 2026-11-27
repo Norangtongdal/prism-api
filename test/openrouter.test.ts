@@ -82,7 +82,6 @@ describe("OpenRouter adapter", () => {
           { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
           { situation: "자영업자", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
         ],
-        applies_to: "영향을 받을 수 있어요.",
       }) } }] }));
     vi.stubGlobal("fetch", fetchMock);
     const invalidJson = await generateIssueBriefingAI(config, "{}", [42], [], 20_000);
@@ -120,7 +119,6 @@ describe("OpenRouter adapter", () => {
           { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
           { situation: "자영업자", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
         ],
-        applies_to: "대한민국 20대는 영향을 받을 수 있어요.",
       }) } }] });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -146,12 +144,12 @@ describe("OpenRouter adapter", () => {
       expect(request.messages[0].content).toContain("must leave the answer genuinely open");
       expect(request.messages[0].content).toContain("say that a response is not confirmed in the available material");
       expect(request.messages[0].content).not.toContain("no response has been announced. ");
-      expect(request.messages[0].content).toContain("typical 20s resident of South Korea");
       const schema = request.response_format.json_schema.schema;
       expect(schema.required).toEqual(expect.arrayContaining([
         "summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs",
-        "question", "facts", "impacts", "applies_to", "thought_start",
+        "question", "facts", "impacts", "thought_start",
       ]));
+      expect(schema.properties).not.toHaveProperty("applies_to");
       expect(schema.properties.facts).toMatchObject({ minItems: 2, maxItems: 2 });
       expect(schema.properties.impacts).toMatchObject({ minItems: 3, maxItems: 4 });
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
@@ -162,7 +160,6 @@ describe("OpenRouter adapter", () => {
           { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
           { situation: "자영업자", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
         ],
-        applies_to: "대한민국 20대는 영향을 받을 수 있어요.",
       }) } }] });
     });
     vi.stubGlobal("fetch", fetchMock);

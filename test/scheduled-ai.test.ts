@@ -58,7 +58,6 @@ function briefingPayload(sourceId: number): string {
       { situation: "상인", change: "방문 경로가 바뀔 수 있어요.", worry: "매출이 줄 수 있어요.", unknown: "지원 방안은 아직 정해지지 않았어요." },
       { situation: "운전자", change: "이동 경로가 달라질 수 있어요.", worry: "이동 시간이 길어질 수 있어요.", unknown: "대상 구간은 아직 정해지지 않았어요." },
     ],
-    applies_to: "대한민국 20대도 이동 경로에 따라 영향을 받을 수 있어요.",
   });
 }
 
