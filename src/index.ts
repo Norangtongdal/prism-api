@@ -15,7 +15,7 @@ const BACKFILL_CRON = "7 7 7 7 *";
 
 // Dedicated AI-only stage cron: five runs per hour that generate pending
 // summaries, briefings, rewrites and change notes without crawling, clustering
-// or pruning. Each invocation makes at most 20 provider requests (10 for
+// or pruning. Each invocation makes at most 17 provider requests (7 for
 // summaries/briefings including article retries, 8 for reports/rewrites,
 // 2 for change notes). Hourly ingestion adds at most 26 crawl requests.
 //

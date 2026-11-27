@@ -2,7 +2,7 @@ import type { Article, ArticleDetail, ArticleRewrite } from "../types";
 import { parseStoredReport } from "../core/article-rewrite";
 
 export const articleFields = "id,url,title,provider,category,published_at,summary,summary_model";
-const PUBLIC_ARTICLE_FILTER = `NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
+export const PUBLIC_ARTICLE_FILTER = `NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
   WHERE s.article_id=articles.id AND t.status='draft' AND articles.fetched_at=0
     AND NOT EXISTS(SELECT 1 FROM issue_generation_articles l WHERE l.article_id=articles.id)
     AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)

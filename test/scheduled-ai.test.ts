@@ -90,9 +90,6 @@ function providerMock(calls: ProviderCall[], options: { sourceRef?: number; retr
       const sourceRef = options.sourceRef ?? JSON.parse(request.messages![1].content.split("\n", 2)[1]).sources[0].id;
       return Response.json({ model: "test/structured", usage: { cost: 0.001 }, choices: [{ message: { content: briefingPayload(sourceRef) } }] });
     }
-    if (kind === "public_impacts") {
-      return Response.json({ model: "test/public", usage: { cost: 0.001 }, choices: [{ message: { content: '{"impacts":[],"impact_evidence":[],"anchors":[]}' } }] });
-    }
     if (kind === "issue_change_note") {
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({ change_note: "시민 의견 수렴 일정 내용을 추가했어요" }) } }] });
     }
@@ -143,7 +140,7 @@ function aiEnv(): Env {
 }
 
 describe("AI-only scheduled cron", () => {
-  it("bounds saturated AI dispatch at 20 physical sends including article retries", async () => {
+  it("bounds saturated AI dispatch at 17 physical sends including article retries", async () => {
     const now = Date.parse("2031-04-15T12:00:00Z") / 1000;
     // Freeze selection and the ledger month, but let the zero-delay retry timer fire.
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -168,11 +165,11 @@ describe("AI-only scheduled cron", () => {
         { waitUntil: (p: Promise<unknown>) => scheduled.push(p) } as unknown as ExecutionContext);
       await Promise.all(scheduled);
 
-      expect(calls).toHaveLength(20);
+      expect(calls).toHaveLength(17);
       expect(calls.every(call => call.url.startsWith("https://openrouter.ai/"))).toBe(true);
       const kinds = calls.map(call => call.kind);
       for (const [kind, count] of Object.entries({
-        summary: 4, issue_briefing: 3, public_impacts: 3, article_report: 4, article_rewrite: 4, issue_change_note: 2,
+        summary: 4, issue_briefing: 3, article_report: 4, article_rewrite: 4, issue_change_note: 2,
       })) expect(kinds.filter(value => value === kind), kind).toHaveLength(count);
 
       const summaries = await env.DB.prepare("SELECT summary FROM articles WHERE id IN (?,?,?,?) ORDER BY body_fetched_at DESC")
@@ -184,9 +181,9 @@ describe("AI-only scheduled cron", () => {
       const team = await env.DB.prepare(`SELECT briefing_data IS NOT NULL ready FROM team_issues
         WHERE id IN (992200,992201) ORDER BY id`).all<{ ready: number }>();
       expect(team.results.map(row => row.ready)).toEqual([1, 0]);
-      // 18 billed successes at 1,000 micros plus two conservative 20,000-micro first attempts.
+      // 15 billed successes at 1,000 micros plus two conservative 20,000-micro first attempts.
       expect(await env.DB.prepare("SELECT spent_micros,reserved_micros FROM summary_budget WHERE month='2031-04'").first())
-        .toEqual({ spent_micros: 58_000, reserved_micros: 0 });
+        .toEqual({ spent_micros: 55_000, reserved_micros: 0 });
     } finally {
       await env.DB.prepare("DELETE FROM team_issues WHERE id IN (992200,992201)").run();
       for (let i = 0; i < Math.min(ids.length, 3); i++) await cleanupIssue(generation, `ai-bound-${i}`, 992100 + i, ids[i]);

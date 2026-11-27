@@ -28,6 +28,7 @@ it("serves all four reviewed #8187 chips through public team detail without edit
   const detail = await response.json() as {briefing:BriefingData};
   expect(detail.briefing.impacts).toEqual(target.after.impacts);
   expect(detail.briefing.impact_evidence?.map(e => e.kind)).toEqual(Array(4).fill("editorial"));
-  expect(JSON.stringify(detail)).not.toMatch(/private fixture sentinel|독자는 20대/);
+  expect(detail.briefing.applies_to).toBe("독자는 20대예요.");
+  expect(JSON.stringify(detail)).not.toContain("private fixture sentinel");
   expect(await env.DB.prepare("SELECT briefing_data FROM team_issues WHERE id=?").bind(id).first("briefing_data")).toBe(before);
 });

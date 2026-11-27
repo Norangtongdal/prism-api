@@ -49,7 +49,7 @@ export async function listComments(
       (SELECT COUNT(*) FROM comments r WHERE r.parent_id=c.id AND r.deleted_at IS NULL AND r.admin_hidden_at IS NULL) reply_count
     FROM comments c JOIN users u ON u.id=c.user_id
     WHERE (c.issue_id=? OR c.article_id IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) AND cluster_key=(SELECT cluster_key FROM issue_generation_issues WHERE issue_id=? AND generation_id=(SELECT generation_id FROM issue_generation_state WHERE singleton=1) LIMIT 1)))
-    AND ${groupIds ? "c.id IN (SELECT value FROM json_each(?)) AND c.deleted_at IS NULL" : "c.parent_id IS NULL"}
+    AND c.parent_id IS NULL ${groupIds ? "AND c.id IN (SELECT value FROM json_each(?)) AND c.deleted_at IS NULL" : ""}
     AND c.admin_hidden_at IS NULL`)
     .bind(viewerId ?? -1, issueId, issueId, ...(groupIds ? [JSON.stringify(groupIds)] : [])).all<any>();
   let comments = rows.results.map(row => toComment(row, viewerId, blockedIds));
@@ -67,7 +67,7 @@ export async function listComments(
   if (viewerId !== null) {
     comments = comments.filter(c => !blockedIds.includes(c.user_id));
   }
-  return groupIds ? comments.map(comment => ({ ...comment, cluster: groupName, reply_count: 0 })) : comments;
+  return groupIds ? comments.map(comment => ({ ...comment, cluster: groupName })) : comments;
 }
 
 export async function getReplies(db: D1Database, parentId: number, viewerId: number | null): Promise<Comment[]> {
