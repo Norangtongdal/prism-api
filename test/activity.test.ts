@@ -358,5 +358,11 @@ describe("Activity and M01 private records", () => {
     const response = await call("/v1/me/comments", { headers: auth(owner.token) });
     const items = (await response.json() as { items: Array<{ body: string; issue_title: string }> }).items;
     expect(items).toEqual([expect.objectContaining({ body: "own comment", issue_title: "주말 통행 제한 이슈" })]);
+    // `reacted` is a JSON boolean, not SQLite's 0/1 (the app model is a bool).
+    expect((items[0] as unknown as { reacted: unknown }).reacted).toBe(false);
+    const own = await env.DB.prepare("SELECT id FROM comments WHERE body='own comment' AND user_id=?").bind(owner.id).first<{ id: number }>();
+    await env.DB.prepare("INSERT INTO comment_reactions(comment_id,user_id,created_at) VALUES(?,?,?)").bind(own!.id, owner.id, 20).run();
+    const reacted = (await (await call("/v1/me/comments", { headers: auth(owner.token) })).json() as { items: Array<{ reacted: unknown; reaction_count: number }> }).items;
+    expect(reacted[0]).toEqual(expect.objectContaining({ reacted: true, reaction_count: 1 }));
   });
 });
