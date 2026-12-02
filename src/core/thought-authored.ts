@@ -194,6 +194,8 @@ export function polishKeepsUserWords(original: string, polished: string): boolea
   const result = polished.trim();
   if (!result || source.length === 0) return false;
   if (Array.from(result).length > Math.ceil(Array.from(original.trim()).length * 1.3) + 10) return false;
-  const kept = source.filter(word => result.includes(word.slice(0, Math.max(1, Math.ceil(word.length * 0.6))))).length;
+  // Spacing fixes (띄어쓰기) are allowed, so compare with all spaces removed.
+  const squashed = squash(result);
+  const kept = source.filter(word => squashed.includes(word.slice(0, Math.max(1, Math.ceil(word.length * 0.6))))).length;
   return kept / source.length >= 0.7;
 }

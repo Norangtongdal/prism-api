@@ -121,7 +121,15 @@ describe("authored flow through the API", () => {
     }, userToken);
     expect(wrongChoice.status).toBe(400);
 
-    // Clearing the flow (null) returns the issue to AI-generated steps.
+    // An older admin client omits the field: the stored flow is kept.
+    const { thought_flow: _omitted, ...withoutFlow } = teamIssue(null);
+    const kept = await call(`/admin/api/issues/${item.id}`, { method: "PUT", body: JSON.stringify({ ...withoutFlow, title: "제목만 고침" }) }, adminToken);
+    expect(kept.status).toBe(200);
+    const keptDetail = await (await call(`/v1/issues/${item.id}`)).json() as { title: string; briefing: { thought_start: { issues: string[] } | null } };
+    expect(keptDetail.title).toBe("제목만 고침");
+    expect(keptDetail.briefing.thought_start?.issues).toEqual(flow.issues);
+
+    // Clearing the flow (explicit null) returns the issue to AI-generated steps.
     const cleared = await call(`/admin/api/issues/${item.id}`, { method: "PUT", body: JSON.stringify({ ...teamIssue(null), sources: teamIssue(null).sources }) }, adminToken);
     expect(cleared.status).toBe(200);
     const after = await (await call(`/v1/issues/${item.id}`)).json() as { briefing: { thought_start: unknown } };
@@ -138,6 +146,9 @@ describe("own-words helpers", () => {
     expect(validateThoughtWhyOutput({ question: "왜 그렇게 생각했나요?", hints: ["경험", "경험", "공정함"] })).toBeNull();
     expect(polishKeepsUserWords("감독관 이 너무 적어서 걱정 돼요", "감독관이 너무 적어서 걱정돼요.")).toBe(true);
     expect(polishKeepsUserWords("감독이 부족해요", "시험 제도 전반을 바꾸고 처벌도 강화해야 한다고 생각해요. 해외 사례도 참고해야 해요.")).toBe(false);
+    // Spacing-only fixes (띄어쓰기) keep the user's words.
+    expect(polishKeepsUserWords("학생들이 공부를안하고 AI만쓰면 실력이안늘어요", "학생들이 공부를 안 하고 AI만 쓰면 실력이 안 늘어요.")).toBe(true);
+    expect(polishKeepsUserWords("시험감독을강화하는게맞다고생각해요 왜냐면부정행위가많아서요", "시험 감독을 강화하는 게 맞다고 생각해요. 왜냐면 부정행위가 많아서요.")).toBe(true);
   });
 
   it("serves the fallback prompt and keeps text unchanged without a provider", async () => {

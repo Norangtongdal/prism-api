@@ -8,10 +8,12 @@ export function thoughtMockOutput(kind, requestBody) {
         keywords: ["영향받는 사람", "기대되는 점", "걱정되는 점"],
         clues: ["관련 기술 살펴보기", "현재 기준 알아보기", "다른 사례 찾아보기"],
       }
+      // Passes the API quality rules (DEC-261202-feedback-round): natural
+      // ending, no keyword repeating the step-2 pick.
       : {
-        question: "앞선 답변을 바탕으로 무엇을 더 고려해야 할까요?",
-        keywords: ["필요한 기준", "영향받는 사람", "남은 우려"],
-        clues: ["공정성 기준", "실행 가능성", "남은 우려"],
+        question: "그 점을 판단하려면 어떤 기준이 필요할까요?",
+        keywords: ["필요한 기준", "확인할 자료", "남은 우려"],
+        clues: ["공정성 기준", "실행 가능성", "관련 통계"],
       };
   }
   if (kind === "thought_draft") {

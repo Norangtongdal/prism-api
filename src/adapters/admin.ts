@@ -23,8 +23,9 @@ export type TeamIssueInput = {
   image_url: string | null;
   image_attribution: string | null;
   thought_chips: { important: string[]; opposing_concerns: string[] };
-  /** Optional authored 내 생각 정리 flow; null uses AI-generated steps. */
-  thought_flow: AuthoredThoughtFlow | null;
+  /** Optional authored 내 생각 정리 flow; null uses AI-generated steps.
+   *  `undefined` (field omitted by an older admin client) keeps the stored flow on PUT. */
+  thought_flow: AuthoredThoughtFlow | null | undefined;
   sources: TeamSourceInput[];
 };
 export type TeamIssue = Omit<TeamIssueInput, "sources"> & {
@@ -102,8 +103,9 @@ export function validateTeamIssue(value: unknown): TeamIssueInput | null {
     image_url: data.image_url === null ? null : data.image_url,
     image_attribution: data.image_attribution === null ? null : (data.image_attribution as string).trim(),
     thought_chips: data.thought_chips as TeamIssueInput["thought_chips"],
-    // Older admin clients omit the field; that keeps AI-generated steps.
-    thought_flow: data.thought_flow ? validateAuthoredFlow(data.thought_flow) : null,
+    // Older admin clients omit the field: a create gets no flow, and an update
+    // keeps the stored one. Only an explicit null clears it.
+    thought_flow: data.thought_flow === undefined ? undefined : data.thought_flow ? validateAuthoredFlow(data.thought_flow) : null,
     sources,
   };
 }
@@ -178,9 +180,10 @@ export async function updateTeamIssue(db: D1Database, id: number, input: TeamIss
     // AI briefing no longer describes this issue: clear it and let the next
     // scheduled AI run regenerate it.
     db.prepare(`UPDATE team_issues SET category=?,title=?,summary=?,body=?,image_url=?,
-      image_attribution=?,thought_chips_json=?,thought_flow_json=?,updated_at=?,briefing_data=NULL,briefing_model=NULL WHERE id=?`)
+      image_attribution=?,thought_chips_json=?,thought_flow_json=CASE WHEN ?=1 THEN thought_flow_json ELSE ? END,updated_at=?,briefing_data=NULL,briefing_model=NULL WHERE id=?`)
       .bind(input.category, input.title, input.summary, input.body, input.image_url, input.image_attribution,
-        JSON.stringify(input.thought_chips), input.thought_flow ? JSON.stringify(input.thought_flow) : null, now, id),
+        JSON.stringify(input.thought_chips), input.thought_flow === undefined ? 1 : 0,
+        input.thought_flow ? JSON.stringify(input.thought_flow) : null, now, id),
     auditStatement(db,"team_issue.update","team_issue",id,{title:input.title},now),
   ]);
   if (!result[0].meta.changes) return false;
