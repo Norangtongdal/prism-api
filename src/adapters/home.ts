@@ -107,13 +107,13 @@ export async function countNewIssues(db: D1Database, since: number | null): Prom
     SELECT issue.updated_at FROM issue_generation_state state
       JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
       LEFT JOIN issue_admin_state hidden ON hidden.issue_id=issue.issue_id
-      WHERE state.singleton=1 AND hidden.hidden_at IS NULL
+      WHERE state.singleton=1 AND hidden.hidden_at IS NULL AND issue.category IN (${ACTIVE_SQL})
     UNION ALL
     SELECT a.updated_at FROM archived_issues a LEFT JOIN issue_admin_state hidden ON hidden.issue_id=a.issue_id
-      WHERE hidden.hidden_at IS NULL AND NOT EXISTS(SELECT 1 FROM issue_generation_state s
+      WHERE hidden.hidden_at IS NULL AND a.category IN (${ACTIVE_SQL}) AND NOT EXISTS(SELECT 1 FROM issue_generation_state s
       JOIN issue_generation_issues c ON c.generation_id=s.generation_id WHERE s.singleton=1 AND c.issue_id=a.issue_id)
     UNION ALL
-    SELECT team.updated_at FROM team_issues team WHERE team.status='published'
+    SELECT team.updated_at FROM team_issues team WHERE team.status='published' AND team.category IN (${ACTIVE_SQL})
   ) pool WHERE pool.updated_at>?`).bind(since).first<CountRow>();
   return row?.count ?? 0;
 }

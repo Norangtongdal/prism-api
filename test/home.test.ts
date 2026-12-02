@@ -63,6 +63,9 @@ describe("Home feed and account cursor", () => {
       expect(mine.map(issue => issue.category).sort()).toEqual(["교육", "사회"]);
       const filtered = await (await call("/v1/home?category=%EC%A0%95%EC%B9%98")).json() as HomeFeed;
       expect(filtered.items.filter(issue => ids.includes(issue.id))).toEqual([]);
+      // The new-issue badge counts only what the feed can show.
+      const { countNewIssues } = await import("../src/adapters/home");
+      expect(await countNewIssues(env.DB, now + 49)).toBe(2);
     } finally {
       await cleanupIssues(ids);
     }
