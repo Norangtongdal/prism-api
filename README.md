@@ -28,6 +28,15 @@ Both AI routes require `Authorization: Bearer <token>` and use the configured Op
 
 One completed flow makes three provider requests (step 2, step 3, draft), each capped at $0.04; the conservative maximum is $0.12 per flow, excluding the briefing-time step-1 generation.
 
+## Booth mode survey and event log (DEC-261202-booth-mode)
+
+The app's event booth flow (`?issue=<id>&booth=1`) reuses the anonymous session, issue, comment, opinion-map and v2 thought routes. Only two booth-specific writes exist; both require `Authorization: Bearer <token>` and a public issue id (otherwise `401 login_required` / `404 not_found`). There is no gift route.
+
+- `GET /v1/booth/{issueId}/me` → `{"survey_at":1764633600}` or `{"survey_at":null}`.
+- `POST /v1/booth/{issueId}/survey` with `{"answers":{"q1":4,"q6":"고쳐서 썼다","q10_other":"","q11":"좋아요"}}` → `{"submitted_at":…}`. Keys match `q<1–2 digits>` or `q<n>_other` (1–24 keys); values are integers 1–5 or strings of at most 500 characters. Question wording lives in the app. A resubmission replaces the answers and keeps the first submission time.
+- `POST /v1/booth/{issueId}/events` with `{"events":[{"step":"briefing","action":"chip","value":"수험생"}]}` → `{"accepted":1}`. 1–20 rows; `step`/`action` are lowercase `[a-z0-9_]{1,32}` tokens and `value` is at most 200 characters. This is logging only and is never read by the public API.
+- Migration `0029_booth_mode.sql` adds private `booth_surveys` and `booth_events` tables. It is verified only on local D1; remote application requires separate approval.
+
 ## Local development
 
 Requirements: Node.js and npm. Install exact, lockfile-pinned dependencies with `npm ci`, apply the local schema and migrations (including `0008_figma_categories.sql` and `0009_home_view_cursors.sql` and `0010_comments_threads.sql`–`0012_comments_edited_at.sql`) with `npx wrangler d1 migrations apply prism-api --local`, then run `npx wrangler dev --port 8787`. Visit `http://127.0.0.1:8787/health`. This uses Wrangler's local D1 state; production data is separate. Do not apply remote migrations without explicit approval.
