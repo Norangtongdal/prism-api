@@ -418,10 +418,9 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
   // article IDs and its empty related-candidate set; otherwise fall back to the
   // deterministic briefing built from the admin-written summary and body.
   const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, articles.map(source => source.id), [], articles, team);
-  return {
-    id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
-    summary: team.summary, ai_generated: false, summary_model: null, comment_count: count?.count ?? 0,
-    recommendation_interest: null, articles, briefing: cachedBriefing ?? {
+  // An authored flow owns step 1 (DEC-261202-authored-thought-flow).
+  const authoredStart = team.thought_flow ? { question: team.thought_flow.question, issues: [...team.thought_flow.issues] } : null;
+  const briefing = cachedBriefing ?? {
       body: team.body.split(/\n+/u).map(line => line.trim()).filter(Boolean),
       unconfirmed: [],
       perspectives: team.thought_chips.important.map(keyword => ({
@@ -430,7 +429,12 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
       })),
       concerns: team.thought_chips.opposing_concerns, related: [],
       thought_start: null,
-    },
+    };
+  if (authoredStart) briefing.thought_start = authoredStart;
+  return {
+    id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
+    summary: team.summary, ai_generated: false, summary_model: null, comment_count: count?.count ?? 0,
+    recommendation_interest: null, articles, briefing,
     updates: [], image_url: team.image_url, change_note: null, kind: "team",
     body: team.body, image_attribution: team.image_attribution, thought_chips: team.thought_chips,
   };
