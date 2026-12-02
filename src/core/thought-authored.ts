@@ -157,3 +157,43 @@ export const THOUGHT_FLOW_EXAMPLE = [
   "step1 '아직 잘 모르겠어요' → step2 question '어떤 내용을 조금 더 살펴보고 싶나요?' keywords ['부정행위가 어떻게 가능했는지','제시된 대책이 효과가 있을지','사람마다 어떤 영향을 받는지'].",
   "Notice: each step narrows to a new, more concrete angle; options point in different directions; no option repeats the previous answer; no option presumes a right answer.",
 ].join(" ");
+
+// ── 자기 언어 초안 (DEC-261202-own-words-draft) ──────────────────────
+
+export type ThoughtWhyOutput = { question: string; hints: [string, string, string] };
+const HINT_MAX = 12;
+const SENTENCE_LIKE = /[.!?。…]|요$|다$/u;
+
+/** The "왜냐하면" prompt: one natural question and three hint *words* (not sentences). */
+export function validateThoughtWhyOutput(value: unknown): ThoughtWhyOutput | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const data = value as Record<string, unknown>;
+  if (Object.keys(data).sort().join(",") !== "hints,question") return null;
+  if (typeof data.question !== "string" || !Array.isArray(data.hints) || data.hints.length !== 3) return null;
+  const question = data.question.trim();
+  if (!question || Array.from(question).length > AI_QUESTION_MAX || !NATURAL_ENDING.test(question)) return null;
+  if (LEADING_WORDS.some(word => question.includes(word))) return null;
+  const hints = data.hints.map(item => typeof item === "string" ? item.trim() : "");
+  if (hints.some(hint => !hint || Array.from(hint).length > HINT_MAX || SENTENCE_LIKE.test(hint))) return null;
+  if (new Set(hints.map(squash)).size !== 3) return null;
+  return { question, hints: hints as ThoughtWhyOutput["hints"] };
+}
+
+export function fallbackThoughtWhy(): ThoughtWhyOutput {
+  return { question: "왜 그렇게 생각하게 됐나요?", hints: ["내 경험", "걱정되는 점", "기대하는 점"] };
+}
+
+function words(value: string): string[] {
+  return value.split(/\s+/u).map(word => word.replace(/[^\p{L}\p{N}]/gu, "")).filter(word => word.length > 0);
+}
+
+/** A polish may fix spelling and connectives only: most of the user's words
+ *  must survive, and it may not grow into a longer, new argument. */
+export function polishKeepsUserWords(original: string, polished: string): boolean {
+  const source = words(original);
+  const result = polished.trim();
+  if (!result || source.length === 0) return false;
+  if (Array.from(result).length > Math.ceil(Array.from(original.trim()).length * 1.3) + 10) return false;
+  const kept = source.filter(word => result.includes(word.slice(0, Math.max(1, Math.ceil(word.length * 0.6))))).length;
+  return kept / source.length >= 0.7;
+}
