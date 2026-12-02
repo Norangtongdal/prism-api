@@ -54,19 +54,33 @@ async function cleanupIssues(ids: number[]): Promise<void> {
 beforeAll(() => initializeSchema(env.DB));
 
 describe("Home feed and account cursor", () => {
+  it("shows only the active categories (사회·과학·기술·교육) in the feed", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const ids = await insertIssues(80_000, ["정치", "사회", "경제", "교육"], now + 50);
+    try {
+      const feed = await (await call("/v1/home")).json() as HomeFeed;
+      const mine = feed.items.filter(issue => ids.includes(issue.id));
+      expect(mine.map(issue => issue.category).sort()).toEqual(["교육", "사회"]);
+      const filtered = await (await call("/v1/home?category=%EC%A0%95%EC%B9%98")).json() as HomeFeed;
+      expect(filtered.items.filter(issue => ids.includes(issue.id))).toEqual([]);
+    } finally {
+      await cleanupIssues(ids);
+    }
+  });
+
   it("counts every updated issue independently of page size and category filter", async () => {
     const now = Math.floor(Date.now() / 1000);
-    const categories = Array.from({ length: 155 }, (_, index) => index < 151 ? "정치" : "환경");
+    const categories = Array.from({ length: 155 }, (_, index) => index < 151 ? "과학·기술" : "교육");
     const ids = await insertIssues(20_000, categories, now - 5);
     try {
-      const feed = await call(`/v1/home?category=%ED%99%98%EA%B2%BD&since=${now - 30}`);
+      const feed = await call(`/v1/home?category=%EA%B5%90%EC%9C%A1&since=${now - 30}`);
       expect(feed.status).toBe(200);
       const result = await feed.json() as HomeFeed;
       expect(result.items).toHaveLength(4);
       expect(result.new_issue_count).toBe(155);
       expect(result.has_more).toBe(false);
       expect(result.last_home_view_at).toBe(now - 30);
-      expect(result.items.every(issue => issue.category === "환경")).toBe(true);
+      expect(result.items.every(issue => issue.category === "교육")).toBe(true);
       expect(JSON.stringify(result)).not.toContain("body");
     } finally {
       await cleanupIssues(ids);
@@ -75,7 +89,7 @@ describe("Home feed and account cursor", () => {
 
   it("returns a paginated Home feed while counting more than the former 150-issue cap", async () => {
     const now = Math.floor(Date.now() / 1000);
-    const ids = await insertIssues(30_000, Array.from({ length: 155 }, () => "정치"), now - 10);
+    const ids = await insertIssues(30_000, Array.from({ length: 155 }, () => "과학·기술"), now - 10);
     try {
       const first = await call(`/v1/home?since=${now - 60}`);
       expect(first.status).toBe(200);
@@ -98,7 +112,7 @@ describe("Home feed and account cursor", () => {
     const tokenA = await signup("home-owner-a@example.org");
     const tokenB = await signup("home-owner-b@example.org");
     const now = Math.floor(Date.now() / 1000);
-    const ids = await insertIssues(40_000, ["환경"], now - 2);
+    const ids = await insertIssues(40_000, ["교육"], now - 2);
     try {
       const first = await call("/v1/home", { headers: { Authorization: `Bearer ${tokenA}` } });
       expect(first.status).toBe(200);
@@ -122,7 +136,7 @@ describe("Home feed and account cursor", () => {
       expect(accountB.new_issue_count).toBe(0);
 
       const newId = 40_001;
-      const laterIds = await insertIssues(newId, ["환경"], payload.snapshot_at + 1);
+      const laterIds = await insertIssues(newId, ["교육"], payload.snapshot_at + 1);
       try {
         const nextA = await call("/v1/home", { headers: { Authorization: `Bearer ${tokenA}` } });
         expect((await nextA.json() as HomeFeed).new_issue_count).toBe(1);
@@ -145,7 +159,7 @@ describe("Home feed and account cursor", () => {
     });
     expect(interest.status).toBe(200);
     const now = Math.floor(Date.now() / 1000);
-    const ids = await insertIssues(50_000, ["정치", "사회"], now - 10);
+    const ids = await insertIssues(50_000, ["과학·기술", "사회"], now - 10);
     try {
       await env.DB.batch([
         env.DB.prepare("INSERT INTO comments(user_id,article_id,body,created_at) VALUES(?,?,?,?)")
@@ -157,7 +171,7 @@ describe("Home feed and account cursor", () => {
         .bind(now - 1, ids[0]).run();
       const response = await call("/v1/home?sort=recommended", { headers: { Authorization: `Bearer ${token}` } });
       const feed = await response.json() as HomeFeed;
-      expect(feed.items.map(issue => issue.category)).toEqual(["사회", "정치"]);
+      expect(feed.items.map(issue => issue.category)).toEqual(["사회", "과학·기술"]);
       expect(feed.items[0].recommendation_interest).toBe("사회");
       expect(feed.items[1].recommendation_interest).toBeNull();
       expect(feed.items[0].comment_count).toBe(2);

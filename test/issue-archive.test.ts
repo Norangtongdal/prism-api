@@ -31,13 +31,13 @@ async function insertArticles(rows: Array<{ id: number; category: string; title:
 }
 
 function climate(id: number, published: number) {
-  return { id, category: "정치", title: CLIMATE_TITLE, body: CLIMATE_BODY, published };
+  return { id, category: "과학·기술", title: CLIMATE_TITLE, body: CLIMATE_BODY, published };
 }
 function budget(id: number, published: number) {
   return { id, category: "사회", title: BUDGET_TITLE, body: BUDGET_BODY, published };
 }
 function limit(id: number, published: number) {
-  return { id, category: "환경", title: LIMIT_TITLE, body: LIMIT_BODY, published };
+  return { id, category: "교육", title: LIMIT_TITLE, body: LIMIT_BODY, published };
 }
 
 async function cleanRange(start: number, end: number): Promise<void> {
@@ -83,7 +83,7 @@ describe("issue archive persistence", () => {
     await rebuildIssueClusters(env.DB, retireAt);
 
     const archived = await env.DB.prepare("SELECT * FROM archived_issues WHERE issue_id=60001").first<{ cluster_key: string; title: string; category: string; created_at: number; updated_at: number; summary: string | null; summary_model: string | null; briefing_data: string | null }>();
-    expect(archived).toMatchObject({ cluster_key: "60001", title: CLIMATE_TITLE, category: "정치", created_at: base, updated_at: base, summary: "보존된 브리핑 요약", summary_model: "test/model", briefing_data: cached });
+    expect(archived).toMatchObject({ cluster_key: "60001", title: CLIMATE_TITLE, category: "과학·기술", created_at: base, updated_at: base, summary: "보존된 브리핑 요약", summary_model: "test/model", briefing_data: cached });
     const archivedLinks = await env.DB.prepare("SELECT article_id FROM archived_issue_articles WHERE issue_id=60001 ORDER BY article_id").all<{ article_id: number }>();
     expect(archivedLinks.results.map(link => link.article_id)).toEqual([60001, 60002]);
 
@@ -150,7 +150,7 @@ describe("issue archive persistence", () => {
     expect((await worker.fetch!(new Request("https://example.com/v1/issues?offset=10001"), env)).status).toBe(400);
     expect((await worker.fetch!(new Request("https://example.com/v1/issues?offset=-1"), env)).status).toBe(400);
 
-    const filtered = await worker.fetch!(new Request(`https://example.com/v1/home?since=${base - 60}&category=%ED%99%98%EA%B2%BD`), env);
+    const filtered = await worker.fetch!(new Request(`https://example.com/v1/home?since=${base - 60}&category=%EA%B5%90%EC%9C%A1`), env);
     const home = await filtered.json() as HomeFeed;
     expect(mine(home.items).map(item => item.id)).toEqual([60021]);
     // All three pool issues were refreshed after `base-60`, archived ones included.
@@ -286,9 +286,9 @@ describe("pool paging and routing over archived issues", () => {
       const articleId = 900000 + issueId;
       statements.push(env.DB.prepare(`INSERT INTO articles(id,url,title,provider,category,published_at,fetched_at,body,body_fetched_at)
         VALUES(?,?,?,?,?,?,?,?,?)`)
-        .bind(articleId, `https://v.daum.net/v/${articleId}`, `풀 이슈 ${issueId}`, "Daum", "정치", iso(base), base, `풀 이슈 본문 ${issueId} 고유 근거 자료`, base));
+        .bind(articleId, `https://v.daum.net/v/${articleId}`, `풀 이슈 ${issueId}`, "Daum", "과학·기술", iso(base), base, `풀 이슈 본문 ${issueId} 고유 근거 자료`, base));
       statements.push(env.DB.prepare(`INSERT INTO archived_issues(issue_id,cluster_key,title,category,created_at,updated_at)
-        VALUES(?,?,?,?,?,?)`).bind(issueId, String(issueId), `풀 이슈 ${issueId}`, "정치", updatedAt, updatedAt));
+        VALUES(?,?,?,?,?,?)`).bind(issueId, String(issueId), `풀 이슈 ${issueId}`, "과학·기술", updatedAt, updatedAt));
       statements.push(env.DB.prepare("INSERT INTO archived_issue_articles(issue_id,article_id) VALUES(?,?)").bind(issueId, articleId));
     }
     for (let offset = 0; offset < statements.length; offset += 80) await env.DB.batch(statements.slice(offset, offset + 80));
