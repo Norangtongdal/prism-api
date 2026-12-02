@@ -33,9 +33,8 @@ function sectionFixture(label: string, articleIds: number[] = []): string {
 
 function mockedCrawlerFetch(options: { deniedPath?: string; deniedArticlePath?: string; robotsStatus?: number; oversizeArticle?: boolean; allSections?: boolean; listingPaddingBytes?: number } = {}) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
-  const routeLabels: Record<string, string> = {
-    politics: "정치", society: "사회", economy: "경제", world: "국제", tech: "과학·기술", culture: "문화",
-  };
+  // Only the active sections are crawled (DEC-261202-active-categories).
+  const routeLabels: Record<string, string> = { society: "사회", tech: "과학·기술" };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     calls.push({ url, init });
@@ -57,7 +56,8 @@ function mockedCrawlerFetch(options: { deniedPath?: string; deniedArticlePath?: 
         const ids = Array.from({ length: 3 }, (_, index) => 20_261_027_010_000 + routeIndex * 10 + index);
         return response(sectionFixture(label, ids));
       }
-      const html = route === "politics" ? politicsHtml : sectionFixture(label);
+      // The captured list fixture is served as the 사회 section.
+      const html = route === "society" ? politicsHtml.replace("<title>다음뉴스 | 정치</title>", "<title>다음뉴스 | 사회</title>") : sectionFixture(label);
       const padding = " ".repeat(options.listingPaddingBytes ?? 0);
       return response(html.replace("</html>", `${padding}</html>`));
     }
@@ -160,7 +160,7 @@ describe("Daum source fixture parsing", () => {
 
 describe("Daum crawler fetch and body safeguards", () => {
   it("keeps Figma categories without a reliable Daum source explicitly unmapped", () => {
-    expect(UNMAPPED_CATEGORIES).toEqual(["환경", "교육"]);
+    expect(UNMAPPED_CATEGORIES).toEqual(["교육"]);
   });
 
   it("uses only allowed fixtures, stores body with metadata, and stays below 30 fetch subrequests", async () => {
@@ -179,7 +179,7 @@ describe("Daum crawler fetch and body safeguards", () => {
         url: "https://v.daum.net/v/20261027000204331",
         title: "연구용 테스트 기사 & 제목",
         provider: "Daum · 연합뉴스",
-        category: "정치",
+        category: "사회",
         body: "첫 번째 본문 문장 & 설명입니다.\n\n두 번째 본문 문장입니다.",
         body_fetched_at: 1_800_000_000,
       });
@@ -188,7 +188,7 @@ describe("Daum crawler fetch and body safeguards", () => {
     }
   });
 
-  it("bounds the maximum scheduled fetch fan-out to robots + six mapped lists + 18 articles", async () => {
+  it("bounds the maximum scheduled fetch fan-out to robots + two active lists + 6 articles", async () => {
     const { calls, fetchMock } = mockedCrawlerFetch({ allSections: true });
     vi.stubGlobal("fetch", fetchMock);
     try {
@@ -196,7 +196,7 @@ describe("Daum crawler fetch and body safeguards", () => {
       expect(calls).toHaveLength(MAX_EXTERNAL_FETCHES_PER_CRON);
       const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM articles WHERE provider='Daum · 연합뉴스' AND body_fetched_at=?")
         .bind(1_800_000_002).first<{ count: number }>();
-      expect(count?.count).toBe(18);
+      expect(count?.count).toBe(6);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -208,7 +208,7 @@ describe("Daum crawler fetch and body safeguards", () => {
     vi.stubGlobal("fetch", fetchMock);
     try {
       const metrics = await ingestDaum({ ...env, ARTICLE_BODY_RETENTION_DAYS: "30" }, 1_800_000_004, report);
-      expect(metrics.categories["정치"].stored).toBe(1);
+      expect(metrics.categories["사회"].stored).toBe(1);
       expect(report).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();
@@ -354,9 +354,7 @@ describe("Daum crawler fetch and body safeguards", () => {
     try {
       await ingestDaum({ ...env, ARTICLE_BODY_RETENTION_DAYS: "30" }, 1_800_000_003);
       const sectionCalls = calls.filter(call => call.url.startsWith("https://news.daum.net/") && !call.url.endsWith("/robots.txt"));
-      expect(sectionCalls.map(call => new URL(call.url).pathname)).toEqual([
-        "/politics", "/society", "/economy", "/world", "/tech", "/culture",
-      ]);
+      expect(sectionCalls.map(call => new URL(call.url).pathname)).toEqual(["/society", "/tech"]);
       expect(sectionCalls.every(call => call.init?.redirect === "manual")).toBe(true);
       expect(calls.some(call => call.url.includes("/news/"))).toBe(false);
     } finally {

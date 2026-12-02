@@ -330,14 +330,14 @@ describe("recommendation personalization preference", () => {
       method: "PUT", headers: auth(account.token), body: JSON.stringify({ items: ["사회"] }),
     });
     const now = Math.floor(Date.now() / 1000);
-    // 정치 is newest; 사회 matches the interest but is older.
-    const ids = await insertIssues(70_000, ["정치", "사회"], now - 10);
+    // 과학·기술 is newest; 사회 matches the interest but is older.
+    const ids = await insertIssues(70_000, ["과학·기술", "사회"], now - 10);
     try {
       await env.DB.prepare("UPDATE issue_generation_issues SET updated_at=? WHERE generation_id='legacy' AND issue_id=?")
         .bind(now - 1, ids[0]).run();
 
       const on = await (await call("/v1/home?sort=recommended", { headers: auth(account.token) })).json() as HomeFeed;
-      expect(on.items.map(issue => issue.category)).toEqual(["사회", "정치"]);
+      expect(on.items.map(issue => issue.category)).toEqual(["사회", "과학·기술"]);
       expect(on.items[0].recommendation_interest).toBe("사회");
 
       await call("/v1/me/recommendation", {
@@ -347,15 +347,15 @@ describe("recommendation personalization preference", () => {
       expect(await (await call("/v1/me/recommendation", { headers: auth(account.token) })).json()).toEqual({ personalization: false });
 
       const off = await (await call("/v1/home?sort=recommended", { headers: auth(account.token) })).json() as HomeFeed;
-      // Interest-first ordering is disabled: the newer 정치 issue now leads.
-      expect(off.items.map(issue => issue.category)).toEqual(["정치", "사회"]);
+      // Interest-first ordering is disabled: the newer 과학·기술 issue now leads.
+      expect(off.items.map(issue => issue.category)).toEqual(["과학·기술", "사회"]);
       expect(off.items.every(issue => issue.recommendation_interest === null)).toBe(true);
       // The declared interest is still reported so the category sheet keeps working.
       expect(off.interests).toEqual(["사회"]);
 
       // 추천순/최신순 stay distinct: newest is a recency order regardless of the setting.
       const newest = await (await call("/v1/home?sort=newest", { headers: auth(account.token) })).json() as HomeFeed;
-      expect(newest.items[0].category).toBe("정치");
+      expect(newest.items[0].category).toBe("과학·기술");
       expect(newest.items.every(issue => issue.recommendation_interest === null)).toBe(true);
     } finally {
       await cleanupIssues(ids);

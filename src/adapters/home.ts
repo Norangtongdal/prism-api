@@ -1,5 +1,9 @@
 import type { Article, Category, HomeFeed, HomeIssue } from "../types";
+import { ACTIVE_CATEGORIES, isActiveCategory } from "../types";
 import { listTeamIssues } from "./admin";
+
+// Constant list (no user input), inlined into the feed SQL.
+const ACTIVE_SQL = ACTIVE_CATEGORIES.map(category => `'${category}'`).join(",");
 
 const HOME_PAGE_SIZE = 20;
 
@@ -65,7 +69,7 @@ export async function homeFeed(
   // still labels an interest-matched issue, but opting out removes the reason.
   const issues = groupHomeRows(rows, matchedInterests, personalized);
   for (const team of teamIssues) {
-    if (category && team.category !== category) continue;
+    if ((category && team.category !== category) || !isActiveCategory(team.category)) continue;
     const commentCount = await db.prepare("SELECT COUNT(*) AS count FROM comments WHERE issue_id=? AND deleted_at IS NULL AND admin_hidden_at IS NULL")
       .bind(team.id).first<CountRow>();
     issues.push({
@@ -141,13 +145,13 @@ async function fetchHomePage(
         FROM issue_generation_state state
         JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
         LEFT JOIN issue_admin_state adm ON adm.issue_id=issue.issue_id
-        WHERE state.singleton=1 AND adm.hidden_at IS NULL AND (?='' OR issue.category=?)
+        WHERE state.singleton=1 AND adm.hidden_at IS NULL AND (?='' OR issue.category=?) AND issue.category IN (${ACTIVE_SQL})
         UNION ALL
         SELECT 0 live,a.issue_id,a.cluster_key,a.title,a.category,a.updated_at,a.summary,a.summary_model,adm.pinned_position,
           CASE WHEN EXISTS(SELECT 1 FROM interests interest
             WHERE interest.user_id=? AND interest.category=a.category) THEN 1 ELSE 0 END interest_match
         FROM archived_issues a LEFT JOIN issue_admin_state adm ON adm.issue_id=a.issue_id
-        WHERE adm.hidden_at IS NULL AND (?='' OR a.category=?) AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c
+        WHERE adm.hidden_at IS NULL AND (?='' OR a.category=?) AND a.category IN (${ACTIVE_SQL}) AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c
           JOIN active ON c.generation_id=active.generation_id WHERE c.issue_id=a.issue_id)
       ),
       selected AS (

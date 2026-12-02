@@ -1,6 +1,6 @@
 import type { Article, Env } from "../types";
 import { MIN_PUBLIC_COMMENTS } from "../core/opinion-map";
-import { CATEGORIES } from "../types";
+import { ACTIVE_CATEGORIES } from "../types";
 import { article, articleDetail, records } from "../adapters/db";
 import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues, publicMapIssue } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
@@ -881,7 +881,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     if (user !== null && await isUserSuspended(env.DB, user)) return reply(request, env, 403, { error: "user_suspended" });
   }
   if (path === "/health") return reply(request, env, 200, { status: "ok" });
-  if (path === "/v1/categories") return reply(request, env, 200, { items: CATEGORIES });
+  if (path === "/v1/categories") return reply(request, env, 200, { items: ACTIVE_CATEGORIES });
   // Public, non-secret: the app compares this with its own version (DEC for MVP G).
   if (path === "/v1/app/version") return reply(request, env, 200, { latest: env.LATEST_APP_VERSION?.trim() || null });
   if (path === "/v1/issues") return issuesRoute(request, env, url);

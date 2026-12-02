@@ -1,5 +1,9 @@
 export const CATEGORIES = ["정치", "사회", "경제", "국제", "환경", "과학·기술", "교육", "문화"] as const;
 export type Category = typeof CATEGORIES[number];
+/** Categories the app shows and the crawler collects (DEC-261202-active-categories).
+ *  The full list above stays valid for stored rows and older clients. */
+export const ACTIVE_CATEGORIES = ["사회", "과학·기술", "교육"] as const satisfies readonly Category[];
+export const isActiveCategory = (value: string): boolean => (ACTIVE_CATEGORIES as readonly string[]).includes(value);
 export type Env = Cloudflare.Env & { E2E_MODE?: string; OPENROUTER_BASE_URL?: string };
 export type Article = { id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null; attribution?: string };
 // Derived AI rewrite (DEC-261116-article-rewrite-pipeline-4a7e): the report is
