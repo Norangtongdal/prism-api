@@ -208,3 +208,21 @@ describe("Opinion Map", () => {
     vi.useRealTimers();
   });
 });
+
+describe("common ground across groups (DEC-261202-common-ground)", () => {
+  it("keeps only points backed by real comments from at least two groups", async () => {
+    const { supportedCommonGround } = await import("../src/core/opinion-map");
+    const groups = [{ id: "g1", comment_ids: [1, 2, 3] }, { id: "g2", comment_ids: [4, 5, 6] }];
+    expect(supportedCommonGround([
+      { point: "주민 의견을 들어야 해요.", comment_ids: [1, 4, 5] },
+      { point: "한 묶음만의 생각", comment_ids: [1, 2] },
+      { point: "없는 댓글 근거", comment_ids: [1, 99] },
+      { point: "두 번째 근거 있는 점", comment_ids: [2, 6] },
+      { point: "세 번째라 잘려요", comment_ids: [3, 6, 3] },
+    ], groups)).toEqual([
+      { point: "주민 의견을 들어야 해요.", comment_ids: [1, 4, 5] },
+      { point: "두 번째 근거 있는 점", comment_ids: [2, 6] },
+    ]);
+    expect(supportedCommonGround(undefined, groups)).toEqual([]);
+  });
+});
