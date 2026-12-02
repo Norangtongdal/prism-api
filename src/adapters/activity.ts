@@ -257,6 +257,7 @@ export async function myComments(db: D1Database, userId: number): Promise<Activi
     LEFT JOIN issue_generation_state state ON state.singleton=1
     LEFT JOIN issue_generation_issues i ON i.generation_id=state.generation_id AND i.issue_id=c.issue_id
     WHERE c.user_id=? AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.id DESC LIMIT 100`)
-    .bind(userId, userId).all<ActivityComment>();
-  return rows.results;
+    .bind(userId, userId).all<Omit<ActivityComment, "reacted"> & { reacted: number | boolean }>();
+  // SQLite EXISTS yields 0/1; the contract (and the app model) is a boolean.
+  return rows.results.map(row => ({ ...row, reacted: Boolean(row.reacted) }));
 }
