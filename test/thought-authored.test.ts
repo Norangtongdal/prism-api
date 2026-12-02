@@ -128,3 +128,33 @@ describe("authored flow through the API", () => {
     expect(after.briefing.thought_start).toBeNull();
   });
 });
+
+describe("own-words helpers", () => {
+  it("accepts a question with hint words and rejects sentence hints", async () => {
+    const { validateThoughtWhyOutput, polishKeepsUserWords } = await import("../src/core/thought-authored");
+    expect(validateThoughtWhyOutput({ question: "왜 그 점이 먼저라고 생각했나요?", hints: ["내 경험", "주변 사람", "공정함"] })).not.toBeNull();
+    expect(validateThoughtWhyOutput({ question: "왜 그렇게 생각했나요?", hints: ["경험이 있어요", "주변 사람", "공정함"] })).toBeNull();
+    expect(validateThoughtWhyOutput({ question: "왜 그렇게 생각해야 해요?", hints: ["경험", "주변 사람", "공정함"] })).toBeNull();
+    expect(validateThoughtWhyOutput({ question: "왜 그렇게 생각했나요?", hints: ["경험", "경험", "공정함"] })).toBeNull();
+    expect(polishKeepsUserWords("감독관 이 너무 적어서 걱정 돼요", "감독관이 너무 적어서 걱정돼요.")).toBe(true);
+    expect(polishKeepsUserWords("감독이 부족해요", "시험 제도 전반을 바꾸고 처벌도 강화해야 한다고 생각해요. 해외 사례도 참고해야 해요.")).toBe(false);
+  });
+
+  it("serves the fallback prompt and keeps text unchanged without a provider", async () => {
+    const device = `own-${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
+    const session = await call("/v1/auth/anonymous", { method: "POST", body: JSON.stringify({ device_id: device, nickname: `말${device.slice(-5)}` }) });
+    const userToken = (await session.json() as { token: string }).token;
+    const answers = {
+      step1: { kind: "choice", value: "시험의 공정성" },
+      step2: { keywords: ["평가 기준"], text: "", clue: null },
+      step3: { keywords: ["설명 능력"], text: "" },
+    };
+    const why = await call("/v1/ai/thought-why", { method: "POST", body: JSON.stringify({ answers }) }, userToken);
+    expect(why.status).toBe(200);
+    expect(await why.json()).toEqual({ question: "왜 그렇게 생각하게 됐나요?", hints: ["내 경험", "걱정되는 점", "기대하는 점"], fallback: true });
+    const polish = await call("/v1/ai/thought-polish", { method: "POST", body: JSON.stringify({ text: " 감독이 부족해요 " }) }, userToken);
+    expect(await polish.json()).toEqual({ text: "감독이 부족해요", changed: false, fallback: true });
+    expect((await call("/v1/ai/thought-polish", { method: "POST", body: JSON.stringify({ text: "" }) }, userToken)).status).toBe(400);
+    expect((await call("/v1/ai/thought-why", { method: "POST", body: JSON.stringify({ answers }) })).status).toBe(401);
+  });
+});

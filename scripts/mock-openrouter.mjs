@@ -31,6 +31,12 @@ const server = createServer(async (request, response) => {
   };
   else if (name === "comment_draft") output = { draft: "저는 여러 자료를 살펴보는 일이 중요하다고 생각해요." };
   else if (name === "thought_next" || name === "thought_draft") output = thoughtMockOutput(name, requestBody);
+  else if (name === "thought_why") output = { question: "그 점이 먼저라고 본 이유는 무엇인가요?", hints: ["내 경험", "주변 사람", "공정함"] };
+  else if (name === "thought_polish") {
+    const user = requestBody.messages?.at(-1)?.content ?? "";
+    const match = /"text":"((?:[^"\\]|\\.)*)"/u.exec(user);
+    output = { text: match ? JSON.parse(`"${match[1]}"`).replace(/\s+/gu, " ").trim() : "" };
+  }
   else if (name === "comment_questions") output = {
     questions: [
       "이 문제에서 가장 먼저 살펴볼 점은 무엇일까요?",

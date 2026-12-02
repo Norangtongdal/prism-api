@@ -157,9 +157,10 @@ export function fallbackThoughtNext(step: 2 | 3): ThoughtNextOutput {
       clues: ["관련 기술 살펴보기", "현재 기준 알아보기", "다른 사례 찾아보기"],
     }
     : {
-      question: "앞선 답변을 바탕으로 어떤 점을 더 고려해야 할까요?",
-      keywords: ["영향받는 사람", "필요한 기준", "남은 우려"],
-      clues: ["영향받는 사람", "필요한 기준", "남은 우려"],
+      // Distinct from the step-2 defaults so step 3 never repeats them.
+      question: "그 점을 판단하려면 무엇이 더 필요할까요?",
+      keywords: ["판단할 기준", "확인하고 싶은 자료", "더 들어볼 목소리"],
+      clues: ["실제 사례와 통계", "당사자들의 이야기", "다른 나라의 사례"],
     };
 }
 

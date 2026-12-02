@@ -1,9 +1,9 @@
 import type { ThoughtNextRequest, ThoughtFlowAnswers } from "../core/thought-flow";
 import { fallbackThoughtDraft, fallbackThoughtNext } from "../core/thought-flow";
-import { thoughtNextQualityIssue } from "../core/thought-authored";
+import { fallbackThoughtWhy, polishKeepsUserWords, thoughtNextQualityIssue, type ThoughtWhyOutput } from "../core/thought-authored";
 import { utcMonth } from "../core/summaries";
 import { configuredCapMicros, reserveSummaryBudget, settleSummaryBudget } from "./summaries";
-import { generateThoughtDraftAI, generateThoughtNextAI, settleCharge } from "./openrouter";
+import { generateThoughtDraftAI, generateThoughtNextAI, generateThoughtPolishAI, generateThoughtWhyAI, settleCharge } from "./openrouter";
 import type { Env } from "../types";
 
 type IssueThoughtContext = {
@@ -94,4 +94,44 @@ export async function aiThoughtDraft(
     console.warn(JSON.stringify({ event: "thought_draft_skipped", reason: "provider_exception" }));
   }
   return { draft: fallbackDraft, fallback: true };
+}
+
+/** "왜냐하면" prompt: one question and three hint words. Retried once on a
+ *  provider-valid but rule-breaking output (validated in the adapter). */
+export async function aiThoughtWhy(env: Env, answers: ThoughtFlowAnswers): Promise<ThoughtWhyOutput & { fallback: boolean }> {
+  const input = JSON.stringify({ answers });
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const reservation = await reserve(env, Math.floor(Date.now() / 1000));
+    if (!reservation) break;
+    try {
+      const generated = await generateThoughtWhyAI(env, input, reservation.amount);
+      await settleSummaryBudget(env.DB, reservation, generated.ok ? generated.costMicros : settleCharge(generated));
+      if (generated.ok) return { ...generated.output, fallback: false };
+      console.warn(JSON.stringify({ event: "thought_why_skipped", attempt, reason: generated.kind, stage_reason: generated.stageReason ?? null }));
+      if (generated.stageReason !== "validator:thought_why") break;
+    } catch {
+      await settleSummaryBudget(env.DB, reservation, null);
+      break;
+    }
+  }
+  return { ...fallbackThoughtWhy(), fallback: true };
+}
+
+/** Optional 다듬기: spelling/connectives only. Output that drops the user's
+ *  words or grows into a new argument is discarded and the original returned. */
+export async function aiThoughtPolish(env: Env, text: string): Promise<{ text: string; changed: boolean; fallback: boolean }> {
+  const original = text.trim();
+  const reservation = await reserve(env, Math.floor(Date.now() / 1000));
+  if (!reservation) return { text: original, changed: false, fallback: true };
+  try {
+    const generated = await generateThoughtPolishAI(env, JSON.stringify({ text: original }), reservation.amount);
+    await settleSummaryBudget(env.DB, reservation, generated.ok ? generated.costMicros : settleCharge(generated));
+    if (generated.ok && polishKeepsUserWords(original, generated.output)) {
+      return { text: generated.output, changed: generated.output !== original, fallback: false };
+    }
+    console.warn(JSON.stringify({ event: "thought_polish_kept_original", reason: generated.ok ? "rewrote_user_words" : generated.kind }));
+  } catch {
+    await settleSummaryBudget(env.DB, reservation, null);
+  }
+  return { text: original, changed: false, fallback: true };
 }

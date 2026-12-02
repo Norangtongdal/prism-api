@@ -13,7 +13,7 @@ import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
 import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, scheduleTeamBriefingRegeneration, setCommentHidden, setTeamIssueStatus, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
 import { dashboard, deleteNotice, getAdminUser, isUserSuspended, listAdminNotices, listAdminReports, listAdminUsers, listAuditLog, listCrawledIssues, listNotices, mutateNotice, resolveReport, scheduleBriefingRegeneration, setCrawledIssueState, setUserSuspended, validateNotice } from "../adapters/admin-extended";
-import { aiThoughtDraft, aiThoughtNext } from "../adapters/thought-ai";
+import { aiThoughtDraft, aiThoughtNext, aiThoughtPolish, aiThoughtWhy } from "../adapters/thought-ai";
 import { THOUGHT_STEP1_UNSURE, THOUGHT_UNSURE, validateThoughtDraftRequest, validateThoughtNextRequest } from "../core/thought-flow";
 import { authoredNext } from "../core/thought-authored";
 import { validateBoothEvents, validateBoothSurvey } from "../core/booth";
@@ -121,6 +121,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (path === "/v1/ai/suggestions") return method === "POST";
   if (path === "/v1/ai/comment-draft") return method === "POST";
   if (path === "/v1/ai/thought-next" || path === "/v1/ai/thought-draft") return method === "POST";
+  if (path === "/v1/ai/thought-why" || path === "/v1/ai/thought-polish") return method === "POST";
   if (/^\/v1\/me\/saved\/\d+$/.test(path)) return ["POST", "DELETE"].includes(method);
   if (/^\/v1\/booth\/\d+\/me$/.test(path)) return method === "GET";
   if (/^\/v1\/booth\/\d+\/(survey|events)$/.test(path)) return method === "POST";
@@ -634,6 +635,16 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
       } : null,
     }, input);
     return reply(request, env, 200, { step: input.step, ...result });
+  }
+  if (path === "/v1/ai/thought-why") {
+    const answers = validateThoughtDraftRequest(data);
+    if (!answers) return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await aiThoughtWhy(env, answers));
+  }
+  if (path === "/v1/ai/thought-polish") {
+    const text = typeof data?.text === "string" ? data.text.trim() : "";
+    if (!text || charCount(text) > 500 || Object.keys(data ?? {}).join(",") !== "text") return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await aiThoughtPolish(env, text));
   }
   if (path === "/v1/ai/thought-draft") {
     const answers = validateThoughtDraftRequest(data);
