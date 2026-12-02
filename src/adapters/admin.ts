@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { CATEGORIES, type Category } from "../types";
 import { auditStatement } from "./admin-extended";
+import { parseAuthoredFlow, validateAuthoredFlow, type AuthoredThoughtFlow } from "../core/thought-authored";
 
 const MAX_ADMIN_BODY = 32_000;
 const MAX_SOURCES = 8;
@@ -22,6 +23,8 @@ export type TeamIssueInput = {
   image_url: string | null;
   image_attribution: string | null;
   thought_chips: { important: string[]; opposing_concerns: string[] };
+  /** Optional authored 내 생각 정리 flow; null uses AI-generated steps. */
+  thought_flow: AuthoredThoughtFlow | null;
   sources: TeamSourceInput[];
 };
 export type TeamIssue = Omit<TeamIssueInput, "sources"> & {
@@ -76,6 +79,7 @@ export function validateTeamIssue(value: unknown): TeamIssueInput | null {
     || !(data.image_attribution === null || boundedText(data.image_attribution, 240))
     || ((data.image_url === null) !== (data.image_attribution === null))
     || !validChips(data.thought_chips) || !Array.isArray(data.sources)
+    || !(data.thought_flow === undefined || data.thought_flow === null || validateAuthoredFlow(data.thought_flow))
     || data.sources.length < 1 || data.sources.length > MAX_SOURCES) return null;
   const sources: TeamSourceInput[] = [];
   for (const value of data.sources) {
@@ -98,11 +102,13 @@ export function validateTeamIssue(value: unknown): TeamIssueInput | null {
     image_url: data.image_url === null ? null : data.image_url,
     image_attribution: data.image_attribution === null ? null : (data.image_attribution as string).trim(),
     thought_chips: data.thought_chips as TeamIssueInput["thought_chips"],
+    // Older admin clients omit the field; that keeps AI-generated steps.
+    thought_flow: data.thought_flow ? validateAuthoredFlow(data.thought_flow) : null,
     sources,
   };
 }
 
-type IssueRow = Omit<TeamIssue, "thought_chips" | "sources"> & { thought_chips_json: string };
+type IssueRow = Omit<TeamIssue, "thought_chips" | "thought_flow" | "sources"> & { thought_chips_json: string; thought_flow_json?: string | null };
 
 export async function listTeamIssues(db: D1Database, includeDrafts = false): Promise<TeamIssue[]> {
   const rows = await db.prepare("SELECT * FROM team_issues WHERE (?=1 OR status='published') ORDER BY updated_at DESC,id DESC")
@@ -125,6 +131,7 @@ async function hydrateTeamIssue(db: D1Database, row: IssueRow): Promise<TeamIssu
   return {
     id: row.id, category: row.category, title: row.title, summary: row.summary, body: row.body,
     image_url: row.image_url, image_attribution: row.image_attribution, thought_chips,
+    thought_flow: parseAuthoredFlow(row.thought_flow_json ?? null),
     sources: sources.results, created_at: row.created_at, updated_at: row.updated_at,
     status: (row as IssueRow & { status?: "draft" | "published" }).status ?? "published",
     briefing_data: row.briefing_data ?? null, briefing_model: row.briefing_model ?? null,
@@ -153,9 +160,9 @@ export async function createTeamIssue(db: D1Database, input: TeamIssueInput, sta
     )`).first<{ id: number }>();
   const id = next?.id ?? 1;
   await db.batch([
-    db.prepare(`INSERT INTO team_issues(id,category,title,summary,body,image_url,image_attribution,thought_chips_json,created_at,updated_at,status)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?)`).bind(id,input.category,input.title,input.summary,input.body,input.image_url,input.image_attribution,
-      JSON.stringify(input.thought_chips),now,now,status),
+    db.prepare(`INSERT INTO team_issues(id,category,title,summary,body,image_url,image_attribution,thought_chips_json,thought_flow_json,created_at,updated_at,status)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,input.category,input.title,input.summary,input.body,input.image_url,input.image_attribution,
+      JSON.stringify(input.thought_chips),input.thought_flow ? JSON.stringify(input.thought_flow) : null,now,now,status),
     auditStatement(db,"team_issue.create","team_issue",id,{status,title:input.title},now),
   ]);
   for (const [position, source] of input.sources.entries()) await storeSource(db, id, input.category, source, position, now);
@@ -171,9 +178,9 @@ export async function updateTeamIssue(db: D1Database, id: number, input: TeamIss
     // AI briefing no longer describes this issue: clear it and let the next
     // scheduled AI run regenerate it.
     db.prepare(`UPDATE team_issues SET category=?,title=?,summary=?,body=?,image_url=?,
-      image_attribution=?,thought_chips_json=?,updated_at=?,briefing_data=NULL,briefing_model=NULL WHERE id=?`)
+      image_attribution=?,thought_chips_json=?,thought_flow_json=?,updated_at=?,briefing_data=NULL,briefing_model=NULL WHERE id=?`)
       .bind(input.category, input.title, input.summary, input.body, input.image_url, input.image_attribution,
-        JSON.stringify(input.thought_chips), now, id),
+        JSON.stringify(input.thought_chips), input.thought_flow ? JSON.stringify(input.thought_flow) : null, now, id),
     auditStatement(db,"team_issue.update","team_issue",id,{title:input.title},now),
   ]);
   if (!result[0].meta.changes) return false;

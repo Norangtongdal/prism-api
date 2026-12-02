@@ -14,7 +14,8 @@ import { createThought, deleteThought, listThoughts, myComments, savedArticles, 
 import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, scheduleTeamBriefingRegeneration, setCommentHidden, setTeamIssueStatus, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
 import { dashboard, deleteNotice, getAdminUser, isUserSuspended, listAdminNotices, listAdminReports, listAdminUsers, listAuditLog, listCrawledIssues, listNotices, mutateNotice, resolveReport, scheduleBriefingRegeneration, setCrawledIssueState, setUserSuspended, validateNotice } from "../adapters/admin-extended";
 import { aiThoughtDraft, aiThoughtNext } from "../adapters/thought-ai";
-import { validateThoughtDraftRequest, validateThoughtNextRequest } from "../core/thought-flow";
+import { THOUGHT_STEP1_UNSURE, THOUGHT_UNSURE, validateThoughtDraftRequest, validateThoughtNextRequest } from "../core/thought-flow";
+import { authoredNext } from "../core/thought-authored";
 import { validateBoothEvents, validateBoothSurvey } from "../core/booth";
 import { boothStatus, recordBoothEvents, saveBoothSurvey } from "../adapters/booth";
 
@@ -608,6 +609,15 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
     if (!input) return reply(request, env, 400, { error: "invalid_input" });
     const issue = await getIssue(env.DB, input.issue_id);
     if (!issue) return reply(request, env, 404, { error: "not_found" });
+    // A team-authored flow is served as written; AI only fills issues without one.
+    const authored = (await getTeamIssue(env.DB, input.issue_id, false))?.thought_flow ?? null;
+    if (authored) {
+      const step1 = input.answers.step1;
+      if (step1.kind === "choice" && ![THOUGHT_STEP1_UNSURE, THOUGHT_UNSURE].includes(step1.value) && !authored.issues.includes(step1.value as never)) {
+        return reply(request, env, 400, { error: "invalid_input" });
+      }
+      return reply(request, env, 200, { step: input.step, ...authoredNext(authored, input), fallback: false, source: "authored" });
+    }
     const selectedIssue = input.answers.step1.value;
     if (input.answers.step1.kind === "choice" && !["아직 잘 모르겠어요", "아직 모르겠어요"].includes(selectedIssue)
       && !issue.briefing?.thought_start?.issues.includes(selectedIssue)) {
