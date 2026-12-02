@@ -1,8 +1,32 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-28
+updated: 2026-12-02
 ---
+## DEC-261202-booth-mode — 부스 모드는 설문 저장과 행동 기록만 새 라우트로 받는다
+
+- **Date**: 2026-12-02
+- **Status**: Active
+
+### Context
+
+[Fact] 사용자가 배포된 부스 데모(`prism-booth.prism-beta.workers.dev`)를 prism-app의 부스 모드로 옮기기로 했다. 사용자 결정: "계약 형태를 맞출 필요는 없고", 설문·선물 저장은 "prism-api에 새 엔드포인트", 이후 "선물/이벤트는 구현 X / 이벤트: 로깅만".
+
+### Decision
+
+- 부스 데모의 `/api/*` 계약은 따르지 않는다. 닉네임·익명 세션·이슈·댓글·의견 지도·v2 생각 기록은 기존 라우트를 그대로 쓴다.
+- 새 라우트는 `GET /v1/booth/{issueId}/me`, `POST /v1/booth/{issueId}/survey`, `POST /v1/booth/{issueId}/events`뿐이다. 설문 문항 문구는 앱이 가지고, 서버는 키·값 형태와 길이만 제한한다.
+- 선물 지급 라우트·테이블은 만들지 않는다. 행동 이벤트는 기록(INSERT)만 하고 공개 API로 읽지 않는다.
+- Migration `0029_booth_mode.sql`은 로컬 D1에서만 검증했다. 원격 적용과 Worker 배포는 별도 승인 대상이다.
+
+### Consequences
+
+설문 응답과 이벤트는 사용자·이슈별 비공개 연구 데이터다. 보관 기간과 파기 절차는 부스 동의 문구의 빈칸처럼 아직 정해지지 않았다(Gap).
+
+### Alternatives
+
+부스 데모 API를 그대로 옮기는 안은 사용자가 계약을 맞출 필요가 없다고 해 제외했다. 선물 1회 지급 라우트는 처음 구현했다가 사용자 결정으로 제거했다.
+
 ## DEC-261128-remove-applies-to-1896 — 이슈 브리핑에서 적용 대상 문장을 제거한다
 
 - **Date**: 2026-11-28

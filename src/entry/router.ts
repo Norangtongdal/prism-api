@@ -15,6 +15,8 @@ import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue
 import { dashboard, deleteNotice, getAdminUser, isUserSuspended, listAdminNotices, listAdminReports, listAdminUsers, listAuditLog, listCrawledIssues, listNotices, mutateNotice, resolveReport, scheduleBriefingRegeneration, setCrawledIssueState, setUserSuspended, validateNotice } from "../adapters/admin-extended";
 import { aiThoughtDraft, aiThoughtNext } from "../adapters/thought-ai";
 import { validateThoughtDraftRequest, validateThoughtNextRequest } from "../core/thought-flow";
+import { validateBoothEvents, validateBoothSurvey } from "../core/booth";
+import { boothStatus, recordBoothEvents, saveBoothSurvey } from "../adapters/booth";
 
 const MAX_BODY = 8192;
 
@@ -119,6 +121,8 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (path === "/v1/ai/comment-draft") return method === "POST";
   if (path === "/v1/ai/thought-next" || path === "/v1/ai/thought-draft") return method === "POST";
   if (/^\/v1\/me\/saved\/\d+$/.test(path)) return ["POST", "DELETE"].includes(method);
+  if (/^\/v1\/booth\/\d+\/me$/.test(path)) return method === "GET";
+  if (/^\/v1\/booth\/\d+\/(survey|events)$/.test(path)) return method === "POST";
   return false;
 }
 
@@ -629,6 +633,29 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
   return reply(request, env, 404, { error: "not_found" });
 }
 
+// Booth mode (event QR flow, DEC-261202-booth-mode): private survey answers
+// and behaviour-event logging per user and public issue.
+async function boothRoute(request: Request, env: Env, parts: string[]): Promise<Response> {
+  const user = await authenticate(request, env);
+  if (!user) return reply(request, env, 401, { error: "login_required" });
+  const issueId = Number(parts[2]);
+  if (!Number.isSafeInteger(issueId) || issueId <= 0 || !await isPublicIssue(env.DB, issueId)) {
+    return reply(request, env, 404, { error: "not_found" });
+  }
+  const action = parts[3];
+  if (action === "me") return reply(request, env, 200, await boothStatus(env.DB, user, issueId));
+  const data = await body(request);
+  if (action === "survey") {
+    const answers = validateBoothSurvey(data);
+    if (!answers) return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, { submitted_at: await saveBoothSurvey(env.DB, user, issueId, answers) });
+  }
+  const events = validateBoothEvents(data);
+  if (!events) return reply(request, env, 400, { error: "invalid_input" });
+  await recordBoothEvents(env.DB, user, issueId, events);
+  return reply(request, env, 200, { accepted: events.length });
+}
+
 async function interestsRoute(request: Request, env: Env, user: number): Promise<Response> {
   if (request.method === "PUT") {
     const data = await body(request);
@@ -869,6 +896,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (/^\/v1\/comments\/\d+/.test(path)) return commentRoute(request, env, url, path.split("/").filter(Boolean));
   if (/^\/v1\/users\/\d+\/(block|profile-stats)$/.test(path)) return userRoute(request, env, url, path.split("/").filter(Boolean));
   if (path.startsWith("/v1/ai/")) return aiRoute(request, env, path);
+  if (path.startsWith("/v1/booth/")) return boothRoute(request, env, path.split("/").filter(Boolean));
   return privateRoute(request, env, url, path.split("/").filter(Boolean));
 }
 
