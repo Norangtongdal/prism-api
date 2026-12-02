@@ -1,5 +1,5 @@
 import type { Env } from "../types";
-import { MIN_PUBLIC_COMMENTS, pairKey, shouldRegenerate, type OpinionMapDraft, type OpinionMapGroup } from "../core/opinion-map";
+import { MIN_PUBLIC_COMMENTS, pairKey, shouldRegenerate, supportedCommonGround, type OpinionCommonGround, type OpinionMapDraft, type OpinionMapGroup } from "../core/opinion-map";
 import { utcMonth } from "../core/summaries";
 import { generateOpinionMapAI } from "./openrouter";
 import { reserveSummaryBudget, settleSummaryBudget, configuredCapMicros } from "./summaries";
@@ -28,9 +28,10 @@ async function cached(db: D1Database, issueId: number): Promise<AnalysisRow | nu
 
 function stored(result: string): Stored | null {
   try {
-    const parsed = JSON.parse(result) as { groups?: OpinionMapGroup[]; intersections?: OpinionMapDraft["intersections"] };
+    const parsed = JSON.parse(result) as { groups?: OpinionMapGroup[]; intersections?: OpinionMapDraft["intersections"]; common_ground?: OpinionCommonGround[] };
     if (!Array.isArray(parsed.groups) || !Array.isArray(parsed.intersections)) return null;
-    return { groups: parsed.groups, intersections: parsed.intersections };
+    // Analyses stored before common ground existed simply have none.
+    return { groups: parsed.groups, intersections: parsed.intersections, common_ground: Array.isArray(parsed.common_ground) ? parsed.common_ground : [] };
   } catch { return null; }
 }
 
@@ -58,6 +59,8 @@ export type OpinionMapResponse = {
   comments: Array<{ id: number; body: string; mine: boolean; created_at: number }>;
   has_more_comments: boolean;
   cached: boolean;
+  /** Points several groups share, with the evidence still visible now. */
+  common_ground: Array<{ point: string; comment_count: number; group_count: number; group_ids: string[] }>;
 };
 
 export async function opinionMap(env: Env, issueId: number, viewerId: number | null, commentOffset: number, issueHeader: HeaderRow): Promise<OpinionMapResponse> {
@@ -67,7 +70,7 @@ export async function opinionMap(env: Env, issueId: number, viewerId: number | n
   if (comments.length < MIN_PUBLIC_COMMENTS) return {
     state: "insufficient", header: issueHeader, public_comment_count: comments.length, analyzed_at: previous?.analyzed_at ?? null,
     groups: [], comments: comments.slice(commentOffset, commentOffset + SHORTAGE_COMMENT_PAGE_SIZE).map(comment => ({ id: comment.id, body: comment.body, mine: comment.user_id === viewerId, created_at: comment.created_at })),
-    has_more_comments: commentOffset + SHORTAGE_COMMENT_PAGE_SIZE < comments.length, cached: false,
+    has_more_comments: commentOffset + SHORTAGE_COMMENT_PAGE_SIZE < comments.length, cached: false, common_ground: [],
   };
   const now = Math.floor(Date.now() / 1000);
   const shouldUpdate = !previous || shouldRegenerate(previous.public_comment_count, allComments.length, previous.analyzed_at, now);
@@ -75,15 +78,24 @@ export async function opinionMap(env: Env, issueId: number, viewerId: number | n
   const result = analysis && stored(analysis.result);
   if (!analysis || !result) return {
     state: "unavailable", header: issueHeader, public_comment_count: comments.length, analyzed_at: previous?.analyzed_at ?? null,
-    groups: [], comments: [], has_more_comments: false, cached: false,
+    groups: [], comments: [], has_more_comments: false, cached: false, common_ground: [],
   };
   const groups = visibleGroups(result, comments, viewerId);
   if (!groups.length) return {
     state: "unavailable", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
-    groups: [], comments: [], has_more_comments: false, cached: true,
+    groups: [], comments: [], has_more_comments: false, cached: true, common_ground: [],
   };
   return { state: "ready", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
-    groups, comments: [], has_more_comments: false, cached: !shouldUpdate || analysis.analyzed_at !== now };
+    groups, comments: [], has_more_comments: false, cached: !shouldUpdate || analysis.analyzed_at !== now,
+    common_ground: visibleCommonGround(result.common_ground ?? [], groups) };
+}
+
+/** Recounts each point against the comments visible now (hidden ones drop out). */
+function visibleCommonGround(points: OpinionCommonGround[], groups: OpinionMapResponse["groups"]): OpinionMapResponse["common_ground"] {
+  return supportedCommonGround(points, groups).map(item => {
+    const groupIds = [...new Set(item.comment_ids.map(id => groups.find(group => group.comment_ids.includes(id))?.id).filter((id): id is string => !!id))];
+    return { point: item.point, comment_count: item.comment_ids.length, group_count: groupIds.length, group_ids: groupIds };
+  });
 }
 
 function visibleGroups(result: Stored, comments: CommentRow[], viewerId: number | null): OpinionMapResponse["groups"] {

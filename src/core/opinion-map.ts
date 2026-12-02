@@ -12,9 +12,13 @@ export type OpinionMapPair = {
   divergence: string;
 };
 
-export type OpinionMapDraft = { groups: OpinionMapDraftGroup[]; intersections: OpinionMapPair[] };
+/** A point that comments from at least two groups support, with its evidence
+ *  (DEC-261202-common-ground). Never shown without the supporting ids. */
+export type OpinionCommonGround = { point: string; comment_ids: number[] };
+export type OpinionMapDraft = { groups: OpinionMapDraftGroup[]; intersections: OpinionMapPair[]; common_ground?: OpinionCommonGround[] };
 export type OpinionMapGroup = OpinionMapDraftGroup & { id: string };
-export type OpinionMapAnalysis = { groups: OpinionMapGroup[]; intersections: OpinionMapPair[] };
+export type OpinionMapAnalysis = { groups: OpinionMapGroup[]; intersections: OpinionMapPair[]; common_ground: OpinionCommonGround[] };
+export const MAX_COMMON_GROUND = 2;
 export const MIN_PUBLIC_COMMENTS = 15;
 export const MIN_GROUP_COMMENTS = 3;
 
@@ -37,7 +41,9 @@ function text(value: unknown, max: number): value is string {
 export function validateAndNormalizeDraft(value: unknown, commentIds: number[]): OpinionMapAnalysis | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).sort().join(",") !== "groups,intersections" || !Array.isArray(raw.groups) || !Array.isArray(raw.intersections)) return null;
+  const keys = Object.keys(raw).sort().join(",");
+  if ((keys !== "groups,intersections" && keys !== "common_ground,groups,intersections") || !Array.isArray(raw.groups) || !Array.isArray(raw.intersections)) return null;
+  if (raw.common_ground !== undefined && !Array.isArray(raw.common_ground)) return null;
   if (raw.groups.length < 2 || raw.groups.length > 6) return null;
   const allowed = new Set(commentIds);
   const seen = new Set<number>();
@@ -85,7 +91,27 @@ export function validateAndNormalizeDraft(value: unknown, commentIds: number[]):
   const normalized = [...validGroups, ...(other && other.comment_ids.length > 0 ? [other] : [])];
   if (normalized.length > 6) return null;
   const normalizedPairs = pairs.filter(pair => normalized.some(group => group.name === pair.group_a) && normalized.some(group => group.name === pair.group_b));
-  return { groups: normalized.map((group, index) => ({ ...group, id: `g${index + 1}` } as OpinionMapGroup)), intersections: normalizedPairs };
+  const finalGroups = normalized.map((group, index) => ({ ...group, id: `g${index + 1}` } as OpinionMapGroup));
+  return { groups: finalGroups, intersections: normalizedPairs, common_ground: supportedCommonGround(raw.common_ground, finalGroups) };
+}
+
+/** Keeps only points whose cited comments exist and span at least two groups;
+ *  a point without that evidence is dropped instead of being shown. */
+export function supportedCommonGround(value: unknown, groups: Array<{ id: string; comment_ids: number[] }>): OpinionCommonGround[] {
+  if (!Array.isArray(value)) return [];
+  const groupOf = new Map<number, string>();
+  for (const group of groups) for (const id of group.comment_ids) groupOf.set(id, group.id);
+  const kept: OpinionCommonGround[] = [];
+  for (const candidate of value) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+    const item = candidate as Record<string, unknown>;
+    if (!text(item.point, 100) || !Array.isArray(item.comment_ids)) continue;
+    const ids = [...new Set(item.comment_ids.filter((id): id is number => Number.isSafeInteger(id) && groupOf.has(id as number)))];
+    if (ids.length < 2 || new Set(ids.map(id => groupOf.get(id))).size < 2) continue;
+    kept.push({ point: (item.point as string).trim(), comment_ids: ids });
+    if (kept.length === MAX_COMMON_GROUND) break;
+  }
+  return kept;
 }
 
 export function pairKey(a: string, b: string): string {

@@ -54,7 +54,9 @@ const server = createServer(async (request, response) => {
       { name: "공공성", comment_ids: ids.slice(0, half), core_claim: "공공의 이익을 우선해야 해요.", reasons: ["공동체에 미치는 영향을 고려해야 해요."] },
       { name: "실행성", comment_ids: ids.slice(half), core_claim: "실행 가능한 대안이 필요해요.", reasons: ["현장에서 적용할 방법을 살펴야 해요."] },
     ];
-    output = { groups, intersections: [{ group_a: "공공성", group_b: "실행성", common_points: ["문제 해결이 필요해요."], divergence: "우선하는 기준이 달라요." }] };
+    const commonIds = [ids[0], ids[half]].filter(id => id !== undefined);
+    output = { groups, intersections: [{ group_a: "공공성", group_b: "실행성", common_points: ["문제 해결이 필요해요."], divergence: "우선하는 기준이 달라요." }],
+      common_ground: commonIds.length === 2 ? [{ point: "주민 의견을 충분히 들어야 해요.", comment_ids: commonIds }] : [] };
   } else if (name === "comment_check") {
     const comment = requestBody.messages?.[1]?.content ?? "";
     const flagged = comment.includes("E2E_TONE_FLAG");
