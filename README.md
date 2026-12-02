@@ -28,6 +28,14 @@ Both AI routes require `Authorization: Bearer <token>` and use the configured Op
 
 One completed flow makes three provider requests (step 2, step 3, draft), each capped at $0.04; the conservative maximum is $0.12 per flow, excluding the briefing-time step-1 generation.
 
+## Feedback round (DEC-261202-feedback-round)
+
+- **Active categories**: 사회, 과학·기술, 교육. The crawler fetches `/society` and `/tech` only (교육 is unmapped). `/v1/categories` and the home feed show only these.
+- **Authored thought flows**: a team issue may carry `thought_flow`, which is stored in `team_issues.thought_flow_json` (migration `0030`). Its shape is `{question, issues[4], step2: {<issue>|"아직 잘 모르겠어요": {question, keywords[3], clues[3], next: {<keyword>|<clue>|"아직 모르겠어요": {question, keywords[3]}}}}, step3_clues[3]}`. When it is set, `thought_start` and `/v1/ai/thought-next` (`source: "authored"`) come from it. Otherwise AI steps apply the quality rules in `src/core/thought-authored.ts`, with one retry before the default step.
+- `POST /v1/ai/thought-why` with `{answers}` → `{question, hints[3], fallback}`.
+- `POST /v1/ai/thought-polish` with `{text}` → `{text, changed, fallback}`. Polishing is limited to spelling and connectives; if most of the user's words would not survive, the original is returned.
+- **Opinion map**: the response adds `common_ground: [{point, comment_count, group_count, group_ids}]` (0–2 points). A point needs cited comments from at least two groups.
+
 ## Booth mode survey and event log (DEC-261202-booth-mode)
 
 The app's event booth flow (`?issue=<id>&booth=1`) reuses the anonymous session, issue, comment, opinion-map and v2 thought routes. Only two booth-specific writes exist; both require `Authorization: Bearer <token>` and a public issue id (otherwise `401 login_required` / `404 not_found`). There is no gift route.
