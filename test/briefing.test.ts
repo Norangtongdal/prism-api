@@ -33,7 +33,20 @@ describe("structured Briefing validation", () => {
     expect(draft?.related_reasons).toEqual([{ id: 11, reason: "주말 이동 변화" }]);
     const article = { id: 11, title: "교통", provider: "지역지", category: "사회", url: "https://example.org/news", published_at: "2026-12-06", summary: null, ai_generated: false, summary_model: null };
     expect(parseCachedBriefing(JSON.stringify({ ...draft, related: [article] }), [10], [11])).toMatchObject({ fact_titles, related_reasons: draft?.related_reasons });
-    expect(validateBriefingDraft({ ...valid, related_reasons: [] }, [10], [11])).toBeNull();
+  });
+
+  it("drops only the invalid enrichment without rejecting a valid briefing", () => {
+    const noReasons = validateBriefingDraft({ ...valid, related_reasons: [] }, [10], [11]);
+    expect(noReasons).toMatchObject({ related_refs: [11], fact_titles: valid.fact_titles });
+    expect(noReasons).not.toHaveProperty("related_reasons");
+    const noTitles = validateBriefingDraft({ ...valid, fact_titles: ["제목", " "] }, [10], [11]);
+    expect(noTitles).toMatchObject({ facts: valid.facts, related_reasons: [{ id: 11, reason: valid.related_reasons[0] }] });
+    expect(noTitles).not.toHaveProperty("fact_titles");
+    const { fact_titles, related_reasons, ...legacy } = valid;
+    const draft = validateBriefingDraft(legacy, [10], [11]);
+    expect(draft).toMatchObject(legacy);
+    expect(draft).not.toHaveProperty("fact_titles");
+    expect(draft).not.toHaveProperty("related_reasons");
   });
 
   it("requires concerns to be short, bounded, and present in the draft", () => {
