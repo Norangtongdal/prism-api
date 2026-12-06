@@ -5,6 +5,11 @@ export type Category = typeof CATEGORIES[number];
 export const ACTIVE_CATEGORIES = ["사회", "과학·기술", "교육"] as const satisfies readonly Category[];
 export const isActiveCategory = (value: string): boolean => (ACTIVE_CATEGORIES as readonly string[]).includes(value);
 export type Env = Cloudflare.Env & { E2E_MODE?: string; OPENROUTER_BASE_URL?: string };
+/** Non-secret demo switch: "1" limits the public discovery lists to published
+ *  team issues and their source articles. Any other value keeps the normal
+ *  crawl-inclusive feed; detail, user-owned history and admin routes are
+ *  unaffected, so old links and QR codes keep resolving. */
+export const isTeamOnlyFeed = (env: Env): boolean => env.PUBLIC_TEAM_ONLY === "1";
 export type Article = { id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null; attribution?: string };
 // Derived AI rewrite (DEC-261116-article-rewrite-pipeline-4a7e): the report is
 // generated from the 10%-removed copy, the body from report + cleaned original.
