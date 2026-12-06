@@ -1,10 +1,14 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-26
+updated: 2026-12-06
 ---
 
 # TODO
+
+## 2026-12-06 — 연 1회 크롤링과 시연용 팀 전용 피드
+- [x] (2026-12-06) 수집 cron을 `0 0 6 12 *`로 바꾸고 `PUBLIC_TEAM_ONLY=1` 공개 목록 필터를 feature branch `feat/yearly-crawl-team-only`에 로컬 커밋했다. `npm run typecheck`, `npm test`(31 files / 273 tests), `git diff --check develop...HEAD` 통과. / DEC-261206-yearly-crawl-team-only-426d.
+- [ ] (2026-12-06) 사용자 승인 후 `feat/yearly-crawl-team-only` push, `develop` ff 통합, `wrangler deploy`로 cron·vars 반영, `/v1/home`·`/v1/issues`·`/v1/app/version`(0.4.0) 스모크. 완료 기준: 원격 트리거가 `0 0 6 12 *`이고 공개 목록이 게시 팀 이슈와 그 출처 기사만 반환한다 / DEC-261206-yearly-crawl-team-only-426d.
 
 ## 2026-11-26 — 팀 이슈 AI 브리핑과 댓글
 - [x] (2026-11-26) 게시 팀 이슈에 AI 브리핑 생성·캐시·무효화와 댓글 회귀 테스트를 추가했다. `npm run typecheck`, `npm test`(25 files / 227 tests), `git diff --check` 통과. 남은 작업: 0027 원격 적용·배포·운영 관측(별도 승인) / DEC-261126-team-issue-briefing-comments-8f2c.

@@ -1,10 +1,33 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-28
+updated: 2026-12-06
 ---
 
 # Progress
+
+## 2026-12-06 — 연 1회 크롤링과 시연용 팀 전용 피드 (DEC-261206-yearly-crawl-team-only-426d)
+
+### Completed
+
+- `wrangler.jsonc` 수집 cron을 `0 0 6 12 *`로 바꿨다. AI 전용 cron `10-50/10 * * * *`은 그대로다.
+- `PUBLIC_TEAM_ONLY=1`일 때 `/v1/home`, `/v1/issues`, `/v1/articles` 목록, `/v1/articles/{id}/perspectives`가 게시 팀 이슈와 그 출처 기사만 반환한다. 상세, `/v1/me/*` 기록, `/admin/api/*`는 그대로다.
+- `test/team-only-feed.test.ts`에 모드 on/off, 상세 접근, offset 페이지를 확인하는 테스트를 넣었다.
+- `LATEST_APP_VERSION` 0.4.0 변경은 별도 `chore` 커밋으로 먼저 넣었다.
+- `npm run typecheck`, `npm test`(31 files / 273 tests), `git diff --check develop...HEAD` 통과.
+
+### Blockers
+
+- 원격 반영(push, develop 통합, `wrangler deploy`)은 사용자 승인 대기다.
+
+### Notes
+
+- `vitest.config.ts`가 테스트 런타임의 `PUBLIC_TEAM_ONLY`를 빈 값으로 덮어 기존 테스트의 크롤 포함 계약을 유지한다.
+- `.agents` TODO/PROGRESS/DECISION 보존 정리는 기존 TODO 항목대로 별도 작업으로 남긴다.
+
+### Next
+
+- 승인 뒤 feature branch push, develop ff 통합, 배포, 스모크.
 
 ## 2026-11-28 — 0.3.11 패치 릴리스
 
