@@ -14,7 +14,7 @@
     "PRISM_CORS_ORIGIN": "tauri://localhost,https://tauri.localhost,http://tauri.localhost,http://localhost:1420,https://wprism.bdev.io",
     "ARTICLE_BODY_RETENTION_DAYS": "30",
     "PUBLIC_TEAM_ONLY": "1",
-    "LATEST_APP_VERSION": "0.4.0",
+    "LATEST_APP_VERSION": "0.4.1",
     "OPENROUTER_MODEL": "openai/gpt-6-luna",
     "OPENROUTER_FALLBACK_MODELS": "google/gemini-2.5-flash,meta-llama/llama-3.1-8b-instruct"
   },
