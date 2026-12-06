@@ -218,7 +218,7 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     const thought_start = validThoughtStart(data.thought_start) ? normalizeThoughtStart(data.thought_start) : null;
     if (!body.length && !perspectives.length && !question && !facts?.length && !impacts.length) return null;
     const members = sources.filter(s => allowedSources.has(s.id));
-    const evidence = reviewedImpactEvidence(issue, members, data.impacts) ?? cachedEvidence(data.impact_evidence, impacts, members);
+    const evidence = reviewedImpactEvidence(issue, members, data.impacts, data.facts) ?? cachedEvidence(data.impact_evidence, impacts, members);
     return {
       body, unconfirmed, perspectives, concerns, related, question, facts,
       ...(facts?.length === 2 && Array.isArray(data.fact_titles) && data.fact_titles.length === 2 && data.fact_titles.every(t => text(t, 60)) && { fact_titles: data.fact_titles }),
