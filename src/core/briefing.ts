@@ -17,8 +17,8 @@ export type BriefingDraft = {
   perspectives: BriefingPerspectiveDraft[];
   concerns: string[];
   related_refs: number[];
-  related_reasons: { id: number; reason: string }[];
-  fact_titles: string[];
+  related_reasons?: { id: number; reason: string }[];
+  fact_titles?: string[];
   question: string;
   thought_start: BriefingThoughtStart;
   facts: [string, string];
@@ -124,8 +124,8 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   };
   if (!value || typeof value !== "object" || Array.isArray(value)) return fail("object_shape");
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).sort().join(",") !== "body,concerns,fact_titles,facts,impacts,perspectives,question,related_reasons,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
-  if (!Array.isArray(raw.fact_titles) || raw.fact_titles.length !== 2 || !raw.fact_titles.every(t => text(t, 60))) return fail("facts");
+  const coreKeys = Object.keys(raw).filter(key => key !== "fact_titles" && key !== "related_reasons");
+  if (coreKeys.sort().join(",") !== "body,concerns,facts,impacts,perspectives,question,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
   if (!text(raw.summary, 1000)) return fail("summary");
   const sectionFailure = briefingSectionFailure(raw);
   if (sectionFailure) return fail(sectionFailure);
@@ -159,10 +159,12 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   const relatedSet = new Set(relatedIds);
   const related = raw.related_refs as unknown[];
   if (!related.every(id => Number.isSafeInteger(id) && relatedSet.has(id as number)) || new Set(related).size !== related.length) return fail("related_refs");
-  if (!Array.isArray(raw.related_reasons) || raw.related_reasons.length !== related.length || !raw.related_reasons.every(r => text(r, 100))) return fail("related_refs");
+  const titles = raw.fact_titles, reasons = raw.related_reasons;
   return {
-    fact_titles: raw.fact_titles.map(t => t.trim()),
-    related_reasons: raw.related_reasons.map((reason, i) => ({ id: related[i] as number, reason: reason.trim() })),
+    ...(Array.isArray(titles) && titles.length === 2 && titles.every(t => text(t, 60))
+      && { fact_titles: titles.map(t => t.trim()) }),
+    ...(Array.isArray(reasons) && reasons.length === related.length && reasons.every(r => text(r, 100))
+      && { related_reasons: reasons.map((reason, i) => ({ id: related[i] as number, reason: reason.trim() })) }),
     summary: raw.summary.trim(), body: (raw.body as string[]).map(item => item.trim()),
     unconfirmed: (raw.unconfirmed as string[]).map(item => item.trim()), perspectives,
     concerns: [...new Set((raw.concerns as string[]).map(item => item.trim()))], related_refs: related as number[],
