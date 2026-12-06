@@ -9,7 +9,7 @@
   "routes": [{ "pattern": "prism.bdev.io", "custom_domain": true }],
   "d1_databases": [{ "binding": "DB", "database_name": "prism-api", "database_id": "151a6c19-76ee-4203-bf0c-7ca23c2eb26d", "migrations_dir": "migrations" }],
   "ratelimits": [{ "name": "PASSWORD_HASH_LIMITER", "namespace_id": "2414291535942553", "simple": { "limit": 30, "period": 60 } }],
-  "triggers": { "crons": ["0 * * * *", "10-50/10 * * * *"] },
+  "triggers": { "crons": ["0 0 6 12 *", "10-50/10 * * * *"] },
   "vars": {
     "PRISM_CORS_ORIGIN": "tauri://localhost,https://tauri.localhost,http://tauri.localhost,http://localhost:1420,https://wprism.bdev.io",
     "ARTICLE_BODY_RETENTION_DAYS": "30",

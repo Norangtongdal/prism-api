@@ -17,11 +17,11 @@ const BACKFILL_CRON = "7 7 7 7 *";
 // summaries, briefings, rewrites and change notes without crawling, clustering
 // or pruning. Each invocation makes at most 17 provider requests (7 for
 // summaries/briefings including article retries, 8 for reports/rewrites,
-// 2 for change notes). Hourly ingestion adds at most 26 crawl requests.
+// 2 for change notes). The yearly ingestion run adds at most 26 crawl requests.
 //
 // Minutes 10-50/10: `reserveSummaryBudget` grants one active reservation per
 // month row (`reserved_micros=0` guard), so a run that starts at minute 0
-// alongside the hourly ingestion run would collide on every stage and log
+// alongside the yearly ingestion run would collide on every stage and log
 // `budget_cap` instead of generating. A run still active at the next ten-minute
 // mark only makes its successor's reservations fail while both overlap (the
 // successor counts those targets as skipped and stores nothing); the next free
@@ -64,6 +64,8 @@ async function persistScheduledRun(env: Env, startedAt: number, metrics: Record<
 }
 
 async function scheduledIngestion(env: Env): Promise<void> {
+  // Yearly ingestion run (`0 0 6 12 *`): crawl, clustering, body/session/auth
+  // pruning and the AI stages that follow the fresh crawl.
   const nowSeconds = Math.floor(Date.now() / 1000);
   const startedAt = nowSeconds;
   const metrics = scheduledMetrics("ingest");
