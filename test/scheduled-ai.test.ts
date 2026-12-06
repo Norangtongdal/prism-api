@@ -50,6 +50,7 @@ function briefingPayload(sourceId: number): string {
       evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }],
     concerns: ["상권 영향"],
     related_refs: [],
+    fact_titles: ["배경", "대응"], related_reasons: [],
     question: "통행 제한은 누구에게 영향을 줄까요?",
     thought_start: { question: "통행 제한에서 가장 신경 쓰이는 점은 무엇인가요?", issues: ["이동 경로", "상권 영향", "운행 계획", "지원 방안"] },
     facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],

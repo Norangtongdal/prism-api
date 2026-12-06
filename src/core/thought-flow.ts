@@ -109,10 +109,9 @@ export function validateThoughtNextOutput(value: unknown): ThoughtNextOutput | n
 }
 
 export function validateThoughtDraftOutput(value: unknown): string | null {
-  if (!object(value) || !exactKeys(value, "draft") || !boundedText(value.draft, MAX_DRAFT_CHARS)) return null;
+  if (!object(value) || !exactKeys(value, "draft") || !boundedText(value.draft, 220)) return null;
   const draft = value.draft.trim();
-  const sentenceCount = (draft.match(/[.!?。！？](?:["'”’)]*)/gu) ?? []).length;
-  if (sentenceCount < 1 || sentenceCount > 5 || !/요[.!?]$/u.test(draft)) return null;
+  if (Array.from(draft).length < 15 || !draft.startsWith("저는") || !/니다[.!]?$/u.test(draft)) return null;
   return draft;
 }
 
@@ -178,12 +177,32 @@ export function fallbackThoughtDraft(answers: ThoughtFlowAnswers): string {
   return Array.from(joined).slice(0, MAX_DRAFT_CHARS).join("");
 }
 
-export function validateThoughtDraftRequest(value: unknown): ThoughtFlowAnswers | null {
-  if (!object(value) || !exactKeys(value, "answers") || !object(value.answers)
+export type ThoughtDraftRequest = { answers: ThoughtFlowAnswers; issue_id?: number; issue_title?: string; lines?: { q: string; a: string }[] };
+
+export function validateThoughtDraftRequest(value: unknown): ThoughtDraftRequest | null {
+  if (!object(value) || Object.keys(value).some(k => !["answers", "issue_id", "issue_title", "lines"].includes(k)) || !object(value.answers)
     || !exactKeys(value.answers, "step1,step2,step3")
     || !validStep1(value.answers.step1, null)
     || !validStepAnswer(value.answers.step2, true)
     || !validStepAnswer(value.answers.step3, true)) return null;
   const thought = validateThoughtFlowData({ answers: value.answers, draft: "임시 초안이에요." }, null);
-  return thought?.answers ?? null;
+  if (!thought) return null;
+  const request: ThoughtDraftRequest = { answers: thought.answers };
+  if (value.issue_id !== undefined) {
+    if (typeof value.issue_id !== "number" || !Number.isSafeInteger(value.issue_id) || value.issue_id <= 0) return null;
+    request.issue_id = value.issue_id;
+  }
+  if (value.issue_title !== undefined) {
+    if (!boundedText(value.issue_title, 400)) return null;
+    request.issue_title = value.issue_title.trim();
+  }
+  if (value.lines !== undefined) {
+    if (!Array.isArray(value.lines) || !value.lines.length || value.lines.length > 4) return null;
+    request.lines = [];
+    for (const line of value.lines) {
+      if (!object(line) || !exactKeys(line, "a,q") || !boundedText(line.q, 200) || !boundedText(line.a, 800)) return null;
+      request.lines.push({ q: line.q.trim(), a: line.a.trim() });
+    }
+  }
+  return request;
 }

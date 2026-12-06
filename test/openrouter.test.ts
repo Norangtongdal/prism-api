@@ -31,7 +31,7 @@ describe("OpenRouter adapter", () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({
         model: "test/cheap", usage: { cost: 0.001 },
-        choices: [{ message: { content: JSON.stringify({ draft: "저는 이 점을 더 생각해 보고 싶어요." }) } }],
+        choices: [{ message: { content: JSON.stringify({ draft: "저는 이 점을 더 생각해 보고 싶습니다. 아직은 판단하기 어렵습니다." }) } }],
       }))
       .mockResolvedValueOnce(Response.json({
         model: "test/cheap", usage: { cost: 0.001 },
@@ -39,11 +39,13 @@ describe("OpenRouter adapter", () => {
       }));
     vi.stubGlobal("fetch", fetchMock);
     expect(await generateThoughtDraftAI(config, JSON.stringify({ answers: {} }), 40_000))
-      .toMatchObject({ ok: true, output: { draft: "저는 이 점을 더 생각해 보고 싶어요." } });
+      .toMatchObject({ ok: true, output: { draft: "저는 이 점을 더 생각해 보고 싶습니다. 아직은 판단하기 어렵습니다." } });
     expect(await generateThoughtDraftAI(config, JSON.stringify({ answers: {} }), 40_000))
       .toMatchObject({ ok: false, kind: "invalid_response", stageReason: "validator:thought_draft" });
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).messages[0].content)
-      .toContain("only the supplied user's answers");
+    const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(request.temperature).toBe(0.3);
+    expect(request.response_format.json_schema.schema.properties.draft.maxLength).toBe(220);
+    expect(request.messages[0].content).toContain("말투 예시");
   });
 
   it("ignores local base URL overrides unless E2E mode is explicit and the host is loopback", () => {
@@ -76,6 +78,7 @@ describe("OpenRouter adapter", () => {
       .mockResolvedValueOnce(Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용입니다."], unconfirmed: [], perspectives: [],
         concerns: ["가", "나", "다", "라", "마"], related_refs: [],
+        fact_titles: ["배경", "대응"], related_reasons: [],
         question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
         impacts: [
           { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
@@ -113,6 +116,7 @@ describe("OpenRouter adapter", () => {
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용입니다."], unconfirmed: [],
         perspectives: [{ name: "관점", keyword: "이동 편의", claim: "주장입니다.", evidence: "근거입니다.", alternative: null, source_ref: 999 }], related_refs: [],
+        fact_titles: ["배경", "대응"], related_reasons: [],
         concerns: [], question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
         impacts: [
           { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
@@ -147,13 +151,14 @@ describe("OpenRouter adapter", () => {
       const schema = request.response_format.json_schema.schema;
       expect(schema.required).toEqual(expect.arrayContaining([
         "summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs",
-        "question", "facts", "impacts", "thought_start",
+        "question", "facts", "fact_titles", "related_reasons", "impacts", "thought_start",
       ]));
       expect(schema.properties).not.toHaveProperty("applies_to");
       expect(schema.properties.facts).toMatchObject({ minItems: 2, maxItems: 2 });
       expect(schema.properties.impacts).toMatchObject({ minItems: 3, maxItems: 4 });
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용이에요."], unconfirmed: [], perspectives: [], concerns: [], related_refs: [],
+        fact_titles: ["배경", "대응"], related_reasons: [],
         question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
         impacts: [
           { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },

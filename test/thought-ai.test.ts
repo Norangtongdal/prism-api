@@ -20,11 +20,11 @@ describe("private thought AI budget fallback", () => {
     });
     expect(next).toMatchObject({ fallback: true, question: expect.stringMatching(/요\?$/) });
 
-    const draft = await aiThoughtDraft(cappedEnv, {
+    const draft = await aiThoughtDraft(cappedEnv, { answers: {
       step1: { kind: "choice", value: "시험의 공정성" },
       step2: { keywords: ["평가 기준"], text: "과정을 봐야 해요.", clue: null },
       step3: { keywords: ["설명 능력"], text: "풀이를 설명하면 좋겠어요." },
-    });
+    } });
     expect(draft.fallback).toBe(true);
     expect(draft.draft).toContain("시험의 공정성");
   });

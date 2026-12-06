@@ -646,7 +646,7 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
     return reply(request, env, 200, { step: input.step, ...result });
   }
   if (path === "/v1/ai/thought-why") {
-    const answers = validateThoughtDraftRequest(data);
+    const answers = Object.keys(data ?? {}).join(",") === "answers" ? validateThoughtDraftRequest(data)?.answers : null;
     if (!answers) return reply(request, env, 400, { error: "invalid_input" });
     return reply(request, env, 200, await aiThoughtWhy(env, answers));
   }
@@ -656,9 +656,9 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
     return reply(request, env, 200, await aiThoughtPolish(env, text));
   }
   if (path === "/v1/ai/thought-draft") {
-    const answers = validateThoughtDraftRequest(data);
-    if (!answers) return reply(request, env, 400, { error: "invalid_input" });
-    return reply(request, env, 200, await aiThoughtDraft(env, answers));
+    const draftRequest = validateThoughtDraftRequest(data);
+    if (!draftRequest) return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await aiThoughtDraft(env, draftRequest));
   }
   return reply(request, env, 404, { error: "not_found" });
 }

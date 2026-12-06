@@ -43,9 +43,14 @@ describe("adaptive thought flow validation", () => {
     expect(validateThoughtFlowData(record, ["시험의 공정성"])).toMatchObject(record);
     expect(validateThoughtFlowData(record, ["다른 쟁점"])).toBeNull();
     expect(validateThoughtFlowData({ ...record, draft: "x".repeat(501) }, null)).toBeNull();
-    expect(validateThoughtDraftRequest({ answers })).toMatchObject(answers);
-    expect(validateThoughtDraftOutput({ draft: record.draft })).toBe(record.draft);
-    expect(validateThoughtDraftOutput({ draft: "새로운 사실을 추가했어요." })).toBe("새로운 사실을 추가했어요.");
+    expect(validateThoughtDraftRequest({ answers })).toMatchObject({ answers });
+    const context = { issue_id: 42, issue_title: "평가 기준", lines: [{ q: "무엇이 중요할까요?", a: '직접 입력: "설명 능력"' }] };
+    expect(validateThoughtDraftRequest({ answers, ...context })).toMatchObject(context);
+    expect(validateThoughtDraftRequest({ answers, lines: [{ q: "?", a: "x".repeat(801) }] })).toBeNull();
+    expect(validateThoughtDraftOutput({ draft: record.draft })).toBeNull();
+    const draft = "저는 평가 기준을 더 살펴보고 싶습니다. 설명 능력이 중요하다고 봅니다.";
+    expect(validateThoughtDraftOutput({ draft })).toBe(draft);
+    expect(validateThoughtDraftOutput({ draft: `저는 ${"가".repeat(215)}봅니다.` })).toBeNull();
   });
 
   it("accepts an optional step-3 clue and includes it in the answer-only draft", () => {
@@ -54,11 +59,11 @@ describe("adaptive thought flow validation", () => {
       step3: { keywords: ["아직 모르겠어요"], text: "아직 판단하기 어려워요.", clue: "공정성 기준" },
     };
     const request = validateThoughtDraftRequest({ answers: unsureAnswers });
-    expect(request?.step3).toMatchObject({ clue: "공정성 기준" });
-    expect(fallbackThoughtDraft(request!)).toContain("공정성 기준");
+    expect(request?.answers.step3).toMatchObject({ clue: "공정성 기준" });
+    expect(fallbackThoughtDraft(request!.answers)).toContain("공정성 기준");
     expect(validateThoughtDraftRequest({
       answers: { ...answers, step3: { keywords: ["아직 모르겠어요"], text: "" } },
-    })?.step3).toMatchObject({ keywords: ["아직 모르겠어요"] });
+    })?.answers.step3).toMatchObject({ keywords: ["아직 모르겠어요"] });
     expect(validateThoughtDraftRequest({
       answers: { ...answers, step3: { keywords: ["설명 능력"], text: "", clue: "공정성 기준" } },
     })).toBeNull();

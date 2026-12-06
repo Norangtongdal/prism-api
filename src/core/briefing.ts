@@ -17,6 +17,8 @@ export type BriefingDraft = {
   perspectives: BriefingPerspectiveDraft[];
   concerns: string[];
   related_refs: number[];
+  related_reasons: { id: number; reason: string }[];
+  fact_titles: string[];
   question: string;
   thought_start: BriefingThoughtStart;
   facts: [string, string];
@@ -122,7 +124,8 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   };
   if (!value || typeof value !== "object" || Array.isArray(value)) return fail("object_shape");
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).sort().join(",") !== "body,concerns,facts,impacts,perspectives,question,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
+  if (Object.keys(raw).sort().join(",") !== "body,concerns,fact_titles,facts,impacts,perspectives,question,related_reasons,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
+  if (!Array.isArray(raw.fact_titles) || raw.fact_titles.length !== 2 || !raw.fact_titles.every(t => text(t, 60))) return fail("facts");
   if (!text(raw.summary, 1000)) return fail("summary");
   const sectionFailure = briefingSectionFailure(raw);
   if (sectionFailure) return fail(sectionFailure);
@@ -156,7 +159,10 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   const relatedSet = new Set(relatedIds);
   const related = raw.related_refs as unknown[];
   if (!related.every(id => Number.isSafeInteger(id) && relatedSet.has(id as number)) || new Set(related).size !== related.length) return fail("related_refs");
+  if (!Array.isArray(raw.related_reasons) || raw.related_reasons.length !== related.length || !raw.related_reasons.every(r => text(r, 100))) return fail("related_refs");
   return {
+    fact_titles: raw.fact_titles.map(t => t.trim()),
+    related_reasons: raw.related_reasons.map((reason, i) => ({ id: related[i] as number, reason: reason.trim() })),
     summary: raw.summary.trim(), body: (raw.body as string[]).map(item => item.trim()),
     unconfirmed: (raw.unconfirmed as string[]).map(item => item.trim()), perspectives,
     concerns: [...new Set((raw.concerns as string[]).map(item => item.trim()))], related_refs: related as number[],
@@ -213,6 +219,8 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     const evidence = reviewedImpactEvidence(issue, members, data.impacts) ?? cachedEvidence(data.impact_evidence, impacts, members);
     return {
       body, unconfirmed, perspectives, concerns, related, question, facts,
+      ...(facts?.length === 2 && Array.isArray(data.fact_titles) && data.fact_titles.length === 2 && data.fact_titles.every(t => text(t, 60)) && { fact_titles: data.fact_titles }),
+      ...(Array.isArray(data.related_reasons) && { related_reasons: data.related_reasons.slice(0, 8).filter(r => related.some(a => a.id === r?.id) && text(r.reason, 100)).map(({id, reason}) => ({id, reason})) }),
       impacts: impacts.length ? impacts : null, thought_start,
       ...(evidence.length ? { impact_evidence: evidence } : {}),
       input_source_ids: Array.isArray(data.input_source_ids) ? [...new Set(data.input_source_ids.filter(id => allowedSources.has(id)))] : null,
