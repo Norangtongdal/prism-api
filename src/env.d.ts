@@ -6,6 +6,12 @@ declare namespace Cloudflare {
     DB: D1Database;
     PRISM_CORS_ORIGIN: string;
     ARTICLE_BODY_RETENTION_DAYS: string;
+    // Non-secret demo switch. "1" makes the public discovery lists
+    // (/v1/home, /v1/issues, /v1/articles and /v1/articles/{id}/perspectives)
+    // show only published team issues and their source articles. Unset or any
+    // other value keeps the crawl-inclusive feed. Detail, user-owned history
+    // and admin routes are unaffected.
+    PUBLIC_TEAM_ONLY?: string;
     // Optional monthly AI budget cap in USD micros (e.g. "20000000" = $20).
     // Unset, empty, or zero means unlimited: reservations skip the cap check.
     // Deliberately absent from wrangler.jsonc.

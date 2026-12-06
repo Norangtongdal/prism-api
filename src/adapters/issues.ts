@@ -371,7 +371,17 @@ export async function publicMapIssue(db: D1Database, articleId: number): Promise
     ) ORDER BY priority DESC,issue_id LIMIT 1`).bind(articleId, articleId, articleId).first<number>("issue_id");
 }
 
-export async function listIssues(db: D1Database, offset: number): Promise<PublicIssue[]> {
+export async function listIssues(db: D1Database, offset: number, teamOnly = false): Promise<PublicIssue[]> {
+  const pins = await db.prepare("SELECT issue_id,pinned_position FROM issue_admin_state WHERE pinned_position IS NOT NULL")
+    .all<{ issue_id: number; pinned_position: number }>();
+  const pinOrder = new Map(pins.results.map(row => [row.issue_id,row.pinned_position]));
+  if (teamOnly) {
+    // Demo team-only mode: page the published team issues directly so offset
+    // keeps walking the visible list. Detail and admin reads are unaffected.
+    const teamIssues = (await listTeamIssues(db)).slice(offset, offset + ISSUES_PAGE_LIMIT);
+    return sortIssues(await Promise.all(teamIssues.map(team => teamPublicIssue(db, team))), pinOrder)
+      .slice(0, ISSUES_PAGE_LIMIT);
+  }
   const rows = await db.prepare(`${ISSUE_POOL_SQL},
     selected AS (SELECT pool.*,adm.pinned_position FROM pool LEFT JOIN issue_admin_state adm ON adm.issue_id=pool.issue_id
       ORDER BY CASE WHEN adm.pinned_position IS NULL THEN 1 ELSE 0 END,adm.pinned_position,issue_updated_at DESC,issue_id DESC
@@ -381,16 +391,14 @@ export async function listIssues(db: D1Database, offset: number): Promise<Public
   const teamIssues = offset === 0
     ? await Promise.all((await listTeamIssues(db)).map(team => teamPublicIssue(db, team)))
     : [];
-  const [pins] = await Promise.all([
-    db.prepare("SELECT issue_id,pinned_position FROM issue_admin_state WHERE pinned_position IS NOT NULL")
-      .all<{ issue_id: number; pinned_position: number }>(),
-  ]);
-  const pinOrder = new Map(pins.results.map(row => [row.issue_id,row.pinned_position]));
-  return [...hydrateIssues(rows.results), ...teamIssues]
-    .sort((a, b) => (pinOrder.has(a.id) ? 0 : 1) - (pinOrder.has(b.id) ? 0 : 1)
-      || (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0)
-      || b.updated_at - a.updated_at || b.id - a.id)
+  return sortIssues([...hydrateIssues(rows.results), ...teamIssues], pinOrder)
     .slice(0, ISSUES_PAGE_LIMIT);
+}
+
+function sortIssues(issues: PublicIssue[], pinOrder: Map<number, number>): PublicIssue[] {
+  return issues.sort((a, b) => (pinOrder.has(a.id) ? 0 : 1) - (pinOrder.has(b.id) ? 0 : 1)
+    || (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0)
+    || b.updated_at - a.updated_at || b.id - a.id);
 }
 
 export async function getIssue(db: D1Database, issueId: number): Promise<PublicIssue | null> {

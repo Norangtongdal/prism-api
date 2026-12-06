@@ -41,6 +41,7 @@ export async function homeFeed(
   offset: number,
   snapshotAt: number,
   personalized: boolean,
+  teamOnly = false,
 ): Promise<HomeFeed> {
   const [cursor, interests] = await Promise.all([
     userId === null
@@ -58,13 +59,15 @@ export async function homeFeed(
   // ordering and the interest reason. `추천순`/`최신순` themselves are untouched:
   // with personalization off, 추천순 falls back to the plain recency order.
   const personalizedSort = sort === "recommended" && personalized;
+  // Team-only demo mode pages the team issues directly; the crawl-inclusive
+  // feed keeps loading them on the first page only, as before.
   const [count, teamIssues, pins] = await Promise.all([
-    countNewIssues(db, lastHomeViewAt),
-    offset === 0 ? listTeamIssues(db) : Promise.resolve([]),
+    countNewIssues(db, lastHomeViewAt, teamOnly),
+    teamOnly || offset === 0 ? listTeamIssues(db) : Promise.resolve([]),
     db.prepare("SELECT issue_id,pinned_position FROM issue_admin_state WHERE pinned_position IS NOT NULL")
       .all<{ issue_id: number; pinned_position: number }>(),
   ]);
-  const rows = await fetchHomePage(db, userId, category, personalizedSort, offset);
+  const rows = teamOnly ? [] : await fetchHomePage(db, userId, category, personalizedSort, offset);
   // The reason depends on the personalization setting, not on the sort: `최신순`
   // still labels an interest-matched issue, but opting out removes the reason.
   const issues = groupHomeRows(rows, matchedInterests, personalized);
@@ -90,6 +93,16 @@ export async function homeFeed(
     || (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0)
     || (personalizedSort ? Number(b.recommendation_interest !== null) - Number(a.recommendation_interest !== null) : 0)
     || b.updated_at - a.updated_at || b.id - a.id);
+  if (teamOnly) {
+    return {
+      items: issues.slice(offset, offset + HOME_PAGE_SIZE),
+      new_issue_count: count,
+      last_home_view_at: lastHomeViewAt,
+      snapshot_at: snapshotAt,
+      interests: matchedInterests,
+      has_more: issues.length > offset + HOME_PAGE_SIZE,
+    };
+  }
   const hasMore = issues.length > HOME_PAGE_SIZE;
   return {
     items: issues.slice(0, HOME_PAGE_SIZE),
@@ -101,8 +114,14 @@ export async function homeFeed(
   };
 }
 
-export async function countNewIssues(db: D1Database, since: number | null): Promise<number> {
+export async function countNewIssues(db: D1Database, since: number | null, teamOnly = false): Promise<number> {
   if (since === null) return 0;
+  if (teamOnly) {
+    const teamRow = await db.prepare(`SELECT COUNT(*) AS count FROM team_issues team
+      WHERE team.status='published' AND team.category IN (${ACTIVE_SQL}) AND team.updated_at>?`)
+      .bind(since).first<CountRow>();
+    return teamRow?.count ?? 0;
+  }
   const row = await db.prepare(`SELECT COUNT(*) AS count FROM (
     SELECT issue.updated_at FROM issue_generation_state state
       JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id

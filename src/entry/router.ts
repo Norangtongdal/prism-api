@@ -1,6 +1,6 @@
 import type { Article, Env } from "../types";
 import { MIN_PUBLIC_COMMENTS } from "../core/opinion-map";
-import { ACTIVE_CATEGORIES } from "../types";
+import { ACTIVE_CATEGORIES, isTeamOnlyFeed } from "../types";
 import { article, articleDetail, records } from "../adapters/db";
 import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues, publicMapIssue } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
@@ -20,6 +20,11 @@ import { validateBoothEvents, validateBoothSurvey } from "../core/booth";
 import { boothStatus, recordBoothEvents, saveBoothSurvey } from "../adapters/booth";
 
 const MAX_BODY = 8192;
+
+// Demo team-only mode (PUBLIC_TEAM_ONLY="1"): a discovery list keeps only the
+// articles that are sources of a published team issue.
+const TEAM_ONLY_ARTICLE_FILTER = `AND EXISTS(SELECT 1 FROM team_issue_sources ts JOIN team_issues tt ON tt.id=ts.issue_id
+      WHERE ts.article_id=articles.id AND tt.status='published')`;
 
 export function reply(request: Request, env: Env, status: number, payload: unknown): Response {
   const headers = new Headers({
@@ -302,24 +307,28 @@ async function listArticles(request: Request, env: Env, url: URL): Promise<Respo
   const order = sort === "newest" ? "fetched_at DESC" : "id DESC";
   const categoryFilter = category ? "category=? AND " : "";
   const categoryBindings = category ? [category] : [];
+  const teamOnlyFilter = isTeamOnlyFeed(env) ? TEAM_ONLY_ARTICLE_FILTER : "";
   const sql = `SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles
     WHERE NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
       WHERE s.article_id=articles.id AND t.status='draft' AND articles.fetched_at=0
         AND NOT EXISTS(SELECT 1 FROM issue_generation_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM issue_articles l WHERE l.article_id=articles.id))
+      ${teamOnlyFilter}
       AND ${categoryFilter}(?='' OR instr(lower(title),lower(?))>0) ORDER BY ${order},id DESC LIMIT 20 OFFSET ?`;
   const result = await env.DB.prepare(sql).bind(...categoryBindings, query, query, offset).all<Record<string, unknown>>();
   return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
 async function listPerspectives(request: Request, env: Env, article: Article): Promise<Response> {
+  const teamOnlyFilter = isTeamOnlyFeed(env) ? TEAM_ONLY_ARTICLE_FILTER : "";
   const result = await env.DB.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE category=? AND id!=?
     AND NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
       WHERE s.article_id=articles.id AND t.status='draft' AND articles.fetched_at=0
         AND NOT EXISTS(SELECT 1 FROM issue_generation_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM issue_articles l WHERE l.article_id=articles.id))
+    ${teamOnlyFilter}
     ORDER BY fetched_at DESC,id DESC LIMIT 10`).bind(article.category, article.id).all<Omit<Article, "ai_generated">>();
   return reply(request, env, 200, { items: result.results
     .map(item => ({ ...item, ai_generated: item.summary !== null })) });
@@ -414,7 +423,7 @@ async function issuesRoute(request: Request, env: Env, url: URL): Promise<Respon
   const rawOffset = url.searchParams.get("offset") ?? "0";
   const offset = /^\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request, env, 400, { error: "invalid_filter" });
-  return reply(request, env, 200, { items: await listIssues(env.DB, offset) });
+  return reply(request, env, 200, { items: await listIssues(env.DB, offset, isTeamOnlyFeed(env)) });
 }
 
 async function issueDetailRoute(request: Request, env: Env, issueId: number): Promise<Response> {
@@ -441,7 +450,7 @@ async function homeRoute(request: Request, env: Env, url: URL): Promise<Response
     return reply(request, env, 400, { error: "invalid_filter" });
   }
   const personalization = user === null ? false : (await getRecommendationSettings(env.DB, user)).personalization;
-  const result = await homeFeed(env.DB, user, guestSince, category, sort as "recommended" | "newest", offset, nowSeconds, personalization);
+  const result = await homeFeed(env.DB, user, guestSince, category, sort as "recommended" | "newest", offset, nowSeconds, personalization, isTeamOnlyFeed(env));
   return reply(request, env, 200, result);
 }
 
