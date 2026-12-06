@@ -236,6 +236,7 @@ async function generateTeamIssueBriefing(env: Env, target: TeamBriefingTarget, m
   }
   const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
     input_source_ids: target.sources.map(source => source.id),
+    fact_titles: generated.output.fact_titles,
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: [],
     question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
     thought_start: generated.output.thought_start };
@@ -317,6 +318,7 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
   const relatedIds = new Set(generated.output.related_refs);
   const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
     input_source_ids: issue.sources.map(source => source.id),
+    fact_titles: generated.output.fact_titles, related_reasons: generated.output.related_reasons,
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: issue.related.filter(item => relatedIds.has(item.id)),
     question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
     thought_start: generated.output.thought_start };

@@ -33,6 +33,8 @@ export type BriefingData = {
   related: Article[];
   question?: string | null;
   facts?: string[] | null;
+  fact_titles?: string[];
+  related_reasons?: { id: number; reason: string }[];
   impacts?: BriefingImpact[] | null;
   impact_evidence?: ImpactEvidence[];
   thought_start: BriefingThoughtStart | null;

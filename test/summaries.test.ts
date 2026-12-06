@@ -17,6 +17,7 @@ function mockedSummary(cost = 0.001): Response {
 
 function mockedBriefing(sourceId: number, cost = 0.001, related_refs: number[] = []): Response {
   return Response.json({ model: "test/structured", usage: { cost }, choices: [{ message: { content: JSON.stringify({
+    fact_titles: ["배경", "대응"], related_reasons: related_refs.map(() => "대체 교통 현황"),
     summary: "검증된 이슈 요약", body: ["지자체가 주말 통행 제한을 검토하고 있습니다."], unconfirmed: ["시행 구간은 아직 확인되지 않았습니다."],
     perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 이동 수단을 먼저 보강해야 합니다.", evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }], concerns: ["상권 영향"], related_refs,
     question: "통행 제한은 누구에게 영향을 줄까요?",

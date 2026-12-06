@@ -8,6 +8,7 @@ const valid = {
   perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 교통을 보강해야 합니다.", evidence: "배차 현황을 함께 봐야 합니다.", alternative: null, source_ref: 10 }],
   concerns: ["상권 영향", "도로 혼잡"],
   related_refs: [11],
+  fact_titles: ["통행 제한 논의", "주민 의견 수렴"], related_reasons: ["주말 이동 변화"],
   question: "통행 제한은 누구에게 영향을 줄까요?",
   thought_start: { question: "이 이슈에서 가장 신경 쓰이는 점은 무엇인가요?", issues: ["근로시간", "임금 변화", "돌봄 부담", "업무 방식"] },
   facts: [
@@ -24,6 +25,15 @@ const valid = {
 describe("structured Briefing validation", () => {
   it("accepts source-referenced sections and selected related IDs", () => {
     expect(validateBriefingDraft(valid, [10], [11])).toMatchObject({ summary: valid.summary, perspectives: valid.perspectives, concerns: valid.concerns, related_refs: [11] });
+  });
+
+  it("keeps fact titles in order and associates reasons with the selected article IDs", () => {
+    const fact_titles = ["통행 제한 논의", "주민 의견 수렴"];
+    const draft = validateBriefingDraft({ ...valid, fact_titles, related_reasons: ["주말 이동 변화"] }, [10], [11]);
+    expect(draft?.related_reasons).toEqual([{ id: 11, reason: "주말 이동 변화" }]);
+    const article = { id: 11, title: "교통", provider: "지역지", category: "사회", url: "https://example.org/news", published_at: "2026-12-06", summary: null, ai_generated: false, summary_model: null };
+    expect(parseCachedBriefing(JSON.stringify({ ...draft, related: [article] }), [10], [11])).toMatchObject({ fact_titles, related_reasons: draft?.related_reasons });
+    expect(validateBriefingDraft({ ...valid, related_reasons: [] }, [10], [11])).toBeNull();
   });
 
   it("requires concerns to be short, bounded, and present in the draft", () => {

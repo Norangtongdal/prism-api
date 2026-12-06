@@ -1,4 +1,4 @@
-import type { ThoughtNextRequest, ThoughtFlowAnswers } from "../core/thought-flow";
+import type { ThoughtNextRequest, ThoughtFlowAnswers, ThoughtDraftRequest } from "../core/thought-flow";
 import { fallbackThoughtDraft, fallbackThoughtNext } from "../core/thought-flow";
 import { fallbackThoughtWhy, polishKeepsUserWords, thoughtNextQualityIssue, type ThoughtWhyOutput } from "../core/thought-authored";
 import { utcMonth } from "../core/summaries";
@@ -70,7 +70,7 @@ export async function aiThoughtNext(
 
 export async function aiThoughtDraft(
   env: Env,
-  answers: ThoughtFlowAnswers,
+  { answers, issue_title, lines }: ThoughtDraftRequest,
 ): Promise<{ draft: string; fallback: boolean }> {
   const fallbackDraft = fallbackThoughtDraft(answers);
   const now = Math.floor(Date.now() / 1000);
@@ -80,7 +80,10 @@ export async function aiThoughtDraft(
     return { draft: fallbackDraft, fallback: true };
   }
   try {
-    const generated = await generateThoughtDraftAI(env, JSON.stringify({ answers }), reservation.amount);
+    const input = lines
+      ? lines.map(({ q, a }, i) => `${i + 1}. 질문: ${q}\n   답: ${a}`).join("\n")
+      : JSON.stringify({ answers });
+    const generated = await generateThoughtDraftAI(env, `${issue_title ? `[이슈] ${issue_title}\n\n` : ""}[사용자 답변]\n${input}`, reservation.amount);
     await settleSummaryBudget(env.DB, reservation, generated.ok ? generated.costMicros : settleCharge(generated));
     if (generated.ok) return { draft: generated.output.draft, fallback: false };
     console.warn(JSON.stringify({

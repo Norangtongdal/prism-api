@@ -43,6 +43,7 @@ function aiBriefing(sourceRef: number): string {
     }],
     concerns: ["비용"],
     related_refs: [],
+    fact_titles: ["배경", "대응"], related_reasons: [],
     question: "이 문제를 어떻게 볼까요?",
     thought_start: { question: "가장 중요한 것은 무엇인가요?", issues: ["공정성", "비용", "신뢰", "속도"] },
     facts: ["공공 자료가 공개되었어요.", "기관이 검토를 시작했어요."],

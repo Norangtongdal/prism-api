@@ -18,6 +18,7 @@ const server = createServer(async (request, response) => {
     perspectives: [],
     concerns: [],
     related_refs: [],
+    fact_titles: ["배경", "대응"], related_reasons: [],
     question: "시험 감독과 평가 방식, 어디까지 손볼까요?",
     facts: [
       "세무사 시험 수석 합격자가 초소형 카메라와 생성형 AI로 부정행위를 했다고 자백했고, 다른 국가시험에서도 AI 스마트안경 부정행위가 잇따라 적발됐어요.",
