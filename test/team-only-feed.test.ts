@@ -99,6 +99,12 @@ describe("team-only public feed mode", () => {
     const onHome = await (await call("/v1/home", undefined, TEAM_ONLY)).json() as HomeFeed;
     expect(onHome.items.map(item => item.id)).toEqual([90_002]);
 
+    // The new-issue badge counts only what the visible feed can show.
+    const offBadge = await (await call(`/v1/home?since=${now - 100}`)).json() as HomeFeed;
+    expect(offBadge.new_issue_count).toBe(2);
+    const onBadge = await (await call(`/v1/home?since=${now - 100}`, undefined, TEAM_ONLY)).json() as HomeFeed;
+    expect(onBadge.new_issue_count).toBe(1);
+
     // Detail routes keep resolving crawled issues and articles reached by old links.
     expect((await call("/v1/issues/90001", undefined, TEAM_ONLY)).status).toBe(200);
     expect((await call("/v1/articles/91001", undefined, TEAM_ONLY)).status).toBe(200);
