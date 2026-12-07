@@ -17,12 +17,12 @@ function mockedSummary(cost = 0.001): Response {
 
 function mockedBriefing(sourceId: number, cost = 0.001, related_refs: number[] = []): Response {
   return Response.json({ model: "test/structured", usage: { cost }, choices: [{ message: { content: JSON.stringify({
-    fact_titles: ["배경", "대응"], related_reasons: related_refs.map(() => "대체 교통 현황"),
+    fact_titles: ["배경", "범위", "대응"], related_reasons: related_refs.map(() => "대체 교통 현황"),
     summary: "검증된 이슈 요약", body: ["지자체가 주말 통행 제한을 검토하고 있습니다."], unconfirmed: ["시행 구간은 아직 확인되지 않았습니다."],
     perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 이동 수단을 먼저 보강해야 합니다.", evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }], concerns: ["상권 영향"], related_refs,
     question: "통행 제한은 누구에게 영향을 줄까요?",
     thought_start: { question: "통행 제한에서 가장 신경 쓰이는 점은 무엇인가요?", issues: ["이동 경로", "상권 영향", "운행 계획", "지원 방안"] },
-    facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],
+    facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요.", "기관은 주민 의견을 받고 있어요."],
     impacts: [
       { situation: "대중교통 이용자", change: "대체 이동이 늘 수 있어요.", worry: "혼잡이 커질 수 있어요.", unknown: "운행 계획은 아직 정해지지 않았어요." },
       { situation: "상인", change: "방문 경로가 바뀔 수 있어요.", worry: "매출이 줄 수 있어요.", unknown: "지원 방안은 아직 정해지지 않았어요." },
@@ -98,7 +98,7 @@ describe("summary generation and public fields", () => {
     expect(payload.briefing?.body).toEqual(["지자체가 주말 통행 제한을 검토하고 있습니다."]);
     expect(payload.briefing).toMatchObject({
       question: "통행 제한은 누구에게 영향을 줄까요?",
-      facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],
+      facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요.", "기관은 주민 의견을 받고 있어요."],
       impacts: expect.arrayContaining([expect.objectContaining({ situation: "대중교통 이용자" })]),
       related: [expect.objectContaining({id:1799003})],
     });

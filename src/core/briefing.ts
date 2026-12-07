@@ -21,7 +21,7 @@ export type BriefingDraft = {
   fact_titles?: string[];
   question: string;
   thought_start: BriefingThoughtStart;
-  facts: [string, string];
+  facts: [string, string, string];
   impacts: [BriefingImpact, BriefingImpact, BriefingImpact] | [BriefingImpact, BriefingImpact, BriefingImpact, BriefingImpact];
 };
 
@@ -96,11 +96,11 @@ function impactLabel(value: unknown): value is string {
 
 // First failing check among the three editorial sections, or null. One helper so
 // generated drafts and the reviewed patch data cannot drift apart.
-export function briefingSectionFailure(value: unknown): BriefingSectionCheck | null {
+export function briefingSectionFailure(value: unknown, edition: "new" | "historical" = "new"): BriefingSectionCheck | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "question";
   const data = value as Record<string, unknown>;
   if (!tentativeQuestion(data.question, 160)) return "question";
-  if (!Array.isArray(data.facts) || data.facts.length !== 2 || !data.facts.every(item => haeyoParagraph(item, 300))) return "facts";
+  if (!Array.isArray(data.facts) || data.facts.length !== (edition === "historical" ? 2 : 3) || !data.facts.every(item => haeyoParagraph(item, 300))) return "facts";
   if (!Array.isArray(data.impacts) || data.impacts.length < 3 || data.impacts.length > 4) return "impacts_count";
   const situations = new Set<string>();
   for (const item of data.impacts) {
@@ -161,7 +161,7 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   if (!related.every(id => Number.isSafeInteger(id) && relatedSet.has(id as number)) || new Set(related).size !== related.length) return fail("related_refs");
   const titles = raw.fact_titles, reasons = raw.related_reasons;
   return {
-    ...(Array.isArray(titles) && titles.length === 2 && titles.every(t => text(t, 60))
+    ...(Array.isArray(titles) && titles.length === 3 && titles.every(t => text(t, 60))
       && { fact_titles: titles.map(t => t.trim()) }),
     ...(Array.isArray(reasons) && reasons.length === related.length && reasons.every(r => text(r, 100))
       && { related_reasons: reasons.map((reason, i) => ({ id: related[i] as number, reason: reason.trim() })) }),
@@ -169,7 +169,7 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
     unconfirmed: (raw.unconfirmed as string[]).map(item => item.trim()), perspectives,
     concerns: [...new Set((raw.concerns as string[]).map(item => item.trim()))], related_refs: related as number[],
     question: (raw.question as string).trim(), thought_start: normalizeThoughtStart(raw.thought_start),
-    facts: (raw.facts as string[]).map(item => item.trim()) as [string, string],
+    facts: (raw.facts as string[]).map(item => item.trim()) as BriefingDraft["facts"],
     impacts: impacts as BriefingDraft["impacts"],
   };
 }
@@ -211,7 +211,7 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     // "-ㄹ까요?" question contract, or with topic chips, must stay readable.
     const question = text(data.question, 160) && sentences(data.question) === 1
       && (data.question.match(/\?/gu) ?? []).length === 1 && data.question.trim().endsWith("요?") ? data.question : null;
-    const facts = Array.isArray(data.facts) ? data.facts.slice(0, 2).filter(item => haeyoParagraph(item, 300)) : null;
+    const facts = Array.isArray(data.facts) ? data.facts.slice(0, 3).filter(item => haeyoParagraph(item, 300)) : null;
     const impacts = Array.isArray(data.impacts) ? data.impacts.slice(0, 4).filter(cachedImpact) : [];
     const unconfirmed = Array.isArray(data.unconfirmed) ? data.unconfirmed.slice(0, 10).filter(item => text(item, 240)) : [];
     const concerns = Array.isArray(data.concerns) ? data.concerns.slice(0, 4).filter(item => text(item, CONCERN_MAX_CHARS)) : [];
@@ -221,7 +221,7 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     const evidence = reviewedImpactEvidence(issue, members, data.impacts, data.facts) ?? cachedEvidence(data.impact_evidence, impacts, members);
     return {
       body, unconfirmed, perspectives, concerns, related, question, facts,
-      ...(facts?.length === 2 && Array.isArray(data.fact_titles) && data.fact_titles.length === 2 && data.fact_titles.every(t => text(t, 60)) && { fact_titles: data.fact_titles }),
+      ...(facts?.length && Array.isArray(data.facts) && facts.length === data.facts.length && Array.isArray(data.fact_titles) && data.fact_titles.length === facts.length && data.fact_titles.every(t => text(t, 60)) && { fact_titles: data.fact_titles }),
       ...(Array.isArray(data.related_reasons) && { related_reasons: data.related_reasons.slice(0, 8).filter(r => related.some(a => a.id === r?.id) && text(r.reason, 100)).map(({id, reason}) => ({id, reason})) }),
       impacts: impacts.length ? impacts : null, thought_start,
       ...(evidence.length ? { impact_evidence: evidence } : {}),

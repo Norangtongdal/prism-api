@@ -5,7 +5,8 @@ import worker from "../src/index";
 import type { Env, BriefingData, Article } from "../src/types";
 import manifest from "../scripts/briefing-patches/2026-11-26.manifest.json";
 import revision from "../scripts/briefing-patches/8187-edition-2.json";
-import { parseCachedBriefing } from "../src/core/briefing";
+import numbered from "../scripts/briefing-patches/8187-numbered.json";
+import { briefingSectionFailure, parseCachedBriefing } from "../src/core/briefing";
 import { initializeSchema } from "./setup-db";
 
 declare module "cloudflare:test" { interface ProvidedEnv extends Env {} }
@@ -20,6 +21,12 @@ it("recognizes both exact editions and refuses altered second-edition facts, row
     expect(first?.impacts).toEqual(target.after.impacts);
     expect(first?.impact_evidence?.map(e => e.kind)).toEqual(target.after.impacts.map(() => "editorial"));
     if (target.issue_id !== revision.issue_id) continue;
+    expect(Object.keys(numbered.after)).toEqual(["facts"]);
+    const [one, two, three] = numbered.after.facts;
+    expect([one.replace(/자백했어요\.$/u, "자백했고,") + " " + two, three]).toEqual(target.after.facts);
+    const split = {...target.after, ...numbered.after};
+    expect(briefingSectionFailure(split)).toBeNull();
+    expect(parse(split)).toMatchObject({facts: split.facts, impacts: first?.impacts, impact_evidence: first?.impact_evidence});
     const next = {...target.after, ...revision.after};
     const second = parse(next);
     expect(second?.facts).toEqual(next.facts);
@@ -51,6 +58,7 @@ it("serves all four reviewed #8187 chips through public team detail without edit
   expect(response.status).toBe(200);
   const detail = await response.json() as {briefing:BriefingData};
   expect(detail.briefing.impacts).toEqual(target.after.impacts);
+  expect(detail.briefing.facts).toEqual(target.after.facts);
   expect(detail.briefing.impact_evidence?.map(e => e.kind)).toEqual(Array(4).fill("editorial"));
   expect(detail.briefing).not.toHaveProperty("applies_to");
   expect(JSON.stringify(detail)).not.toContain("private fixture sentinel");
