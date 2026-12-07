@@ -21,10 +21,26 @@ export type OpinionMapAnalysis = { groups: OpinionMapGroup[]; intersections: Opi
 export const MAX_COMMON_GROUND = 2;
 export const MIN_PUBLIC_COMMENTS = 15;
 export const MIN_GROUP_COMMENTS = 3;
+/** Shortest wait between a successful analysis and the next regeneration
+ *  (DEC-261207-opinion-map-regen). */
+export const MIN_REGENERATION_INTERVAL_SECONDS = 60;
 
-export function shouldRegenerate(previousCount: number, currentCount: number, analyzedAt: number, now: number): boolean {
-  const increase = currentCount - previousCount;
-  return increase > 0 && (increase >= Math.ceil(previousCount * 0.2) || increase >= 5) && now - analyzedAt >= 3600;
+/** A cached map is regenerated only when a public comment was added or edited
+ *  since the stored analysis, at least a minute after it. `previousIds` is the
+ *  id set stored with that analysis, or null when the stored result cannot be
+ *  read (treated as changed). `comments` is the viewer-independent analysis
+ *  input, so a change that lands after the input snapshot — while the analysis
+ *  is in flight or in the same second as its timestamp — is still seen on the
+ *  next eligible read instead of being lost. */
+export function shouldRegenerate(
+  previousIds: ReadonlySet<number> | null,
+  comments: ReadonlyArray<{ id: number; edited_at: number | null }>,
+  analyzedAt: number,
+  now: number,
+): boolean {
+  if (now - analyzedAt < MIN_REGENERATION_INTERVAL_SECONDS) return false;
+  if (previousIds === null) return true;
+  return comments.some(comment => !previousIds.has(comment.id) || (comment.edited_at !== null && comment.edited_at >= analyzedAt));
 }
 
 function shortName(value: unknown): value is string {
