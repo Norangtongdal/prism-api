@@ -5,7 +5,7 @@ import { generateOpinionMapAI } from "./openrouter";
 import { reserveSummaryBudget, settleSummaryBudget, configuredCapMicros } from "./summaries";
 import { settleCharge } from "./openrouter";
 
-type CommentRow = { id: number; user_id: number; body: string; created_at: number };
+type CommentRow = { id: number; user_id: number; body: string; created_at: number; edited_at: number | null };
 type AnalysisRow = { analyzed_at: number; public_comment_count: number; result: string };
 type HeaderRow = { title: string; category: string; updated_at: number; source_count: number };
 type Stored = OpinionMapDraft & { groups: OpinionMapGroup[] };
@@ -17,7 +17,7 @@ const MAX_PUBLIC_COMMENTS = 200;
 
 async function publicComments(db: D1Database, issueId: number, viewerId: number | null): Promise<CommentRow[]> {
   const blocked = viewerId === null ? "" : "AND c.user_id NOT IN (SELECT blocked_id FROM user_blocks WHERE blocker_id=?)";
-  const statement = db.prepare(`SELECT c.id,c.user_id,c.body,c.created_at FROM comments c WHERE c.issue_id=? AND c.deleted_at IS NULL AND c.admin_hidden_at IS NULL ${blocked} ORDER BY c.created_at DESC,c.id DESC LIMIT ?`);
+  const statement = db.prepare(`SELECT c.id,c.user_id,c.body,c.created_at,c.edited_at FROM comments c WHERE c.issue_id=? AND c.deleted_at IS NULL AND c.admin_hidden_at IS NULL ${blocked} ORDER BY c.created_at DESC,c.id DESC LIMIT ?`);
   return (viewerId === null ? await statement.bind(issueId, MAX_PUBLIC_COMMENTS).all<CommentRow>() : await statement.bind(issueId, viewerId, MAX_PUBLIC_COMMENTS).all<CommentRow>()).results;
 }
 
@@ -33,6 +33,13 @@ function stored(result: string): Stored | null {
     // Analyses stored before common ground existed simply have none.
     return { groups: parsed.groups, intersections: parsed.intersections, common_ground: Array.isArray(parsed.common_ground) ? parsed.common_ground : [] };
   } catch { return null; }
+}
+
+/** Ids stored with an analysis; null when that result cannot be read, which
+ *  counts as a change so a broken cache is replaced instead of pinned. */
+function analyzedCommentIds(result: string): Set<number> | null {
+  const parsed = stored(result);
+  return parsed ? new Set(parsed.groups.flatMap(group => group.comment_ids)) : null;
 }
 
 async function generate(env: Env, issueId: number, comments: CommentRow[], existing: AnalysisRow | null, now: number): Promise<AnalysisRow | null> {
@@ -64,6 +71,9 @@ export type OpinionMapResponse = {
 };
 
 export async function opinionMap(env: Env, issueId: number, viewerId: number | null, commentOffset: number, issueHeader: HeaderRow): Promise<OpinionMapResponse> {
+  // Captured before the snapshot read: a comment added or edited during the
+  // analysis (or in the same second as this timestamp) still counts next time.
+  const now = Math.floor(Date.now() / 1000);
   const [comments, allComments, previous] = await Promise.all([
     publicComments(env.DB, issueId, viewerId), publicComments(env.DB, issueId, null), cached(env.DB, issueId),
   ]);
@@ -72,8 +82,7 @@ export async function opinionMap(env: Env, issueId: number, viewerId: number | n
     groups: [], comments: comments.slice(commentOffset, commentOffset + SHORTAGE_COMMENT_PAGE_SIZE).map(comment => ({ id: comment.id, body: comment.body, mine: comment.user_id === viewerId, created_at: comment.created_at })),
     has_more_comments: commentOffset + SHORTAGE_COMMENT_PAGE_SIZE < comments.length, cached: false, common_ground: [],
   };
-  const now = Math.floor(Date.now() / 1000);
-  const shouldUpdate = !previous || shouldRegenerate(previous.public_comment_count, allComments.length, previous.analyzed_at, now);
+  const shouldUpdate = !previous || shouldRegenerate(analyzedCommentIds(previous.result), allComments, previous.analyzed_at, now);
   const analysis = shouldUpdate ? await generate(env, issueId, allComments, previous, now) : previous;
   const result = analysis && stored(analysis.result);
   if (!analysis || !result) return {

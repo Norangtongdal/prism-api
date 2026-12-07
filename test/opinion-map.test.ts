@@ -66,6 +66,14 @@ function provider(payload: unknown) {
   });
 }
 
+/** Stores an analysis over `ids` as if it succeeded at `analyzedAt`. */
+async function seedAnalysis(issueId: number, ids: number[], analyzedAt: number): Promise<void> {
+  const analysis = validateAndNormalizeDraft(aiPayload(ids), ids);
+  expect(analysis).not.toBeNull();
+  await env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result) VALUES(?,?,?,?)")
+    .bind(issueId, analyzedAt, ids.length, JSON.stringify(analysis)).run();
+}
+
 beforeAll(async () => {
   env.OPENROUTER_API_KEY = "test-key";
   env.OPENROUTER_MODEL = "test/cheap";
@@ -166,10 +174,122 @@ describe("Opinion Map", () => {
     }
   });
 
-  it("regenerates only after both growth and the one-hour delay are satisfied", () => {
-    expect(shouldRegenerate(15, 17, 1_000, 5_000)).toBe(false);
-    expect(shouldRegenerate(15, 20, 5_000, 8_599)).toBe(false);
-    expect(shouldRegenerate(15, 20, 5_000, 8_600)).toBe(true);
+  it("regenerates on an added or edited comment only after a minute", () => {
+    const storedIds = new Set([1, 2, 3]);
+    const unchanged = [{ id: 1, edited_at: null }, { id: 2, edited_at: null }, { id: 3, edited_at: null }];
+    const added = [...unchanged, { id: 4, edited_at: null }];
+    const editedInWindow = unchanged.map(comment => comment.id === 2 ? { ...comment, edited_at: 1_000 } : comment);
+    const editedBefore = unchanged.map(comment => comment.id === 2 ? { ...comment, edited_at: 999 } : comment);
+    expect(shouldRegenerate(storedIds, unchanged, 1_000, 1_059)).toBe(false);
+    expect(shouldRegenerate(storedIds, added, 1_000, 1_059)).toBe(false);
+    expect(shouldRegenerate(storedIds, unchanged, 1_000, 1_060)).toBe(false);
+    expect(shouldRegenerate(storedIds, added, 1_000, 1_060)).toBe(true);
+    expect(shouldRegenerate(storedIds, editedInWindow, 1_000, 1_060)).toBe(true);
+    expect(shouldRegenerate(storedIds, editedBefore, 1_000, 1_060)).toBe(false);
+    expect(shouldRegenerate(null, unchanged, 1_000, 1_060)).toBe(true);
+    expect(shouldRegenerate(null, unchanged, 1_000, 1_059)).toBe(false);
+  });
+
+  it("serves the cached map when a comment arrives 59 seconds after the analysis", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T00:00:00Z"));
+    const { articleId, issueId, userId } = await createIssue("map-regen-59@example.org");
+    const ids = await addComments(issueId, userId, 15);
+    const analyzedAt = Math.floor(Date.now() / 1000);
+    await seedAnalysis(issueId, ids, analyzedAt);
+    await addComments(issueId, userId, 1);
+    vi.setSystemTime(new Date((analyzedAt + 59) * 1000));
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number; public_comment_count: number };
+    expect(map).toMatchObject({ state: "ready", cached: true, analyzed_at: analyzedAt, public_comment_count: 16 });
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("regenerates once when a comment arrives at least a minute after the analysis", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T00:10:00Z"));
+    const { articleId, issueId, userId } = await createIssue("map-regen-added@example.org");
+    const ids = await addComments(issueId, userId, 15);
+    const analyzedAt = Math.floor(Date.now() / 1000);
+    await seedAnalysis(issueId, ids, analyzedAt);
+    const allIds = await addComments(issueId, userId, 1);
+    vi.setSystemTime(new Date((analyzedAt + 60) * 1000));
+    const mock = provider(aiPayload(allIds));
+    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number; public_comment_count: number };
+    expect(map).toMatchObject({ state: "ready", cached: false, analyzed_at: analyzedAt + 60, public_comment_count: 16 });
+    expect(mock).toHaveBeenCalledTimes(1);
+    mock.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("regenerates when a public comment was edited at least a minute after the analysis", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T00:20:00Z"));
+    const { articleId, issueId, userId } = await createIssue("map-regen-edited@example.org");
+    const ids = await addComments(issueId, userId, 15);
+    const analyzedAt = Math.floor(Date.now() / 1000);
+    await seedAnalysis(issueId, ids, analyzedAt);
+    await env.DB.prepare("UPDATE comments SET body=?, edited_at=? WHERE id=?")
+      .bind("수정된 의견 — 사용자가 다시 쓴 댓글", analyzedAt + 30, ids[0]).run();
+    vi.setSystemTime(new Date((analyzedAt + 60) * 1000));
+    const mock = provider(aiPayload(ids));
+    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number };
+    expect(map).toMatchObject({ state: "ready", cached: false, analyzed_at: analyzedAt + 60 });
+    expect(mock).toHaveBeenCalledTimes(1);
+    mock.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("keeps the cached map when nothing was added or edited", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T00:30:00Z"));
+    const { articleId, issueId, userId } = await createIssue("map-regen-quiet@example.org");
+    const ids = await addComments(issueId, userId, 15);
+    const analyzedAt = Math.floor(Date.now() / 1000);
+    await seedAnalysis(issueId, ids, analyzedAt);
+    vi.setSystemTime(new Date((analyzedAt + 3_600) * 1000));
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number };
+    expect(map).toMatchObject({ state: "ready", cached: true, analyzed_at: analyzedAt });
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("keeps the cached map when a comment was only deleted", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T00:40:00Z"));
+    const { articleId, issueId, userId } = await createIssue("map-regen-deleted@example.org");
+    const ids = await addComments(issueId, userId, 16);
+    const analyzedAt = Math.floor(Date.now() / 1000);
+    await seedAnalysis(issueId, ids, analyzedAt);
+    await env.DB.prepare("UPDATE comments SET deleted_at=1 WHERE id=?").bind(ids[0]).run();
+    vi.setSystemTime(new Date((analyzedAt + 60) * 1000));
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number; public_comment_count: number };
+    expect(map).toMatchObject({ state: "ready", cached: true, analyzed_at: analyzedAt, public_comment_count: 15 });
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("replaces an unreadable cached result once a minute has passed", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T00:50:00Z"));
+    const { articleId, issueId, userId } = await createIssue("map-regen-broken@example.org");
+    const ids = await addComments(issueId, userId, 15);
+    const analyzedAt = Math.floor(Date.now() / 1000);
+    await env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result) VALUES(?,?,?,?)")
+      .bind(issueId, analyzedAt, 15, "not-json").run();
+    vi.setSystemTime(new Date((analyzedAt + 60) * 1000));
+    const mock = provider(aiPayload(ids));
+    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number };
+    expect(map).toMatchObject({ state: "ready", cached: false, analyzed_at: analyzedAt + 60 });
+    expect(mock).toHaveBeenCalledTimes(1);
+    mock.mockRestore();
+    vi.useRealTimers();
   });
 
   it("keeps the last cached map after budget exhaustion and stores correction requests only as reports", async () => {
