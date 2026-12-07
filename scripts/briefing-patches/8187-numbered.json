@@ -1,0 +1,13 @@
+{
+  "issue_id": 8187,
+  "predecessor": "2026-11-26.manifest.json#issue_id=8187",
+  "before_sha256": "16f66e8ab75d134209f1a0718dfdc0431d161a64614d004413cc5812ed8b1280",
+  "evidence": "At the user's request on 2026-12-07, split the November 26 edition's facts into three items without adding any facts. Only the ending at the split changes. Verify the predecessor blob hash against the snapshot before building SQL.",
+  "after": {
+    "facts": [
+      "제63회 세무사 시험 수석 합격자가 초소형 카메라와 스마트폰, 생성형 AI로 세무사 1·2차와 공인회계사 1차 시험에서 부정행위를 했다고 자백했어요.",
+      "7월 리트와 5~6월 국가기술자격시험에서도 AI 스마트 안경 부정행위가 잇따라 적발됐어요.",
+      "국세청은 해당 합격자의 시험 무효와 5년간 응시자격 정지 처분 절차에 착수했고, 한국산업인력공단과 고용노동부는 최근 3~5년치 세무사 시험 성적과 올해 국가자격시험 성적·답안을 재점검하기로 했어요."
+    ]
+  }
+}

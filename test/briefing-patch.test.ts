@@ -22,10 +22,10 @@ describe("one-time editorial briefing patch", () => {
     }
   });
 
-  it("accepts every reviewed patch under the same rules the generator uses", () => {
+  it("accepts the November patches under their historical two-item contract", () => {
     const targets = manifest.targets as unknown as Entry[];
     for (const target of targets) {
-      expect([target.issue_id, briefingSectionFailure(target.after)]).toEqual([target.issue_id, null]);
+      expect([target.issue_id, briefingSectionFailure(target.after, "historical")]).toEqual([target.issue_id, null]);
     }
   });
 

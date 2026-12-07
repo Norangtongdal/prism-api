@@ -78,8 +78,8 @@ describe("OpenRouter adapter", () => {
       .mockResolvedValueOnce(Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용입니다."], unconfirmed: [], perspectives: [],
         concerns: ["가", "나", "다", "라", "마"], related_refs: [],
-        fact_titles: ["배경", "대응"], related_reasons: [],
-        question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
+        fact_titles: ["배경", "범위", "대응"], related_reasons: [],
+        question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요.", "셋째 사실이에요."],
         impacts: [
           { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
           { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
@@ -116,8 +116,8 @@ describe("OpenRouter adapter", () => {
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용입니다."], unconfirmed: [],
         perspectives: [{ name: "관점", keyword: "이동 편의", claim: "주장입니다.", evidence: "근거입니다.", alternative: null, source_ref: 999 }], related_refs: [],
-        fact_titles: ["배경", "대응"], related_reasons: [],
-        concerns: [], question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
+        fact_titles: ["배경", "범위", "대응"], related_reasons: [],
+        concerns: [], question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요.", "셋째 사실이에요."],
         impacts: [
           { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
           { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
@@ -138,9 +138,9 @@ describe("OpenRouter adapter", () => {
       expect(request.messages[0].content).toContain("must not be a yes/no question");
       expect(request.messages[0].content).toContain("'~할까요?', '~일까요?', '~될까요?', '~있을까요?'");
       expect(request.messages[0].content).toContain("must never be a declarative statement ending in '~해요?'");
-      expect(request.messages[0].content).toContain("two paragraphs that tell the story");
+      expect(request.messages[0].content).toContain("exactly three items in order");
       expect(request.messages[0].content).toContain("how far it has spread or who is being affected");
-      expect(request.messages[0].content).toContain("the second says what response is under way now");
+      expect(request.messages[0].content).toContain("(3) what response is under way now");
       expect(request.messages[0].content).toContain("a short noun phrase naming one group of people affected by this issue");
       expect(request.messages[0].content).toContain("from their own standpoint");
       expect(request.messages[0].content).toContain("not '제안 관세율'");
@@ -154,12 +154,13 @@ describe("OpenRouter adapter", () => {
         "question", "facts", "fact_titles", "related_reasons", "impacts", "thought_start",
       ]));
       expect(schema.properties).not.toHaveProperty("applies_to");
-      expect(schema.properties.facts).toMatchObject({ minItems: 2, maxItems: 2 });
+      expect(schema.properties.facts).toMatchObject({ minItems: 3, maxItems: 3 });
+      expect(schema.properties.fact_titles).toMatchObject({ minItems: 3, maxItems: 3, items: { maxLength: 60 } });
       expect(schema.properties.impacts).toMatchObject({ minItems: 3, maxItems: 4 });
       return Response.json({ model: "test/cheap", usage: { cost: 0.001 }, choices: [{ message: { content: JSON.stringify({
         summary: "검증된 요약", body: ["확인된 내용이에요."], unconfirmed: [], perspectives: [], concerns: [], related_refs: [],
-        fact_titles: ["배경", "대응"], related_reasons: [],
-        question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요."],
+        fact_titles: ["배경", "범위", "대응"], related_reasons: [],
+        question: "무엇이 달라질까요?", thought_start: { question: "이 이슈에서 무엇이 중요할까요?", issues: ["가", "나", "다", "라"] }, facts: ["첫 사실이에요.", "둘째 사실이에요.", "셋째 사실이에요."],
         impacts: [
           { situation: "직장인", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
           { situation: "학생", change: "달라질 수 있어요.", worry: "걱정이 생길 수 있어요.", unknown: "아직 정해지지 않았어요." },
@@ -169,7 +170,7 @@ describe("OpenRouter adapter", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const result = await generateIssueBriefingAI(config, "{}", [42], [], 20_000);
-    expect(result).toMatchObject({ ok: true, output: { question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요."] } });
+    expect(result).toMatchObject({ ok: true, output: { question: "무엇이 달라질까요?", facts: ["첫 사실이에요.", "둘째 사실이에요.", "셋째 사실이에요."] } });
   });
 
   it("rejects oversized Briefing JSON instead of cutting the JSON at a byte boundary", async () => {

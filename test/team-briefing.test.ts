@@ -43,10 +43,10 @@ function aiBriefing(sourceRef: number): string {
     }],
     concerns: ["비용"],
     related_refs: [],
-    fact_titles: ["배경", "대응"], related_reasons: [],
+    fact_titles: ["배경", "범위", "대응"], related_reasons: [],
     question: "이 문제를 어떻게 볼까요?",
     thought_start: { question: "가장 중요한 것은 무엇인가요?", issues: ["공정성", "비용", "신뢰", "속도"] },
-    facts: ["공공 자료가 공개되었어요.", "기관이 검토를 시작했어요."],
+    facts: ["공공 자료가 공개되었어요.", "지역 주민을 대상으로 한 자료예요.", "기관이 검토를 시작했어요."],
     impacts: [
       { situation: "이용자", change: "이용 방식이 바뀌어요.", worry: "혜택이 줄까 걱정돼요.", unknown: "적용 시점은 아직 몰라요." },
       { situation: "운영자", change: "운영 비용이 늘어나요.", worry: "부담이 커질까 걱정돼요.", unknown: "지원 여부는 아직 몰라요." },

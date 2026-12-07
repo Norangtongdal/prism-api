@@ -8,11 +8,12 @@ const valid = {
   perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 교통을 보강해야 합니다.", evidence: "배차 현황을 함께 봐야 합니다.", alternative: null, source_ref: 10 }],
   concerns: ["상권 영향", "도로 혼잡"],
   related_refs: [11],
-  fact_titles: ["통행 제한 논의", "주민 의견 수렴"], related_reasons: ["주말 이동 변화"],
+  fact_titles: ["통행 제한 논의", "인근 지자체", "주민 의견 수렴"], related_reasons: ["주말 이동 변화"],
   question: "통행 제한은 누구에게 영향을 줄까요?",
   thought_start: { question: "이 이슈에서 가장 신경 쓰이는 점은 무엇인가요?", issues: ["근로시간", "임금 변화", "돌봄 부담", "업무 방식"] },
   facts: [
-    "지자체가 주말 도심 차량 통행 제한을 검토한다고 밝혔고, 인근 지자체에서도 비슷한 논의가 이어지고 있어요.",
+    "지자체가 주말 도심 차량 통행 제한을 검토한다고 밝혔어요.",
+    "인근 지자체에서도 비슷한 논의가 이어지고 있어요.",
     "지자체는 적용 구간을 다시 확인하고, 주민 의견을 받은 뒤 결정하기로 했어요.",
   ],
   impacts: [
@@ -28,7 +29,7 @@ describe("structured Briefing validation", () => {
   });
 
   it("keeps fact titles in order and associates reasons with the selected article IDs", () => {
-    const fact_titles = ["통행 제한 논의", "주민 의견 수렴"];
+    const fact_titles = ["통행 제한 논의", "인근 지자체", "주민 의견 수렴"];
     const draft = validateBriefingDraft({ ...valid, fact_titles, related_reasons: ["주말 이동 변화"] }, [10], [11]);
     expect(draft?.related_reasons).toEqual([{ id: 11, reason: "주말 이동 변화" }]);
     const article = { id: 11, title: "교통", provider: "지역지", category: "사회", url: "https://example.org/news", published_at: "2026-12-06", summary: null, ai_generated: false, summary_model: null };
@@ -66,14 +67,27 @@ describe("structured Briefing validation", () => {
     expect(validateBriefingDraft({ ...valid, question: "누구에게 어떤 영향이 있을까요?" }, [10], [11])).not.toBeNull();
   });
 
-  it("requires two narrative paragraphs: what happened and how far it spread, then the response under way", () => {
+  it("requires three items: event, spread, response", () => {
     expect(validateBriefingDraft(valid, [10], [11])).not.toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: valid.facts.slice(0, 2) }, [10], [11])).toBeNull();
     // Two sentences per paragraph are allowed; a third is rejected.
-    expect(validateBriefingDraft({ ...valid, facts: ["첫 문장이에요. 둘째 문장이에요. 셋째 문장이에요.", valid.facts[1]] }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: ["첫 문장이에요. 둘째 문장이에요. 셋째 문장이에요.", valid.facts[1], valid.facts[2]] }, [10], [11])).toBeNull();
     expect(validateBriefingDraft({ ...valid, facts: [valid.facts[0]] }, [10], [11])).toBeNull();
-    expect(validateBriefingDraft({ ...valid, facts: [valid.facts[0], "확인되지 않은 마지막 문장입니다."] }, [10], [11])).toBeNull();
-    expect(validateBriefingDraft({ ...valid, facts: [valid.facts[0], "x".repeat(301) + "요."] }, [10], [11])).toBeNull();
-    expect(validateBriefingDraft({ ...valid, facts: ["1.2조 원이 투입돼요. 내년부터 시행돼요.", valid.facts[1]] }, [10], [11])).not.toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: [valid.facts[0], valid.facts[1], "확인되지 않은 마지막 문장입니다."] }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: [valid.facts[0], valid.facts[1], "x".repeat(301) + "요."] }, [10], [11])).toBeNull();
+    expect(validateBriefingDraft({ ...valid, facts: ["1.2조 원이 투입돼요. 내년부터 시행돼요.", valid.facts[1], valid.facts[2]] }, [10], [11])).not.toBeNull();
+  });
+
+  it("reads both stored counts and omits mismatched headings without dropping facts", () => {
+    for (const count of [2, 3]) {
+      const facts = valid.facts.slice(0, count);
+      const fact_titles = valid.fact_titles.slice(0, count);
+      const read = (headings: string[]) => parseCachedBriefing(JSON.stringify({ facts, fact_titles: headings }), [], []);
+      expect(read(fact_titles)).toMatchObject({ facts, fact_titles });
+      const mismatch = read(valid.fact_titles.slice(0, count === 2 ? 3 : 2));
+      expect(mismatch?.facts).toEqual(facts);
+      expect(mismatch).not.toHaveProperty("fact_titles");
+    }
   });
 
   it("requires impact chips to be short noun-phrase labels, never sentences or clauses", () => {
