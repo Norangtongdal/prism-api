@@ -10,7 +10,7 @@ export type Env = Cloudflare.Env & { E2E_MODE?: string; OPENROUTER_BASE_URL?: st
  *  crawl-inclusive feed; detail, user-owned history and admin routes are
  *  unaffected, so old links and QR codes keep resolving. */
 export const isTeamOnlyFeed = (env: Env): boolean => env.PUBLIC_TEAM_ONLY === "1";
-export type Article = { id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null; attribution?: string };
+export type Article = { id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null; attribution?: string; image_url?: string | null; video_url?: string | null };
 // Derived AI rewrite (DEC-261116-article-rewrite-pipeline-4a7e): the report is
 // generated from the 10%-removed copy, the body from report + cleaned original.
 // The crawled `body` itself is never part of a public response.
