@@ -423,9 +423,21 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
   }));
   // The scheduled AI stage caches a briefing for published team issues. Reuse
   // it only when it still validates against the team issue's current source
-  // article IDs and its empty related-candidate set; otherwise fall back to the
+  // article IDs and the related allowlist below; otherwise fall back to the
   // deterministic briefing built from the admin-written summary and body.
-  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, articles.map(source => source.id), [], articles, team);
+  // A team issue's related items may name its own sources: the pinned original
+  // article (지스트신문 원문, 2026-12-08 feedback) is one of them, so the
+  // source exclusion is lifted for team issues only. The related allowlist is
+  // the issue's sources plus the same-category crawl candidates the crawled
+  // pool would offer, so a stored `related` that references nothing allowed
+  // still parses to an empty list. The stored order decides the render order.
+  const sourceIds = articles.map(source => source.id);
+  const relatedCandidates = await db.prepare(`SELECT articles.id FROM articles WHERE articles.category=?
+    AND articles.body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER} AND articles.id NOT IN
+      (SELECT article_id FROM team_issue_sources WHERE issue_id=?)
+    ORDER BY articles.fetched_at DESC, articles.id DESC LIMIT 8`).bind(team.category, team.id).all<{ id: number }>();
+  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, sourceIds,
+    [...sourceIds, ...relatedCandidates.results.map(row => row.id)], articles, team, { allowSourceIdsInRelated: true });
   // An authored flow owns step 1 (DEC-261202-authored-thought-flow).
   const authoredStart = team.thought_flow ? { question: team.thought_flow.question, issues: [...team.thought_flow.issues] } : null;
   const briefing = cachedBriefing ?? {

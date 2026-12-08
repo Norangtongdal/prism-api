@@ -26,7 +26,7 @@ export type BriefingDraft = {
 };
 
 export type BriefingData = Omit<BriefingDraft, "summary" | "related_refs"> & {
-  related: Array<{ id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null }>;
+  related: Array<{ id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null; image_url?: string | null; video_url?: string | null }>;
 };
 
 function text(value: unknown, max: number): value is string {
@@ -195,7 +195,7 @@ function cachedEvidence(raw: unknown, impacts: BriefingImpact[], sources: Articl
   });
 }
 
-export function parseCachedBriefing(value: unknown, sourceIds: number[], relatedIds: number[], sources: Article[] = [], issue?: {id: number; title: string}): StoredBriefingData | null {
+export function parseCachedBriefing(value: unknown, sourceIds: number[], relatedIds: number[], sources: Article[] = [], issue?: {id: number; title: string}, opts?: { allowSourceIdsInRelated?: boolean }): StoredBriefingData | null {
   if (typeof value !== "string" || value.length > 64_000) return null;
   try {
     const raw: unknown = JSON.parse(value);
@@ -205,8 +205,12 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     const allowedSources = new Set(sourceIds);
     const allowedRelated = new Set(relatedIds);
     const perspectives = Array.isArray(data.perspectives) ? data.perspectives.slice(0, 8).filter(item => cachedPerspective(item, allowedSources)) : [];
+    // `allowSourceIdsInRelated` lifts the source exclusion for team issues only:
+    // their pinned original article is one of their own sources (2026-12-08
+    // feedback), while a crawled issue's related items must stay disjoint from
+    // its sources. The stored order decides the render order either way.
     const related = Array.isArray(data.related) ? data.related.slice(0, 8).filter(cachedArticle)
-      .filter((item, i, all) => allowedRelated.has(item.id) && !allowedSources.has(item.id) && all.findIndex(a => a.id === item.id) === i) : [];
+      .filter((item, i, all) => allowedRelated.has(item.id) && (opts?.allowSourceIdsInRelated === true || !allowedSources.has(item.id)) && all.findIndex(a => a.id === item.id) === i) : [];
     // Cached rows keep the older, looser rules: a briefing generated before the
     // "-ㄹ까요?" question contract, or with topic chips, must stay readable.
     const question = text(data.question, 160) && sentences(data.question) === 1
@@ -263,11 +267,19 @@ function cachedPerspective(value: unknown, sources: Set<number>): value is Brief
     && Number.isSafeInteger(item.source_ref) && sources.has(item.source_ref as number);
 }
 
+// Related items may carry the optional media fields added 2026-12-08: `image_url`
+// renders as the card thumbnail and `video_url` marks a video item. Both accept
+// null or a bounded URL string, and older stored briefings without them keep
+// parsing byte-for-byte unchanged.
+const ARTICLE_MEDIA_KEYS: readonly string[] = ["image_url", "video_url"];
+
 function cachedArticle(value: unknown): value is Article {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
-  return Object.keys(item).sort().join(",") === "ai_generated,category,id,provider,published_at,summary,summary_model,title,url"
-    && Number.isSafeInteger(item.id) && text(item.url, 2048) && text(item.title, 400) && text(item.provider, 120)
+  const core = Object.keys(item).filter(key => !ARTICLE_MEDIA_KEYS.includes(key)).sort().join(",");
+  if (core !== "ai_generated,category,id,provider,published_at,summary,summary_model,title,url") return false;
+  if (ARTICLE_MEDIA_KEYS.some(key => key in item && !(item[key] === null || text(item[key], 2048)))) return false;
+  return Number.isSafeInteger(item.id) && text(item.url, 2048) && text(item.title, 400) && text(item.provider, 120)
     && text(item.category, 40) && text(item.published_at, 80)
     && (item.summary === null || text(item.summary, 4000)) && typeof item.ai_generated === "boolean"
     && (item.summary_model === null || text(item.summary_model, 160));
