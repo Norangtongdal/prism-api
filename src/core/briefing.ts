@@ -195,12 +195,27 @@ function cachedEvidence(raw: unknown, impacts: BriefingImpact[], sources: Articl
   });
 }
 
-export function parseCachedBriefing(value: unknown, sourceIds: number[], relatedIds: number[], sources: Article[] = [], issue?: {id: number; title: string}, opts?: { allowSourceIdsInRelated?: boolean }): StoredBriefingData | null {
+function decodeCachedBriefing(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "string" || value.length > 64_000) return null;
   try {
     const raw: unknown = JSON.parse(value);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const data = raw as Record<string, unknown>;
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  } catch { return null; }
+}
+
+function cachedRelatedArticles(value: unknown): Article[] {
+  return Array.isArray(value) ? value.slice(0, 8).filter(cachedArticle) : [];
+}
+
+// These IDs identify rows to check, not rows that are already public.
+export function cachedBriefingRelatedIds(value: unknown): number[] {
+  return [...new Set(cachedRelatedArticles(decodeCachedBriefing(value)?.related).map(item => item.id))];
+}
+
+export function parseCachedBriefing(value: unknown, sourceIds: number[], relatedIds: number[], sources: Article[] = [], issue?: {id: number; title: string}, opts?: { allowSourceIdsInRelated?: boolean }): StoredBriefingData | null {
+  const data = decodeCachedBriefing(value);
+  if (!data) return null;
+  try {
     const body = Array.isArray(data.body) ? data.body.slice(0, 8).filter(item => text(item, 600) && sentences(item) >= 1 && sentences(item) <= 2) : [];
     const allowedSources = new Set(sourceIds);
     const allowedRelated = new Set(relatedIds);
@@ -209,8 +224,8 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
     // their pinned original article is one of their own sources (2026-12-08
     // feedback), while a crawled issue's related items must stay disjoint from
     // its sources. The stored order decides the render order either way.
-    const related = Array.isArray(data.related) ? data.related.slice(0, 8).filter(cachedArticle)
-      .filter((item, i, all) => allowedRelated.has(item.id) && (opts?.allowSourceIdsInRelated === true || !allowedSources.has(item.id)) && all.findIndex(a => a.id === item.id) === i) : [];
+    const related = cachedRelatedArticles(data.related)
+      .filter((item, i, all) => allowedRelated.has(item.id) && (opts?.allowSourceIdsInRelated === true || !allowedSources.has(item.id)) && all.findIndex(a => a.id === item.id) === i);
     // Cached rows keep the older, looser rules: a briefing generated before the
     // "-ㄹ까요?" question contract, or with topic chips, must stay readable.
     const question = text(data.question, 160) && sentences(data.question) === 1
