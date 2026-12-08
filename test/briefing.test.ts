@@ -209,3 +209,34 @@ describe("structured Briefing validation", () => {
     expect(parseCachedBriefing(JSON.stringify(older), [10], [11])).toMatchObject({ question: older.question, facts: older.facts, impacts: older.impacts });
   });
 });
+
+describe("cached related media fields and team source pinning", () => {
+  const base = { id: 11, title: "교통", provider: "지역지", category: "사회", url: "https://example.org/news", published_at: "2026-12-06", summary: null, ai_generated: false, summary_model: null };
+  const cached = (related: unknown) => JSON.stringify({
+    body: valid.body, unconfirmed: valid.unconfirmed, perspectives: valid.perspectives, concerns: valid.concerns, related,
+    question: valid.question, facts: valid.facts, impacts: valid.impacts, thought_start: valid.thought_start,
+  });
+
+  it("keeps optional image_url and video_url on related items", () => {
+    const read = parseCachedBriefing(cached([{ ...base, image_url: "https://example.org/a.jpg", video_url: "https://example.org/v" }]), [10], [11]);
+    expect(read?.related).toEqual([{ ...base, image_url: "https://example.org/a.jpg", video_url: "https://example.org/v" }]);
+    const nullMedia = parseCachedBriefing(cached([{ ...base, image_url: null, video_url: null }]), [10], [11]);
+    expect(nullMedia?.related).toEqual([{ ...base, image_url: null, video_url: null }]);
+  });
+
+  it("drops a related item whose media field is neither null nor a bounded URL string", () => {
+    expect(parseCachedBriefing(cached([{ ...base, image_url: "" }]), [10], [11])?.related).toEqual([]);
+    expect(parseCachedBriefing(cached([{ ...base, video_url: 5 }]), [10], [11])?.related).toEqual([]);
+    // An unknown extra key still rejects the item, as before.
+    expect(parseCachedBriefing(cached([{ ...base, caption: "x" }]), [10], [11])?.related).toEqual([]);
+  });
+
+  it("pins source articles into team related lists only when the caller allows it", () => {
+    const pinned = [{ ...base, id: 10, url: "https://example.org/original" }];
+    expect(parseCachedBriefing(cached(pinned), [10], [10])?.related).toEqual([]);
+    expect(parseCachedBriefing(cached(pinned), [10], [10], [], undefined, { allowSourceIdsInRelated: true })?.related).toEqual(pinned);
+    // Non-source related items keep working with and without the flag.
+    const both = [{ ...base, id: 10, url: "https://example.org/original" }, base];
+    expect(parseCachedBriefing(cached(both), [10], [10, 11], [], undefined, { allowSourceIdsInRelated: true })?.related?.map(item => item.id)).toEqual([10, 11]);
+  });
+});
