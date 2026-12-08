@@ -91,6 +91,59 @@ beforeAll(() => initializeSchema(env.DB));
 afterEach(() => vi.unstubAllGlobals());
 
 describe("team issue AI briefing", () => {
+  it("keeps saved public related articles after newer crawl arrivals without widening visibility", async () => {
+    const team = await createTeamIssue("https://source.example.org/related-original");
+    const draft = await createTeamIssue("https://source.example.org/related-draft", "draft");
+    const inserted: number[] = [];
+    const published = "2026-11-26T00:00:00Z";
+    async function article(slug: string, category: string, body: string | null, fetchedAt: number) {
+      const result = await env.DB.prepare(`INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body)
+        VALUES(?,?,?,?,?,?,?)`).bind(`https://source.example.org/${slug}`, slug, "Test", category, published, fetchedAt, body).run();
+      const id = Number(result.meta.last_row_id);
+      inserted.push(id);
+      return id;
+    }
+    const snapshot = (id: number) => ({
+      id, url: `https://source.example.org/related/${id}`, title: "Related", provider: "Test",
+      category: "사회", published_at: published, summary: null, ai_generated: false, summary_model: null,
+    });
+    try {
+      const older = await article("related-older", "사회", "Public body.", 1);
+      const wrongCategory = await article("related-other-category", "경제", "Public body.", 2);
+      const bodyless = await article("related-bodyless", "사회", null, 2);
+      const invalidMedia = await article("related-invalid-media", "사회", "Public body.", 3);
+      const outsideCap = await article("related-outside-cap", "사회", "Public body.", 4);
+      await env.DB.prepare("UPDATE articles SET body=? WHERE id=?").bind("Draft-only body.", draft.sourceId).run();
+      const original = { ...snapshot(team.sourceId), url: "https://source.example.org/related-original", provider: "지스트신문" };
+      const saved = { ...snapshot(older), image_url: "https://source.example.org/thumb.jpg", video_url: "https://source.example.org/video" };
+      await env.DB.prepare("UPDATE team_issues SET briefing_data=? WHERE id=?").bind(JSON.stringify({
+        ...JSON.parse(aiBriefing(team.sourceId)),
+        related: [original, saved, snapshot(older), snapshot(wrongCategory), snapshot(bodyless),
+          snapshot(draft.sourceId), { ...snapshot(invalidMedia), image_url: 1 }, null, snapshot(outsideCap)],
+        related_reasons: [{ id: older, reason: "Keep this link." }, { id: wrongCategory, reason: "Drop with its link." }],
+      }), team.id).run();
+
+      async function expectSavedLinks() {
+        const response = await publicCall(`/v1/issues/${team.id}`);
+        expect(response.status).toBe(200);
+        const issue = await response.json();
+        expect(issue).toMatchObject({
+          briefing: { related: [original, saved], related_reasons: [{ id: older, reason: "Keep this link." }] },
+        });
+      }
+      await expectSavedLinks();
+      for (let i = 0; i < 8; i++) await article(`related-arrival-${i}`, "사회", "New unrelated body.", 10 + i);
+      await expectSavedLinks();
+    } finally {
+      for (const issue of [team, draft]) {
+        await env.DB.prepare("DELETE FROM team_issue_sources WHERE issue_id=?").bind(issue.id).run();
+        await env.DB.prepare("DELETE FROM team_issues WHERE id=?").bind(issue.id).run();
+        await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(issue.sourceId).run();
+      }
+      for (const id of inserted) await env.DB.prepare("DELETE FROM articles WHERE id=?").bind(id).run();
+    }
+  });
+
   it("generates and persists a briefing from the team summary, body and sources", async () => {
     const team = await createTeamIssue("https://source.example.org/team-briefing");
     const calls: Array<{ kind: string; input: string }> = [];

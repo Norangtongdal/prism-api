@@ -1,6 +1,6 @@
 import { clusterArticles, ISSUE_WINDOW_SECONDS, MAX_CLUSTER_INPUTS, type ClusterInput, type IssueCluster } from "../core/issue-clustering";
 import { assignIssueIds, type ExistingIssueIdentity } from "../core/issue-identities";
-import { parseCachedBriefing } from "../core/briefing";
+import { cachedBriefingRelatedIds, parseCachedBriefing } from "../core/briefing";
 import { PUBLIC_ARTICLE_FILTER } from "./db";
 import type { Article, BriefingData } from "../types";
 import { listTeamIssues, getTeamIssue, type TeamIssue } from "./admin";
@@ -421,23 +421,18 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
     published_at: source.published_at, summary: null, ai_generated: false,
     summary_model: null, attribution: source.attribution,
   }));
-  // The scheduled AI stage caches a briefing for published team issues. Reuse
-  // it only when it still validates against the team issue's current source
-  // article IDs and the related allowlist below; otherwise fall back to the
-  // deterministic briefing built from the admin-written summary and body.
-  // A team issue's related items may name its own sources: the pinned original
-  // article (지스트신문 원문, 2026-12-08 feedback) is one of them, so the
-  // source exclusion is lifted for team issues only. The related allowlist is
-  // the issue's sources plus the same-category crawl candidates the crawled
-  // pool would offer, so a stored `related` that references nothing allowed
-  // still parses to an empty list. The stored order decides the render order.
+  // Team briefings may pin their own sources. Check other stored links against
+  // the current public article pool by ID so new arrivals cannot displace them.
   const sourceIds = articles.map(source => source.id);
-  const relatedCandidates = await db.prepare(`SELECT articles.id FROM articles WHERE articles.category=?
-    AND articles.body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER} AND articles.id NOT IN
-      (SELECT article_id FROM team_issue_sources WHERE issue_id=?)
-    ORDER BY articles.fetched_at DESC, articles.id DESC LIMIT 8`).bind(team.category, team.id).all<{ id: number }>();
+  const storedRelatedIds = cachedBriefingRelatedIds(team.briefing_data).filter(id => !sourceIds.includes(id));
+  const relatedCandidates = storedRelatedIds.length
+    ? (await db.prepare(`SELECT articles.id FROM articles WHERE articles.category=?
+      AND articles.id IN (${storedRelatedIds.map(() => "?").join(",")})
+      AND articles.body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER}`)
+      .bind(team.category, ...storedRelatedIds).all<{ id: number }>()).results
+    : [];
   const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, sourceIds,
-    [...sourceIds, ...relatedCandidates.results.map(row => row.id)], articles, team, { allowSourceIdsInRelated: true });
+    [...sourceIds, ...relatedCandidates.map(row => row.id)], articles, team, { allowSourceIdsInRelated: true });
   // An authored flow owns step 1 (DEC-261202-authored-thought-flow).
   const authoredStart = team.thought_flow ? { question: team.thought_flow.question, issues: [...team.thought_flow.issues] } : null;
   const briefing = cachedBriefing ?? {
