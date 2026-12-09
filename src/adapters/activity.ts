@@ -2,7 +2,7 @@ import type { Article } from "../types";
 import { getIssue, type PublicIssue } from "./issues";
 import { parseCachedBriefing } from "../core/briefing";
 import { PUBLIC_ARTICLE_FILTER } from "./db";
-import { issueIsNew, validateThoughtInput } from "../core/activity";
+import { issueIsNew, validateDemoThoughtInput, validateThoughtInput } from "../core/activity";
 import { parseThoughtFlowData, THOUGHT_UNSURE, validateThoughtFlowData, type ThoughtFlowData } from "../core/thought-flow";
 
 export type SavedIssue = PublicIssue & { issue_id: number | null; saved_at: number | null; is_new: boolean };
@@ -11,6 +11,9 @@ export type ThoughtRecord = {
   q2_text: string | null; q3: { kind: "choice" | "custom"; value: string } | null; body: string;
   thought_v2: ThoughtFlowData | null; created_at: number; updated_at: number; title: string;
   q1_options: string[]; q3_options: string[]; is_private: true;
+  /** Demo record fields (mode answers draft_initial draft_final draft_source draft_form). */
+  mode: string | null; answers: Record<string, unknown> | null; draft_initial: string | null;
+  draft_final: string | null; draft_source: string | null; draft_form: number | null;
 };
 export type ActivityComment = {
   id: number; issue_id: number | null; article_id: number; parent_id: number | null; issue_title: string; body: string; created_at: number;
@@ -128,7 +131,7 @@ function safeJsonAnswer(value: string | null): ThoughtRecord["q1"] {
 export async function listThoughts(db: D1Database, userId: number): Promise<ThoughtRecord[]> {
   const rows = await db.prepare(`SELECT t.id,t.issue_id,t.article_id,t.q1_json,t.q2_text,t.q3_json,t.body,t.created_at,t.updated_at,
       COALESCE(i.title,a.title,'') title,i.briefing_data,
-      t.thought_v2_json,
+      t.thought_v2_json,t.mode,t.answers_json,t.draft_initial,t.draft_final,t.draft_source,t.draft_form,
       (SELECT json_group_array(ia.article_id) FROM issue_generation_articles ia WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key) source_article_ids,
       (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=i.category AND related.body IS NOT NULL
         AND related.id NOT IN (SELECT article_id FROM issue_generation_articles WHERE generation_id=i.generation_id AND cluster_key=i.cluster_key)
@@ -136,8 +139,9 @@ export async function listThoughts(db: D1Database, userId: number): Promise<Thou
       FROM thoughts t
     LEFT JOIN issue_generation_state state ON state.singleton=1
     LEFT JOIN issue_generation_issues i ON i.generation_id=state.generation_id AND i.issue_id=t.issue_id
-    LEFT JOIN articles a ON a.id=t.article_id WHERE t.user_id=? ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.id DESC LIMIT 100`)
-    .bind(userId).all<Omit<ThoughtRecord, "q1" | "q3" | "q2_text" | "thought_v2" | "updated_at" | "q1_options" | "q3_options" | "is_private"> & { q1_json: string | null; q2_text: string | null; q3_json: string | null; thought_v2_json: string | null; updated_at: number | null; briefing_data: string | null; source_article_ids: string | null; related_article_ids: string | null }>();
+    LEFT JOIN articles a ON a.id=t.article_id WHERE t.user_id=? AND (t.mode IS NULL OR t.mode<>'skipped')
+    ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.id DESC LIMIT 100`)
+    .bind(userId).all<Omit<ThoughtRecord, "q1" | "q3" | "q2_text" | "thought_v2" | "updated_at" | "q1_options" | "q3_options" | "is_private" | "answers"> & { q1_json: string | null; q2_text: string | null; q3_json: string | null; thought_v2_json: string | null; updated_at: number | null; briefing_data: string | null; source_article_ids: string | null; related_article_ids: string | null; answers_json: string | null; mode: string | null; draft_initial: string | null; draft_final: string | null; draft_source: string | null; draft_form: number | null }>();
   return rows.results.map(row => {
     const briefing = parseCachedBriefing(row.briefing_data, parseSourceIds(row.source_article_ids), parseSourceIds(row.related_article_ids));
     return { id: row.id, issue_id: row.issue_id, article_id: row.article_id, title: row.title,
@@ -146,8 +150,18 @@ export async function listThoughts(db: D1Database, userId: number): Promise<Thou
       thought_v2: parseThoughtFlowData(row.thought_v2_json),
       q1_options: briefing?.perspectives.map(item => item.keyword) ?? [],
       q3_options: briefing?.concerns ?? [],
-      updated_at: row.updated_at ?? row.created_at, is_private: true };
+      updated_at: row.updated_at ?? row.created_at, is_private: true,
+      mode: row.mode, answers: safeJsonObject(row.answers_json),
+      draft_initial: row.draft_initial, draft_final: row.draft_final, draft_source: row.draft_source, draft_form: row.draft_form };
   });
+}
+
+function safeJsonObject(value: string | null): Record<string, unknown> | null {
+  if (!value) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch { return null; }
 }
 
 function parseSourceIds(value: string | null): number[] {
@@ -172,11 +186,23 @@ async function thoughtContext(db: D1Database, issueId: number): Promise<{ articl
   };
 }
 
-export async function createThought(db: D1Database, userId: number, value: Record<string, unknown>): Promise<ThoughtRecord | "invalid" | "not_found"> {
+export async function createThought(db: D1Database, userId: number, value: Record<string, unknown>): Promise<ThoughtRecord | { id: number; mode: "skipped" } | "invalid" | "not_found"> {
   const issueId = value.issue_id;
   if (!Number.isSafeInteger(issueId) || Number(issueId) <= 0) return "invalid";
   const context = await thoughtContext(db, Number(issueId));
   if (!context) return "not_found";
+  if (Object.hasOwn(value, "mode")) {
+    const demo = validateDemoThoughtInput(value);
+    if (!demo) return "invalid";
+    const now = Math.floor(Date.now() / 1000);
+    const inserted = await db.prepare(`INSERT INTO thoughts(user_id,article_id,issue_id,body,created_at,updated_at,mode,answers_json,draft_initial,draft_final,draft_source,draft_form)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`)
+      .bind(userId, context.articleId, Number(issueId), demo.draft_final ?? "", now, now, demo.mode,
+        demo.answers ? JSON.stringify(demo.answers) : null, demo.draft_initial, demo.draft_final, demo.draft_source, demo.draft_form)
+      .first<{ id: number }>();
+    if (demo.mode === "skipped") return { id: inserted?.id ?? 0, mode: "skipped" };
+    return (await listThoughts(db, userId)).find(record => record.id === inserted?.id) ?? "not_found";
+  }
   if (Object.hasOwn(value, "thought_v2")) {
     if (Object.keys(value).sort().join(",") !== "issue_id,thought_v2") return "invalid";
     const thoughtV2 = validateThoughtFlowData(value.thought_v2, context.thoughtStartIssues);

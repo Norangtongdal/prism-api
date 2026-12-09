@@ -208,7 +208,12 @@ describe("Activity and M01 private records", () => {
       }),
     });
     expect(draftResponse.status).toBe(200);
-    expect(await draftResponse.json()).toMatchObject({ fallback: true, draft: expect.stringContaining("시험의 공정성") });
+    const draft = await draftResponse.json() as { fallback: boolean; draft: string; source: string; form: number };
+    expect(draft.fallback).toBe(true);
+    expect(draft.source).toBe("template");
+    expect(draft.form).toBeGreaterThanOrEqual(1);
+    expect(draft.form).toBeLessThanOrEqual(5);
+    expect(draft.draft.trim().length).toBeGreaterThan(0);
 
     const payload = {
       issue_id: issueId,
@@ -245,7 +250,7 @@ describe("Activity and M01 private records", () => {
     });
     const invalidV2 = await call(`/v1/me/thoughts/${record.id}`, {
       method: "PATCH", headers,
-      body: JSON.stringify({ ...revisedPayload, thought_v2: { ...revisedPayload.thought_v2, draft: "x".repeat(501) } }),
+      body: JSON.stringify({ ...revisedPayload, thought_v2: { ...revisedPayload.thought_v2, draft: "x".repeat(1001) } }),
     });
     expect(invalidV2.status).toBe(400);
     const legacyEdit = await call(`/v1/me/thoughts/${record.id}`, {

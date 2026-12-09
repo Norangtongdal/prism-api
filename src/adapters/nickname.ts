@@ -24,3 +24,24 @@ export async function claimNickname(db: D1Database, userId: number, value: strin
   ]);
   return results[2].meta.changes === 1;
 }
+
+/** True when no account or claim owns the normalized nickname (demo check).
+ *  Case is folded because the demo reserves names with COLLATE NOCASE. */
+export async function nicknameAvailable(db: D1Database, value: string): Promise<boolean> {
+  const nickname = normalizeNickname(value);
+  const claim = await db.prepare("SELECT 1 FROM nickname_claims WHERE normalized_nickname=?").bind(nickname).first();
+  if (claim) return false;
+  const users = await db.prepare("SELECT nickname FROM users WHERE nickname IS NOT NULL").all<{ nickname: string }>();
+  return !users.results.some(row => normalizeNickname(row.nickname).toLowerCase() === nickname.toLowerCase());
+}
+
+/** Up to `count` free variants in the demo's `name + 3 digits` shape. */
+export async function suggestNicknames(db: D1Database, value: string, count = 3): Promise<string[]> {
+  const base = Array.from(normalizeNickname(value)).slice(0, 9).join("");
+  const out: string[] = [];
+  for (let attempt = 0; attempt < 12 && out.length < count; attempt += 1) {
+    const candidate = `${base}${Math.floor(10 + Math.random() * 990)}`.slice(0, 12);
+    if (!out.includes(candidate) && await nicknameAvailable(db, candidate)) out.push(candidate);
+  }
+  return out;
+}

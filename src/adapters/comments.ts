@@ -24,7 +24,7 @@ export type Comment = {
   cluster?: string | null;
 };
 
-const MAX_BODY = 1000;
+const MAX_BODY = 500;
 const VALID_REASONS = ["욕설·비하", "혐오 표현", "인신공격·괴롭힘", "허위 정보", "스팸·광고", "개인정보 노출", "기타"];
 
 export function validReason(reason: string): boolean {
@@ -116,6 +116,13 @@ async function blockedBy(db: D1Database, userId: number): Promise<number[]> {
   return r.results.map(x => x.blocked_id);
 }
 
+/** Demo anti-spam: at most five comments per user in the last minute. */
+export async function commentsInLastMinute(db: D1Database, userId: number, now = Math.floor(Date.now() / 1000)): Promise<number> {
+  const row = await db.prepare("SELECT COUNT(*) AS n FROM comments WHERE user_id=? AND created_at>?")
+    .bind(userId, now - 60).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 export async function createComment(
   db: D1Database,
   userId: number,
@@ -123,15 +130,16 @@ export async function createComment(
   parentId: number | null,
   body: string,
   articleId: number,
+  draft: { fromDraft?: boolean; draftEdited?: boolean } = {},
 ): Promise<Comment> {
   const now = Math.floor(Date.now() / 1000);
   if (parentId !== null) {
     const parent = await db.prepare("SELECT issue_id,parent_id FROM comments WHERE id=?").bind(parentId).first<{ issue_id: number | null; parent_id: number | null }>();
     if (!parent || parent.issue_id !== issueId || parent.parent_id !== null) throw new Error("invalid_parent");
   }
-  await db.prepare(`INSERT INTO comments(user_id,article_id,issue_id,parent_id,body,created_at,nickname_snapshot)
-    VALUES(?,?,?,?,?,?,(SELECT nickname FROM users WHERE id=?))`)
-    .bind(userId, articleId, issueId, parentId, body, now, userId).run();
+  await db.prepare(`INSERT INTO comments(user_id,article_id,issue_id,parent_id,body,created_at,nickname_snapshot,from_draft,draft_edited)
+    VALUES(?,?,?,?,?,?,(SELECT nickname FROM users WHERE id=?),?,?)`)
+    .bind(userId, articleId, issueId, parentId, body, now, userId, draft.fromDraft ? 1 : 0, draft.draftEdited ? 1 : 0).run();
   const row = await db.prepare(`SELECT c.id,c.issue_id,c.parent_id,c.user_id,COALESCE(c.nickname_snapshot,u.nickname) nickname,c.body,c.toned_body,c.created_at,c.edited_at,c.deleted_at FROM comments c JOIN users u ON u.id=c.user_id WHERE c.user_id=? AND c.created_at=? ORDER BY c.id DESC LIMIT 1`)
     .bind(userId, now).first<any>();
   return toComment({ ...row, reaction_count: 0, reply_count: 0 }, userId, []);

@@ -1,14 +1,14 @@
 import type { Env } from "../types";
-import { MIN_PUBLIC_COMMENTS, pairKey, shouldRegenerate, supportedCommonGround, type OpinionCommonGround, type OpinionMapDraft, type OpinionMapGroup } from "../core/opinion-map";
+import { MIN_PUBLIC_COMMENTS, RUN_LOCK_SECONDS, pairKey, shouldRegenerate, signatureOf, supportedCommonGround, type OpinionCommonGround, type OpinionMapDraft, type OpinionMapGroup } from "../core/opinion-map";
 import { utcMonth } from "../core/summaries";
 import { generateOpinionMapAI } from "./openrouter";
 import { reserveSummaryBudget, settleSummaryBudget, configuredCapMicros } from "./summaries";
 import { settleCharge } from "./openrouter";
 
 type CommentRow = { id: number; user_id: number; body: string; created_at: number; edited_at: number | null };
-type AnalysisRow = { analyzed_at: number; public_comment_count: number; result: string };
+type AnalysisRow = { analyzed_at: number; public_comment_count: number; result: string; signature: string | null };
 type HeaderRow = { title: string; category: string; updated_at: number; source_count: number };
-type Stored = OpinionMapDraft & { groups: OpinionMapGroup[] };
+type Stored = { groups: OpinionMapGroup[]; intersections: OpinionMapDraft["intersections"]; common_ground: OpinionCommonGround[] };
 const PAGE_SIZE = 2;
 const SHORTAGE_COMMENT_PAGE_SIZE = 20;
 const MAX_ANALYSIS_INPUT_BYTES = 48_000;
@@ -22,8 +22,19 @@ async function publicComments(db: D1Database, issueId: number, viewerId: number 
 }
 
 async function cached(db: D1Database, issueId: number): Promise<AnalysisRow | null> {
-  return db.prepare("SELECT analyzed_at,public_comment_count,result FROM opinion_map_analyses WHERE issue_id=?")
+  return db.prepare("SELECT analyzed_at,public_comment_count,result,signature FROM opinion_map_analyses WHERE issue_id=?")
     .bind(issueId).first<AnalysisRow>();
+}
+
+async function acquireLock(db: D1Database, issueId: number, now: number): Promise<boolean> {
+  const result = await db.prepare(`INSERT INTO opinion_map_locks(issue_id,locked_at) VALUES(?,?)
+    ON CONFLICT(issue_id) DO UPDATE SET locked_at=excluded.locked_at WHERE opinion_map_locks.locked_at<=?`)
+    .bind(issueId, now, now - RUN_LOCK_SECONDS).run();
+  return (result.meta.changes ?? 0) === 1;
+}
+
+async function releaseLock(db: D1Database, issueId: number): Promise<void> {
+  await db.prepare("DELETE FROM opinion_map_locks WHERE issue_id=?").bind(issueId).run();
 }
 
 function stored(result: string): Stored | null {
@@ -42,8 +53,19 @@ function analyzedCommentIds(result: string): Set<number> | null {
   return parsed ? new Set(parsed.groups.flatMap(group => group.comment_ids)) : null;
 }
 
-async function generate(env: Env, issueId: number, comments: CommentRow[], existing: AnalysisRow | null, now: number): Promise<AnalysisRow | null> {
-  const input = JSON.stringify({ issue_id: issueId, comments: comments.map(({ id, body }) => ({ id, body })) });
+/** Generates one analysis and, when the visible set changed while it ran,
+ *  reruns once with the finished result as the previous reference. */
+async function generate(env: Env, issueId: number, comments: CommentRow[], existing: AnalysisRow | null, now: number, signature: string): Promise<AnalysisRow | null> {
+  const previous = existing ? stored(existing.result) : null;
+  const input = JSON.stringify({
+    issue_id: issueId,
+    comments: comments.map(({ id, body }) => ({ id, body })),
+    // Keep the previous grouping stable when the comment set barely moved.
+    previous: previous ? {
+      groups: previous.groups.map(group => ({ id: group.id, name: group.name, comment_ids: group.comment_ids })),
+      intersections: previous.intersections.map(pair => ({ group_a: pair.group_a, group_b: pair.group_b, common_points: pair.common_points })),
+    } : null,
+  });
   if (new TextEncoder().encode(input).length > MAX_ANALYSIS_INPUT_BYTES) return existing;
   const reservation = await reserveSummaryBudget(env.DB, utcMonth(now), now, configuredCapMicros(env));
   if (!reservation) return existing;
@@ -51,10 +73,15 @@ async function generate(env: Env, issueId: number, comments: CommentRow[], exist
   await settleSummaryBudget(env.DB, reservation, result.ok ? result.costMicros : settleCharge(result));
   if (!result.ok) return existing;
   const serialized = JSON.stringify(result.output);
-  await env.DB.prepare(`INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result) VALUES(?,?,?,?)
-    ON CONFLICT(issue_id) DO UPDATE SET analyzed_at=excluded.analyzed_at,public_comment_count=excluded.public_comment_count,result=excluded.result`)
-    .bind(issueId, now, comments.length, serialized).run();
-  return { analyzed_at: now, public_comment_count: comments.length, result: serialized };
+  await env.DB.prepare(`INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result,signature) VALUES(?,?,?,?,?)
+    ON CONFLICT(issue_id) DO UPDATE SET analyzed_at=excluded.analyzed_at,public_comment_count=excluded.public_comment_count,result=excluded.result,signature=excluded.signature`)
+    .bind(issueId, now, comments.length, serialized, signature).run();
+  const storedRow: AnalysisRow = { analyzed_at: now, public_comment_count: comments.length, result: serialized, signature };
+  const after = await signatureOf(await publicComments(env.DB, issueId, null));
+  if (after !== signature) {
+    return generate(env, issueId, await publicComments(env.DB, issueId, null), storedRow, Math.floor(Date.now() / 1000), after);
+  }
+  return storedRow;
 }
 
 export type OpinionMapResponse = {
@@ -82,8 +109,17 @@ export async function opinionMap(env: Env, issueId: number, viewerId: number | n
     groups: [], comments: comments.slice(commentOffset, commentOffset + SHORTAGE_COMMENT_PAGE_SIZE).map(comment => ({ id: comment.id, body: comment.body, mine: comment.user_id === viewerId, created_at: comment.created_at })),
     has_more_comments: commentOffset + SHORTAGE_COMMENT_PAGE_SIZE < comments.length, cached: false, common_ground: [],
   };
-  const shouldUpdate = !previous || shouldRegenerate(analyzedCommentIds(previous.result), allComments, previous.analyzed_at, now);
-  const analysis = shouldUpdate ? await generate(env, issueId, allComments, previous, now) : previous;
+  const signature = await signatureOf(allComments);
+  const shouldUpdate = shouldRegenerate(previous?.signature ?? null, signature);
+  let analysis = previous;
+  if (shouldUpdate) {
+    // One regeneration at a time per issue; a caller that loses the lock keeps
+    // serving the last finished analysis while the run finishes.
+    if (await acquireLock(env.DB, issueId, now)) {
+      try { analysis = await generate(env, issueId, allComments, previous, now, signature); }
+      finally { await releaseLock(env.DB, issueId); }
+    }
+  }
   const result = analysis && stored(analysis.result);
   if (!analysis || !result) return {
     state: "unavailable", header: issueHeader, public_comment_count: comments.length, analyzed_at: previous?.analyzed_at ?? null,
@@ -123,13 +159,25 @@ function visibleGroups(result: Stored, comments: CommentRow[], viewerId: number 
   const remainderIds = comments.map(comment => comment.id).filter(id => !retainedIds.has(id));
   if (retainedGroups.length < 2) return [];
   if (remainderIds.length > 0) {
-    const existingOther = mappedGroups.find(group => group.name === "기타");
-    if (remainderIds.length < 3 || !existingOther) return [];
+    // Comments whose group fell below the three-comment floor are folded into
+    // the largest remaining group, matching how a fresh analysis assigns
+    // leftovers. The map never drops a visible comment's share.
+    const largest = [...retainedGroups].sort((a, b) => b.count - a.count)[0];
     const own = remainderIds.map(id => byId.get(id)).find(comment => comment?.user_id === viewerId);
-    retainedGroups.push({ ...existingOther, comment_ids: remainderIds, count: remainderIds.length,
-      percent: Math.round(remainderIds.length / comments.length * 100), mine: own !== undefined,
-      my_comment: own ? { id: own.id, body: own.body, mine: true as const, created_at: own.created_at } : null });
+    largest.comment_ids = [...largest.comment_ids, ...remainderIds];
+    largest.count = largest.comment_ids.length;
+    largest.percent = Math.round(largest.count / comments.length * 100);
+    if (own) {
+      largest.mine = true;
+      largest.my_comment = { id: own.id, body: own.body, mine: true as const, created_at: own.created_at };
+    }
   }
+  // Shares must add to 100%: the last group absorbs the rounding remainder.
+  let accumulated = 0;
+  retainedGroups.forEach((group, index) => {
+    if (index === retainedGroups.length - 1) group.percent = Math.max(0, 100 - accumulated);
+    else { group.percent = Math.round(group.count / comments.length * 100); accumulated += group.percent; }
+  });
   return retainedGroups;
 }
 

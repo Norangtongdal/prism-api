@@ -26,6 +26,7 @@ describe("private thought AI budget fallback", () => {
       step3: { keywords: ["설명 능력"], text: "풀이를 설명하면 좋겠어요." },
     } });
     expect(draft.fallback).toBe(true);
-    expect(draft.draft).toContain("시험의 공정성");
+    expect(draft.source).toBe("template");
+    expect(draft.draft.trim().length).toBeGreaterThan(0);
   });
 });

@@ -21,33 +21,32 @@ export type OpinionMapAnalysis = { groups: OpinionMapGroup[]; intersections: Opi
 export const MAX_COMMON_GROUND = 2;
 export const MIN_PUBLIC_COMMENTS = 15;
 export const MIN_GROUP_COMMENTS = 3;
-/** Shortest wait between a successful analysis and the next regeneration
- *  (DEC-261207-opinion-map-regen). */
-export const MIN_REGENERATION_INTERVAL_SECONDS = 60;
+export const MIN_GROUPS = 3;
+export const MAX_GROUPS = 5;
+export const MAX_INTERSECTIONS = 3;
+/** A regeneration started within this window suppresses duplicate runs. */
+export const RUN_LOCK_SECONDS = 120;
 
-/** A cached map is regenerated only when a public comment was added or edited
- *  since the stored analysis, at least a minute after it. `previousIds` is the
- *  id set stored with that analysis, or null when the stored result cannot be
- *  read (treated as changed). `comments` is the viewer-independent analysis
- *  input, so a change that lands after the input snapshot — while the analysis
- *  is in flight or in the same second as its timestamp — is still seen on the
- *  next eligible read instead of being lost. */
-export function shouldRegenerate(
-  previousIds: ReadonlySet<number> | null,
-  comments: ReadonlyArray<{ id: number; edited_at: number | null }>,
-  analyzedAt: number,
-  now: number,
-): boolean {
-  if (now - analyzedAt < MIN_REGENERATION_INTERVAL_SECONDS) return false;
-  if (previousIds === null) return true;
-  return comments.some(comment => !previousIds.has(comment.id) || (comment.edited_at !== null && comment.edited_at >= analyzedAt));
+/** The demo regenerates only when the visible comment set changes (ids and
+ *  edit times, which also move on delete/hide). There is no post-analysis
+ *  cooldown; concurrency is bounded by RUN_LOCK_SECONDS instead. */
+export function shouldRegenerate(previousSignature: string | null, signature: string): boolean {
+  return previousSignature === null || previousSignature !== signature;
+}
+
+/** Stable fingerprint of the visible set: id + last edit time, order retained.
+ *  A delete, hide, add or edit therefore always changes the signature. */
+export async function signatureOf(comments: ReadonlyArray<{ id: number; edited_at: number | null }>): Promise<string> {
+  const source = comments.map(comment => `${comment.id}:${comment.edited_at ?? ""}`).join("|");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  return [...new Uint8Array(digest)].slice(0, 10).map(value => value.toString(16).padStart(2, "0")).join("");
 }
 
 function shortName(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const name = value.trim();
   const size = Array.from(name).length;
-  return size >= 2 && size <= 7 && /^[가-힣0-9·\s]+$/u.test(name);
+  return size >= 2 && size <= 10 && /^[가-힣0-9·\s]+$/u.test(name);
 }
 
 function text(value: unknown, max: number): value is string {
@@ -60,7 +59,7 @@ export function validateAndNormalizeDraft(value: unknown, commentIds: number[]):
   const keys = Object.keys(raw).sort().join(",");
   if ((keys !== "groups,intersections" && keys !== "common_ground,groups,intersections") || !Array.isArray(raw.groups) || !Array.isArray(raw.intersections)) return null;
   if (raw.common_ground !== undefined && !Array.isArray(raw.common_ground)) return null;
-  if (raw.groups.length < 2 || raw.groups.length > 6) return null;
+  if (raw.groups.length < MIN_GROUPS || raw.groups.length > MAX_GROUPS) return null;
   const allowed = new Set(commentIds);
   const seen = new Set<number>();
   const groups: OpinionMapDraftGroup[] = [];
@@ -68,47 +67,42 @@ export function validateAndNormalizeDraft(value: unknown, commentIds: number[]):
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
     const group = candidate as Record<string, unknown>;
     if (Object.keys(group).sort().join(",") !== "comment_ids,core_claim,name,reasons") return null;
-    if (!shortName(group.name) || !text(group.core_claim, 160) || !Array.isArray(group.reasons) || group.reasons.length < 1 || group.reasons.length > 4) return null;
+    if (!shortName(group.name) || !text(group.core_claim, 160) || !Array.isArray(group.reasons)
+      || group.reasons.length < 2 || group.reasons.length > 3) return null;
     if (!group.reasons.every(reason => text(reason, 120)) || !Array.isArray(group.comment_ids) || group.comment_ids.length < 1) return null;
     const ids = group.comment_ids as unknown[];
     if (new Set(ids).size !== ids.length || !ids.every(id => Number.isSafeInteger(id) && allowed.has(id as number) && !seen.has(id as number))) return null;
     ids.forEach(id => seen.add(id as number));
     groups.push({ name: (group.name as string).trim(), core_claim: (group.core_claim as string).trim(), reasons: (group.reasons as string[]).map(reason => reason.trim()), comment_ids: ids as number[] });
   }
-  if (seen.size !== allowed.size) return null;
-  const expectedPairs = new Set<string>();
-  for (let a = 0; a < groups.length; a += 1) for (let b = a + 1; b < groups.length; b += 1) expectedPairs.add(pairKey(groups[a].name, groups[b].name));
+  if (new Set(groups.map(group => group.name)).size !== groups.length) return null;
+  // Leftovers go to the largest group so the map's shares still cover every
+  // visible comment instead of rejecting an otherwise usable analysis.
+  const missing = commentIds.filter(id => !seen.has(id));
+  if (missing.length) {
+    groups.sort((a, b) => b.comment_ids.length - a.comment_ids.length);
+    groups[0].comment_ids.push(...missing);
+  }
+  groups.sort((a, b) => b.comment_ids.length - a.comment_ids.length || a.name.localeCompare(b.name));
+  if (groups.some(group => group.comment_ids.length < MIN_GROUP_COMMENTS)) return null;
+  const names = new Set(groups.map(group => group.name));
   const pairs: OpinionMapPair[] = [];
+  const seenPairs = new Set<string>();
   for (const candidate of raw.intersections) {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
     const pair = candidate as Record<string, unknown>;
     if (Object.keys(pair).sort().join(",") !== "common_points,divergence,group_a,group_b") return null;
     if (typeof pair.group_a !== "string" || typeof pair.group_b !== "string" || pair.group_a === pair.group_b) return null;
+    if (!names.has(pair.group_a) || !names.has(pair.group_b)) return null;
     const key = pairKey(pair.group_a, pair.group_b);
-    if (!expectedPairs.has(key) || pairs.some(item => pairKey(item.group_a, item.group_b) === key)) return null;
-    if (!Array.isArray(pair.common_points) || pair.common_points.length > 8 || !pair.common_points.every(point => text(point, 100)) || !text(pair.divergence, 240)) return null;
+    if (seenPairs.has(key)) return null;
+    seenPairs.add(key);
+    if (!Array.isArray(pair.common_points) || pair.common_points.length > 3 || !pair.common_points.every(point => text(point, 100)) || !text(pair.divergence, 240)) return null;
     pairs.push({ group_a: pair.group_a, group_b: pair.group_b, common_points: (pair.common_points as string[]).map(point => point.trim()), divergence: (pair.divergence as string).trim() });
   }
-  if (pairs.length !== expectedPairs.size) return null;
-  if (new Set(groups.map(group => group.name)).size !== groups.length) return null;
-  const validGroups = groups.filter(group => group.name !== "기타" && group.comment_ids.length >= MIN_GROUP_COMMENTS);
-  if (validGroups.length < 2) return null;
-  const groupedIds = new Set(validGroups.flatMap(group => group.comment_ids));
-  const leftovers = commentIds.filter(id => !groupedIds.has(id));
-  const remainderGroup = groups.find(group => group.name === "기타");
-  if (leftovers.length > 0) {
-    if (!remainderGroup) return null;
-    remainderGroup.comment_ids = leftovers;
-  }
-  let other = groups.find(group => group.name === "기타");
-  if (other && other.comment_ids.length < MIN_GROUP_COMMENTS) {
-    return null;
-  }
-  const normalized = [...validGroups, ...(other && other.comment_ids.length > 0 ? [other] : [])];
-  if (normalized.length > 6) return null;
-  const normalizedPairs = pairs.filter(pair => normalized.some(group => group.name === pair.group_a) && normalized.some(group => group.name === pair.group_b));
-  const finalGroups = normalized.map((group, index) => ({ ...group, id: `g${index + 1}` } as OpinionMapGroup));
-  return { groups: finalGroups, intersections: normalizedPairs, common_ground: supportedCommonGround(raw.common_ground, finalGroups) };
+  if (pairs.length > MAX_INTERSECTIONS) return null;
+  const finalGroups = groups.map((group, index) => ({ ...group, id: `g${index + 1}` } as OpinionMapGroup));
+  return { groups: finalGroups, intersections: pairs, common_ground: supportedCommonGround(raw.common_ground, finalGroups) };
 }
 
 /** Keeps only points whose cited comments exist and span at least two groups;
