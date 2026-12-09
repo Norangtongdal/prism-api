@@ -259,8 +259,20 @@ export function cachedQuestion(value: unknown): value is string {
 function validThoughtStart(value: unknown): value is BriefingThoughtStart {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
-  return Object.keys(item).sort().join(",") === "issues,question"
-    && text(item.question, 200) && sentences(item.question) === 1
+  const keys = Object.keys(item).sort().join(",");
+  if (keys !== "issues,question" && keys !== "clues,issues,question") return false;
+  if (item.clues !== undefined) {
+    if (!Array.isArray(item.clues) || item.clues.length < 1 || item.clues.length > 6) return false;
+    for (const raw of item.clues) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+      const clue = raw as Record<string, unknown>;
+      const clueKeys = Object.keys(clue).sort().join(",");
+      if (clueKeys !== "label" && clueKeys !== "desc,label") return false;
+      if (!text(clue.label, 64) || (clue.desc !== undefined && !text(clue.desc, 160))) return false;
+    }
+    if (new Set((item.clues as Array<{ label: string }>).map(clue => clue.label.trim())).size !== item.clues.length) return false;
+  }
+  return text(item.question, 200) && sentences(item.question) === 1
     && (item.question.match(/\?/gu) ?? []).length === 1 && item.question.trim().endsWith("요?")
     && Array.isArray(item.issues) && item.issues.length === 4
     && item.issues.every(issue => text(issue, 32))
@@ -269,7 +281,11 @@ function validThoughtStart(value: unknown): value is BriefingThoughtStart {
 
 function normalizeThoughtStart(value: unknown): BriefingThoughtStart {
   const item = value as BriefingThoughtStart;
-  return { question: item.question.trim(), issues: item.issues.map(issue => issue.trim()) };
+  return {
+    question: item.question.trim(),
+    issues: item.issues.map(issue => issue.trim()),
+    ...(item.clues ? { clues: item.clues.map(clue => ({ label: clue.label.trim(), ...(clue.desc ? { desc: clue.desc.trim() } : {}) })) } : {}),
+  };
 }
 
 export function cachedImpact(value: unknown): value is BriefingImpact {

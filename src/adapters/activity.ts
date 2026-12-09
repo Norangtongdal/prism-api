@@ -204,16 +204,37 @@ export async function createThought(db: D1Database, userId: number, value: Recor
     return (await listThoughts(db, userId)).find(record => record.id === inserted?.id) ?? "not_found";
   }
   if (Object.hasOwn(value, "thought_v2")) {
-    if (Object.keys(value).sort().join(",") !== "issue_id,thought_v2") return "invalid";
+    // Demo alignment: the same save may carry the mode and draft provenance
+    // (comment_draft|private), which the activity list reads back. Unknown keys
+    // are still rejected so a typo cannot silently drop a field.
+    const extra = ["draft_final", "draft_form", "draft_initial", "draft_source", "mode"];
+    const keys = Object.keys(value).filter(key => key !== "issue_id" && key !== "thought_v2");
+    if (keys.some(key => !extra.includes(key))) return "invalid";
+    const mode = value.mode;
+    if (mode !== undefined && mode !== "comment_draft" && mode !== "private") return "invalid";
+    const draftSource = value.draft_source;
+    if (draftSource !== undefined && draftSource !== null && draftSource !== "ai" && draftSource !== "template") return "invalid";
+    const draftForm = value.draft_form;
+    if (draftForm !== undefined && draftForm !== null
+      && !(Number.isSafeInteger(draftForm) && Number(draftForm) >= 1 && Number(draftForm) <= 5)) return "invalid";
+    const draftInitial = value.draft_initial;
+    const draftFinal = value.draft_final;
+    if (draftInitial !== undefined && draftInitial !== null && (typeof draftInitial !== "string" || Array.from(draftInitial).length > 1000)) return "invalid";
+    if (draftFinal !== undefined && draftFinal !== null && (typeof draftFinal !== "string" || Array.from(draftFinal).length > 1000)) return "invalid";
     const thoughtV2 = validateThoughtFlowData(value.thought_v2, context.thoughtStartIssues);
     if (!thoughtV2) return "invalid";
     const now = Math.floor(Date.now() / 1000);
     const q3Value = thoughtV2.answers.step3.keywords.find(item => item !== THOUGHT_UNSURE) ?? THOUGHT_UNSURE;
-    const result = await db.prepare(`INSERT INTO thoughts(user_id,article_id,issue_id,body,created_at,q1_json,q2_text,q3_json,updated_at,thought_v2_json)
-      VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id`)
+    const result = await db.prepare(`INSERT INTO thoughts(user_id,article_id,issue_id,body,created_at,q1_json,q2_text,q3_json,updated_at,thought_v2_json,mode,answers_json,draft_initial,draft_final,draft_source,draft_form)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`)
       .bind(userId, context.articleId, Number(issueId), thoughtV2.draft, now,
         JSON.stringify(thoughtV2.answers.step1), thoughtV2.answers.step2.text,
-        JSON.stringify({ kind: "choice", value: q3Value }), now, JSON.stringify(thoughtV2))
+        JSON.stringify({ kind: "choice", value: q3Value }), now, JSON.stringify(thoughtV2),
+        typeof mode === "string" ? mode : null, JSON.stringify(thoughtV2.answers),
+        typeof draftInitial === "string" ? draftInitial : thoughtV2.draft,
+        typeof draftFinal === "string" ? draftFinal : thoughtV2.draft,
+        typeof draftSource === "string" ? draftSource : null,
+        Number.isSafeInteger(draftForm) ? Number(draftForm) : null)
       .first<{ id: number }>();
     const records = await listThoughts(db, userId);
     return records.find(record => record.id === result?.id) ?? "not_found";

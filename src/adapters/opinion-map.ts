@@ -95,6 +95,8 @@ export type OpinionMapResponse = {
   cached: boolean;
   /** Points several groups share, with the evidence still visible now. */
   common_ground: Array<{ point: string; comment_count: number; group_count: number; group_ids: string[] }>;
+  /** Pairs that actually have an intersection, so the app can open the first one. */
+  intersections: Array<{ group_a: string; group_b: string }>;
 };
 
 export async function opinionMap(env: Env, issueId: number, viewerId: number | null, commentOffset: number, issueHeader: HeaderRow): Promise<OpinionMapResponse> {
@@ -107,7 +109,7 @@ export async function opinionMap(env: Env, issueId: number, viewerId: number | n
   if (comments.length < MIN_PUBLIC_COMMENTS) return {
     state: "insufficient", header: issueHeader, public_comment_count: comments.length, analyzed_at: previous?.analyzed_at ?? null,
     groups: [], comments: comments.slice(commentOffset, commentOffset + SHORTAGE_COMMENT_PAGE_SIZE).map(comment => ({ id: comment.id, body: comment.body, mine: comment.user_id === viewerId, created_at: comment.created_at })),
-    has_more_comments: commentOffset + SHORTAGE_COMMENT_PAGE_SIZE < comments.length, cached: false, common_ground: [],
+    has_more_comments: commentOffset + SHORTAGE_COMMENT_PAGE_SIZE < comments.length, cached: false, common_ground: [], intersections: [],
   };
   const signature = await signatureOf(allComments);
   const shouldUpdate = shouldRegenerate(previous?.signature ?? null, signature);
@@ -123,16 +125,24 @@ export async function opinionMap(env: Env, issueId: number, viewerId: number | n
   const result = analysis && stored(analysis.result);
   if (!analysis || !result) return {
     state: "unavailable", header: issueHeader, public_comment_count: comments.length, analyzed_at: previous?.analyzed_at ?? null,
-    groups: [], comments: [], has_more_comments: false, cached: false, common_ground: [],
+    groups: [], comments: [], has_more_comments: false, cached: false, common_ground: [], intersections: [],
   };
   const groups = visibleGroups(result, comments, viewerId);
   if (!groups.length) return {
     state: "unavailable", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
-    groups: [], comments: [], has_more_comments: false, cached: true, common_ground: [],
+    groups: [], comments: [], has_more_comments: false, cached: true, common_ground: [], intersections: [],
   };
   return { state: "ready", header: issueHeader, public_comment_count: comments.length, analyzed_at: analysis.analyzed_at,
     groups, comments: [], has_more_comments: false, cached: !shouldUpdate || analysis.analyzed_at !== now,
-    common_ground: visibleCommonGround(result.common_ground ?? [], groups) };
+    common_ground: visibleCommonGround(result.common_ground ?? [], groups),
+    intersections: visibleIntersections(result, groups) };
+}
+
+function visibleIntersections(result: Stored, groups: OpinionMapResponse["groups"]): OpinionMapResponse["intersections"] {
+  const names = new Set(groups.map(group => group.name));
+  return result.intersections
+    .filter(pair => names.has(pair.group_a) && names.has(pair.group_b))
+    .map(pair => ({ group_a: pair.group_a, group_b: pair.group_b }));
 }
 
 /** Recounts each point against the comments visible now (hidden ones drop out). */

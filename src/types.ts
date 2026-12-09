@@ -23,7 +23,8 @@ export type ImpactEvidence = {
   situation: string; kind: "editorial" | "source_attributed";
   source_refs: number[]; change_refs: number[]; worry_refs: number[]; unknown_refs: number[];
 };
-export type BriefingThoughtStart = { question: string; issues: string[] };
+export type BriefingThoughtStartClue = { label: string; desc?: string };
+export type BriefingThoughtStart = { question: string; issues: string[]; clues?: BriefingThoughtStartClue[] };
 export type BriefingData = {
   input_source_ids?: number[] | null;
   body: string[];
