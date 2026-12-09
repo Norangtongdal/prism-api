@@ -11,7 +11,7 @@ import { charCount, emailPattern, validCategory, validDeviceKey, validNickname }
 import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
 import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
-import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, scheduleTeamBriefingRegeneration, setCommentHidden, setTeamIssueStatus, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
+import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, scheduleTeamBriefingRegeneration, setCommentHidden, setTeamIssueStatus, teamIssueBriefingError, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
 import { dashboard, deleteNotice, getAdminUser, isUserSuspended, listAdminNotices, listAdminReports, listAdminUsers, listAuditLog, listCrawledIssues, listNotices, mutateNotice, resolveReport, scheduleBriefingRegeneration, setCrawledIssueState, setUserSuspended, validateNotice } from "../adapters/admin-extended";
 import { aiThoughtDraft, aiThoughtNext, aiThoughtPolish, aiThoughtWhy } from "../adapters/thought-ai";
 import { THOUGHT_STEP1_UNSURE, THOUGHT_UNSURE, validateThoughtDraftRequest, validateThoughtNextRequest } from "../core/thought-flow";
@@ -850,11 +850,14 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
   }
   if (path === "/admin/api/issues" && request.method === "POST") {
     const data = await body(request, 128_000);
+    const briefingError = teamIssueBriefingError(data);
+    if (briefingError) return reply(request, env, 400, { error: "invalid_briefing", detail: briefingError });
     const input = validateTeamIssue(data);
     if (!input) return reply(request, env, 400, { error: "invalid_input" });
     const requestedStatus = data?.status;
     if (requestedStatus !== undefined && requestedStatus !== "draft" && requestedStatus !== "published") return reply(request,env,400,{error:"invalid_input"});
     const id = await createTeamIssue(env.DB, input, requestedStatus === "published" ? "published" : "draft");
+    if (typeof id !== "number") return reply(request, env, 400, { error: "invalid_briefing", detail: id.briefing_error });
     return reply(request, env, 201, { item: await getTeamIssue(env.DB, id) });
   }
   const commentMatch = path.match(/^\/admin\/api\/comments\/(\d+)(?:\/(hide|unhide))?$/);
@@ -879,9 +882,14 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
       return item ? reply(request, env, 200, { item }) : reply(request, env, 404, { error: "not_found" });
     }
     if (request.method === "DELETE") return await deleteTeamIssue(env.DB,id) ? reply(request,env,200,{status:"ok"}) : reply(request,env,404,{error:"not_found"});
-    const input = validateTeamIssue(await body(request, 128_000));
+    const data = await body(request, 128_000);
+    const briefingError = teamIssueBriefingError(data);
+    if (briefingError) return reply(request, env, 400, { error: "invalid_briefing", detail: briefingError });
+    const input = validateTeamIssue(data);
     if (!input) return reply(request, env, 400, { error: "invalid_input" });
-    if (!await updateTeamIssue(env.DB, id, input)) return reply(request, env, 404, { error: "not_found" });
+    const updated = await updateTeamIssue(env.DB, id, input);
+    if (typeof updated === "object") return reply(request, env, 400, { error: "invalid_briefing", detail: updated.briefing_error });
+    if (!updated) return reply(request, env, 404, { error: "not_found" });
     return reply(request, env, 200, { item: await getTeamIssue(env.DB, id) });
   }
   const teamStatusMatch = path.match(/^\/admin\/api\/issues\/(\d+)\/(publish|unpublish|regenerate-briefing)$/);

@@ -1,10 +1,27 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-12-06
+updated: 2026-12-09
 ---
 
 # Progress
+
+## 2026-12-09 — 팀 이슈 브리핑 유지와 직접 편집 (DEC-261209-team-briefing-authored-5d1e)
+
+### Completed
+
+- `updateTeamIssue`와 재생성 경로가 `briefing_data`를 비우지 않는다. 요약·본문·출처가 바뀔 때만 `briefing_stale_token`을 넣는다(`src/adapters/admin.ts`).
+- AI 단계가 NULL 또는 표시된 행을 고르고, 읽은 토큰으로 쓰기를 막는다(`src/adapters/summaries.ts`).
+- `authored_briefing` 검증·저장과 공개 응답 덮어쓰기(`src/core/team-authored-briefing.ts`, `src/adapters/issues.ts`, `src/entry/router.ts`).
+- `test/team-briefing.test.ts`에 회귀 테스트 7개(HEAD에서 7개 모두 실패, 수정 뒤 통과).
+
+### Blockers
+
+- 0033 원격 적용과 두 Worker 배포는 사용자 승인 대기.
+
+### Next
+
+- 배포 뒤 운영 세 팀 이슈 응답 확인, 사람이 넣은 브리핑 값을 직접 편집 값으로 옮길지 결정.
 
 ## 2026-12-06 — 연 1회 크롤링과 시연용 팀 전용 피드 (DEC-261206-yearly-crawl-team-only-426d)
 

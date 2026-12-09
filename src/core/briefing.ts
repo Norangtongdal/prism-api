@@ -29,7 +29,7 @@ export type BriefingData = Omit<BriefingDraft, "summary" | "related_refs"> & {
   related: Array<{ id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; ai_generated: boolean; summary_model: string | null; image_url?: string | null; video_url?: string | null }>;
 };
 
-function text(value: unknown, max: number): value is string {
+export function text(value: unknown, max: number): value is string {
   return typeof value === "string" && value.trim().length > 0 && Array.from(value).length <= max;
 }
 
@@ -45,7 +45,7 @@ const LABEL_MAX_CHARS = 32;
 const LABEL_SENTENCE_PUNCTUATION = /[.!?。！？]/u;
 const LABEL_VERBAL_ENDING = /(?:요|다|죠|냐|까|음|함)$/u;
 
-function sentences(value: string): number {
+export function sentences(value: string): number {
   const normalized = value
     .replace(/(?<=\d)\.(?=\d)/gu, "")
     .replace(/\b(?:[A-Za-z]\.){2,}(?=\s|$|[),;:\]])/gu, match => match.replaceAll(".", ""));
@@ -65,7 +65,7 @@ function haeyoSentence(value: unknown, max: number): value is string {
 }
 
 // 30초 상황 정리 paragraphs: a narrative paragraph may hold two 해요체 sentences.
-function haeyoParagraph(value: unknown, max: number): value is string {
+export function haeyoParagraph(value: unknown, max: number): value is string {
   const count = typeof value === "string" ? sentences(value) : 0;
   return text(value, max) && count >= 1 && count <= 2 && /요[.!?]$/u.test(value.trim());
 }
@@ -228,8 +228,7 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
       .filter((item, i, all) => allowedRelated.has(item.id) && (opts?.allowSourceIdsInRelated === true || !allowedSources.has(item.id)) && all.findIndex(a => a.id === item.id) === i);
     // Cached rows keep the older, looser rules: a briefing generated before the
     // "-ㄹ까요?" question contract, or with topic chips, must stay readable.
-    const question = text(data.question, 160) && sentences(data.question) === 1
-      && (data.question.match(/\?/gu) ?? []).length === 1 && data.question.trim().endsWith("요?") ? data.question : null;
+    const question = cachedQuestion(data.question) ? data.question : null;
     const facts = Array.isArray(data.facts) ? data.facts.slice(0, 3).filter(item => haeyoParagraph(item, 300)) : null;
     const impacts = Array.isArray(data.impacts) ? data.impacts.slice(0, 4).filter(cachedImpact) : [];
     const unconfirmed = Array.isArray(data.unconfirmed) ? data.unconfirmed.slice(0, 10).filter(item => text(item, 240)) : [];
@@ -249,6 +248,14 @@ export function parseCachedBriefing(value: unknown, sourceIds: number[], related
   } catch { return null; }
 }
 
+// Cached rows keep the older, looser question rule (one sentence, one "?",
+// ending in "요?"). Team-authored questions use the same rule so an admin edit
+// is accepted exactly when the public projection would render it.
+export function cachedQuestion(value: unknown): value is string {
+  return text(value, 160) && sentences(value) === 1
+    && (value.match(/\?/gu) ?? []).length === 1 && value.trim().endsWith("요?");
+}
+
 function validThoughtStart(value: unknown): value is BriefingThoughtStart {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
@@ -265,7 +272,7 @@ function normalizeThoughtStart(value: unknown): BriefingThoughtStart {
   return { question: item.question.trim(), issues: item.issues.map(issue => issue.trim()) };
 }
 
-function cachedImpact(value: unknown): value is BriefingImpact {
+export function cachedImpact(value: unknown): value is BriefingImpact {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   return Object.keys(item).sort().join(",") === "change,situation,unknown,worry"
@@ -288,7 +295,7 @@ function cachedPerspective(value: unknown, sources: Set<number>): value is Brief
 // parsing byte-for-byte unchanged.
 const ARTICLE_MEDIA_KEYS: readonly string[] = ["image_url", "video_url"];
 
-function cachedArticle(value: unknown): value is Article {
+export function cachedArticle(value: unknown): value is Article {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   const core = Object.keys(item).filter(key => !ARTICLE_MEDIA_KEYS.includes(key)).sort().join(",");

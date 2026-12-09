@@ -87,6 +87,31 @@ async function createTeamIssue(url: string, status: "draft" | "published" = "pub
   return { id: item.id, sourceId: item.sources[0].article_id };
 }
 
+const PREVIOUS_QUESTION = "예전 질문은 무엇일까요?";
+
+// A stored team briefing as the generator writes it (no summary/related_refs).
+function storedBriefing(sourceRef: number, question: string): string {
+  const { summary: _summary, related_refs: _refs, related_reasons: _reasons, ...rest } = JSON.parse(aiBriefing(sourceRef)) as Record<string, unknown>;
+  return JSON.stringify({ ...rest, body: ["예전 AI 브리핑 본문이에요."], question, related: [] });
+}
+
+async function briefingRow(id: number) {
+  return env.DB.prepare("SELECT briefing_data,briefing_model,briefing_stale_token,briefing_authored_json FROM team_issues WHERE id=?")
+    .bind(id).first<{ briefing_data: string | null; briefing_model: string | null; briefing_stale_token: string | null; briefing_authored_json: string | null }>();
+}
+
+async function publicBriefing(id: number): Promise<Record<string, unknown> & { question: string | null; impacts: unknown[] | null }> {
+  const response = await publicCall(`/v1/issues/${id}`);
+  expect(response.status).toBe(200);
+  return (await response.json() as { briefing: Record<string, unknown> & { question: string | null; impacts: unknown[] | null } }).briefing;
+}
+
+async function removeTeam(id: number) {
+  await env.DB.prepare("DELETE FROM team_issue_sources WHERE issue_id=?").bind(id).run();
+  await env.DB.prepare("DELETE FROM team_issues WHERE id=?").bind(id).run();
+  await env.DB.prepare("DELETE FROM summary_backoff WHERE kind='team_issue' AND target_id=?").bind(id).run();
+}
+
 beforeAll(() => initializeSchema(env.DB));
 afterEach(() => vi.unstubAllGlobals());
 
@@ -204,45 +229,205 @@ describe("team issue AI briefing", () => {
     }
   });
 
-  it("clears the cached briefing through the admin regenerate-briefing route", async () => {
+  it("marks the briefing for regeneration through the admin regenerate-briefing route and keeps serving it", async () => {
     const team = await createTeamIssue("https://source.example.org/team-regenerate");
     try {
+      const previous = storedBriefing(team.sourceId, PREVIOUS_QUESTION);
       await env.DB.prepare("UPDATE team_issues SET briefing_data=?,briefing_model=? WHERE id=?")
-        .bind(JSON.stringify({ body: [] }), "test/structured", team.id).run();
+        .bind(previous, "test/structured", team.id).run();
       const response = await adminCall(`/admin/api/issues/${team.id}/regenerate-briefing`, {
         method: "POST",
         headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
       });
       expect(response.status).toBe(200);
-      const row = await env.DB.prepare("SELECT briefing_data,briefing_model FROM team_issues WHERE id=?")
-        .bind(team.id).first<{ briefing_data: string | null; briefing_model: string | null }>();
-      expect(row).toEqual({ briefing_data: null, briefing_model: null });
+      const row = await briefingRow(team.id);
+      expect(row).toMatchObject({ briefing_data: previous, briefing_model: "test/structured" });
+      expect(row?.briefing_stale_token).toEqual(expect.any(String));
+      expect((await publicBriefing(team.id)).question).toBe(PREVIOUS_QUESTION);
     } finally {
-      await env.DB.prepare("DELETE FROM team_issue_sources WHERE issue_id=?").bind(team.id).run();
-      await env.DB.prepare("DELETE FROM team_issues WHERE id=?").bind(team.id).run();
+      await removeTeam(team.id);
+    }
+  });
+});
+
+describe("team briefing edits and authored fields", () => {
+  const URL_BASE = "https://source.example.org/edit";
+  const put = (id: number, input: unknown) => adminCall(`/admin/api/issues/${id}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const runAi = () => generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap" } as Env,
+    Math.floor(Date.parse("2026-11-26T12:00:00Z") / 1000));
+  async function seeded(slug: string) {
+    const team = await createTeamIssue(`${URL_BASE}/${slug}`);
+    const previous = storedBriefing(team.sourceId, PREVIOUS_QUESTION);
+    await env.DB.prepare("UPDATE team_issues SET briefing_data=?,briefing_model=? WHERE id=?").bind(previous, "test/previous", team.id).run();
+    return { ...team, previous, input: teamInput(`${URL_BASE}/${slug}`) };
+  }
+
+  it("keeps the previous question and impacts after a summary edit until a successful regeneration", async () => {
+    const team = await seeded("summary");
+    try {
+      const response = await put(team.id, { ...team.input, summary: "고친 요약입니다." });
+      expect(response.status).toBe(200);
+      const row = await briefingRow(team.id);
+      expect(row).toMatchObject({ briefing_data: team.previous, briefing_model: "test/previous" });
+      expect(row?.briefing_stale_token).toEqual(expect.any(String));
+      const before = await publicBriefing(team.id);
+      expect(before.question).toBe(PREVIOUS_QUESTION);
+      expect(before.impacts).toHaveLength(3);
+
+      vi.stubGlobal("fetch", providerMock(() => team.sourceId, []));
+      await runAi();
+      const after = await briefingRow(team.id);
+      expect(after).toMatchObject({ briefing_model: "test/structured", briefing_stale_token: null });
+      expect((await publicBriefing(team.id)).question).toBe("이 문제를 어떻게 볼까요?");
+    } finally {
+      await removeTeam(team.id);
     }
   });
 
-  it("invalidates the cached briefing when the admin replaces the team issue via PUT", async () => {
-    const team = await createTeamIssue("https://source.example.org/team-invalidate");
+  it("marks regeneration for a source change and leaves the briefing untouched on a title-only edit", async () => {
+    const team = await seeded("title");
     try {
-      await env.DB.prepare("UPDATE team_issues SET briefing_data=?,briefing_model=? WHERE id=?")
-        .bind(JSON.stringify({ body: ["이전 AI 브리핑"] }), "test/structured", team.id).run();
-      const response = await adminCall(`/admin/api/issues/${team.id}`, {
-        method: "PUT",
-        headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" },
-        body: JSON.stringify(teamInput("https://source.example.org/team-invalidate")),
-      });
-      expect(response.status).toBe(200);
-      const row = await env.DB.prepare("SELECT briefing_data,briefing_model FROM team_issues WHERE id=?")
-        .bind(team.id).first<{ briefing_data: string | null; briefing_model: string | null }>();
-      expect(row).toEqual({ briefing_data: null, briefing_model: null });
-      const detail = await publicCall(`/v1/issues/${team.id}`);
-      const body = await detail.json() as { briefing: { body: string[] } };
-      expect(body.briefing.body).toEqual(["첫 번째 팀 이슈 본문 문장입니다.", "두 번째 팀 이슈 본문 문장입니다."]);
+      expect((await put(team.id, { ...team.input, title: "제목만 바꿨어요" })).status).toBe(200);
+      expect(await briefingRow(team.id)).toEqual({ briefing_data: team.previous, briefing_model: "test/previous", briefing_stale_token: null, briefing_authored_json: null });
+      expect((await put(team.id, { ...team.input, title: "제목만 바꿨어요", image_url: "https://img.example.org/a.jpg", image_attribution: "사진", thought_flow: null })).status).toBe(200);
+      expect((await briefingRow(team.id))?.briefing_stale_token).toBeNull();
+
+      const sources = [...team.input.sources, { ...team.input.sources[0], url: `${URL_BASE}/title-extra`, title: "추가 자료" }];
+      expect((await put(team.id, { ...team.input, sources })).status).toBe(200);
+      const row = await briefingRow(team.id);
+      expect(row?.briefing_data).toBe(team.previous);
+      expect(row?.briefing_stale_token).toEqual(expect.any(String));
     } finally {
-      await env.DB.prepare("DELETE FROM team_issue_sources WHERE issue_id=?").bind(team.id).run();
-      await env.DB.prepare("DELETE FROM team_issues WHERE id=?").bind(team.id).run();
+      await removeTeam(team.id);
+    }
+  });
+
+  it("keeps the previous briefing when regeneration fails", async () => {
+    const team = await seeded("failure");
+    try {
+      expect((await put(team.id, { ...team.input, body: "바뀐 본문 문장입니다." })).status).toBe(200);
+      const token = (await briefingRow(team.id))?.briefing_stale_token;
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+      await runAi();
+      const row = await briefingRow(team.id);
+      expect(row).toMatchObject({ briefing_data: team.previous, briefing_model: "test/previous", briefing_stale_token: token });
+      const briefing = await publicBriefing(team.id);
+      expect(briefing.question).toBe(PREVIOUS_QUESTION);
+      expect(briefing.impacts).toHaveLength(3);
+    } finally {
+      await removeTeam(team.id);
+    }
+  });
+
+  it("serves authored question, impacts, facts and related and keeps them through regeneration", async () => {
+    const team = await seeded("authored");
+    try {
+      const authored = {
+        question: "관리자가 쓴 질문은 무엇일까요?",
+        impacts: [
+          { situation: "학생", change: "학생 부담이 줄 수 있어요.", worry: "기준이 바뀔까 걱정돼요.", unknown: "시행 시점은 아직 몰라요." },
+          { situation: "학부모", change: "계획을 다시 세워야 해요.", worry: "비용이 늘까 걱정돼요.", unknown: "지원 범위는 아직 몰라요." },
+          { situation: "교직원", change: "안내할 일이 늘어요.", worry: "문의가 몰릴까 걱정돼요.", unknown: "세부 지침은 아직 몰라요." },
+          { situation: "졸업생", change: "제도가 달라졌어요.", worry: "형평성이 걱정돼요.", unknown: "소급 여부는 아직 몰라요." },
+        ],
+        facts: ["관리자가 정리한 첫 사실이에요.", "관리자가 정리한 둘째 사실이에요.", "관리자가 정리한 셋째 사실이에요."],
+        fact_titles: ["무슨 일", "어디까지", "대응"],
+        related: [{ url: `${URL_BASE}/authored`, image_url: "https://img.example.org/thumb.jpg", video_url: null }],
+      };
+      const response = await put(team.id, { ...team.input, summary: "새 요약입니다.", authored_briefing: authored });
+      expect(response.status).toBe(200);
+      const saved = await response.json() as { item: { authored_briefing: unknown } };
+      expect(saved.item.authored_briefing).toEqual(authored);
+      const expectedRelated = [{ id: team.sourceId, url: `${URL_BASE}/authored`, title: "공공 자료", provider: "기관", category: "사회",
+        published_at: "2026-11-26T00:00:00Z", summary: null, ai_generated: false, summary_model: null,
+        image_url: "https://img.example.org/thumb.jpg", video_url: null }];
+      const check = async () => {
+        const briefing = await publicBriefing(team.id);
+        expect(briefing).toMatchObject({ question: authored.question, impacts: authored.impacts, facts: authored.facts,
+          fact_titles: authored.fact_titles, related: expectedRelated });
+        return briefing;
+      };
+      expect((await check()).body).toEqual(["예전 AI 브리핑 본문이에요."]);
+      const authoredJson = (await briefingRow(team.id))?.briefing_authored_json;
+
+      vi.stubGlobal("fetch", providerMock(() => team.sourceId, []));
+      await runAi();
+      expect(await briefingRow(team.id)).toMatchObject({ briefing_model: "test/structured", briefing_stale_token: null, briefing_authored_json: authoredJson });
+      expect((await check()).body).toEqual(["AI가 만든 팀 이슈 브리핑 본문입니다."]);
+
+      // A title-only save from an older admin client (no authored_briefing key) keeps the overrides.
+      expect((await put(team.id, { ...team.input, summary: "새 요약입니다.", title: "제목 수정" })).status).toBe(200);
+      await check();
+      // An explicit null clears them and the AI fields show again.
+      expect((await put(team.id, { ...team.input, summary: "새 요약입니다.", authored_briefing: null })).status).toBe(200);
+      expect((await publicBriefing(team.id)).question).toBe("이 문제를 어떻게 볼까요?");
+    } finally {
+      await removeTeam(team.id);
+    }
+  });
+
+  it("rejects invalid authored input with a message and leaves the issue unchanged", async () => {
+    const team = await seeded("invalid");
+    const empty = { question: null, impacts: null, facts: null, fact_titles: null, related: null };
+    const impact = { situation: "학생", change: "바뀌어요.", worry: "걱정돼요.", unknown: "몰라요." };
+    try {
+      const cases: Array<[unknown, string]> = [
+        [{ ...empty, question: "물음표가 없는 문장이에요." }, "오늘의 질문"],
+        [{ ...empty, impacts: [impact, { ...impact, situation: "교사" }] }, "3~4개"],
+        [{ ...empty, impacts: [impact, impact, { ...impact, situation: "교사" }] }, "겹칩니다"],
+        [{ ...empty, impacts: [impact, { ...impact, situation: "교사" }, { ...impact, situation: "부모", change: "두 문장이에요. 정말이에요." }] }, "영향 3번"],
+        [{ ...empty, facts: ["다 체로 쓴 문장이다."] }, "30초 상황 정리 1번"],
+        [{ ...empty, fact_titles: ["제목"] }, "소제목"],
+        [{ ...empty, related: [{ url: "https://unknown.example.org/x", image_url: null, video_url: null }] }, "관련 기사·영상 1번"],
+        [{ ...empty, related: [{ url: `${URL_BASE}/invalid`, image_url: "", video_url: null }] }, "image_url"],
+        [{ ...empty, extra: 1 }, "다섯 가지"],
+      ];
+      for (const [authored, message] of cases) {
+        const response = await put(team.id, { ...team.input, title: "거부돼야 하는 수정", authored_briefing: authored });
+        expect(response.status).toBe(400);
+        const body = await response.json() as { error: string; detail: string };
+        expect(body.error).toBe("invalid_briefing");
+        expect(body.detail).toContain(message);
+      }
+      const row = await env.DB.prepare("SELECT title,briefing_authored_json,briefing_stale_token FROM team_issues WHERE id=?").bind(team.id).first();
+      expect(row).toEqual({ title: "팀 이슈 브리핑 테스트", briefing_authored_json: null, briefing_stale_token: null });
+    } finally {
+      await removeTeam(team.id);
+    }
+  });
+
+  it("does not let a generation that raced with an edit overwrite the edit", async () => {
+    const team = await seeded("race");
+    try {
+      expect((await put(team.id, { ...team.input, summary: "첫 수정 요약입니다." })).status).toBe(200);
+      const firstToken = (await briefingRow(team.id))?.briefing_stale_token;
+      const mock = providerMock(() => team.sourceId, []);
+      let edited = false;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!edited) {
+          edited = true;
+          // The admin saves new content while the provider is still answering.
+          expect((await put(team.id, { ...team.input, summary: "생성 도중 바뀐 요약입니다." })).status).toBe(200);
+        }
+        return mock(input, init);
+      }));
+      await runAi();
+      const row = await briefingRow(team.id);
+      expect(row).toMatchObject({ briefing_data: team.previous, briefing_model: "test/previous" });
+      expect(row?.briefing_stale_token).toEqual(expect.any(String));
+      expect(row?.briefing_stale_token).not.toBe(firstToken);
+      expect((await publicBriefing(team.id)).question).toBe(PREVIOUS_QUESTION);
+      expect((await env.DB.prepare("SELECT summary FROM team_issues WHERE id=?").bind(team.id).first())?.summary).toBe("생성 도중 바뀐 요약입니다.");
+
+      vi.stubGlobal("fetch", providerMock(() => team.sourceId, []));
+      await runAi();
+      expect(await briefingRow(team.id)).toMatchObject({ briefing_model: "test/structured", briefing_stale_token: null });
+    } finally {
+      await removeTeam(team.id);
     }
   });
 });

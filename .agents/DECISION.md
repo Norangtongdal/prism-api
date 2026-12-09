@@ -1,8 +1,38 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-12-07
+updated: 2026-12-09
 ---
+## DEC-261209-team-briefing-authored-5d1e — 팀 이슈 브리핑은 수정해도 유지하고, 질문·영향·상황 정리·관련 기사는 관리자가 직접 정할 수 있다
+
+- **Date**: 2026-12-09
+- **Status**: Active. DEC-261126-team-issue-briefing-comments-8f2c의 (2)를 대체한다.
+
+### Context
+
+> aprism.bdev.io 에서 번경하면 오늘의 질문이나 impact가 사라지는 문제 해결좀
+
+[Fact] 관리 화면 저장(`PUT /admin/api/issues/{id}`)과 브리핑 재생성 버튼이 `team_issues.briefing_data`를 NULL로 비웠다. 다음 AI 실행까지는 질문·영향이 없는 결정적 폴백이 나갔고, 생성이 실패하면 계속 그 상태였다. 생성에 성공해도 `related: []`로 저장해 고정한 원문 기사와 썸네일이 사라졌다.
+사용자 답: (1) "이전 브리핑 유지 (추천)", (2) "관리 화면에서 직접 편집", (3) "요약·본문·출처 변경 시만 (추천)".
+
+### Decision
+
+- 저장과 재생성 버튼은 브리핑을 지우지 않는다. 요약·본문·출처 목록(URL·제목·제공자·순서)이 바뀌었을 때만 새 `briefing_stale_token`을 넣고 `team_issue` 백오프를 지운다. 제목·이미지·생각할 점·생각 정리 흐름만 바꾼 저장은 브리핑을 건드리지 않는다.
+- AI 단계는 브리핑이 없거나 표시가 붙은 게시 행을 고른다. 읽어 둔 토큰이 그대로일 때만 결과를 쓰고 토큰을 지운다. 생성 도중 다시 수정되면 결과를 버리고 다음 실행에서 새 내용으로 만든다. 실패하면 이전 브리핑이 그대로 나간다.
+- 관리자는 `authored_briefing`으로 question, impacts, facts(+fact_titles), related를 직접 정할 수 있다. null인 항목은 AI가 만든다. 값은 공개 응답의 캐시 규칙과 같은 규칙으로 저장할 때 검사하고, 어긋나면 `400 invalid_briefing`과 한국어 `detail`을 돌려준다. related는 이 이슈의 출처이거나 본문이 있는 같은 분야 공개 기사만 받는다.
+- 직접 정한 값은 `briefing_authored_json`에 따로 저장한다(관련 기사는 기사 스냅숏으로). AI 단계는 이 열을 쓰지 않는다. 공개 응답은 AI 브리핑(또는 폴백) 위에 이 값을 덮는다. 생각 정리 흐름(DEC-261202-authored-thought-flow)과 같은 방식이다.
+- 마이그레이션 `0033_team_briefing_authored.sql`이 두 열을 더한다. 운영 데이터 변경은 필요 없다.
+
+### Consequences
+
+- 수정 직후부터 새 브리핑이 생성될 때까지는 이전 질문·영향이 새 본문과 조금 어긋날 수 있다. [Risk]
+- 운영 10049–10051은 `briefing_authored_json`이 NULL이라 배포 뒤에도 똑같이 보인다. 다만 이 행들의 질문·영향·상황 정리·관련 기사는 사람이 넣은 값이라, 요약·본문·출처를 고친 뒤 재생성되면 AI 값으로 바뀌고 관련 기사는 비게 된다. 관리 화면의 "현재 브리핑 불러오기" 후 저장하거나, 승인을 받아 백필 SQL로 직접 편집 값으로 옮겨야 지켜진다. [Risk]
+- 배포 순서: 0033 원격 적용 → prism-api 배포 → prism-admin 배포. 적용 전 API 코드는 팀 브리핑 대상 선택에서 `team_briefing_unavailable`을 남기고 0건으로 동작한다.
+
+### Alternatives
+
+수정 즉시 NULL로 비우는 기존 방식은 질문·영향이 사라지는 구간과 영구 손실을 남겨 제외했다. 저장 요청 안에서 바로 재생성하는 방식은 저장 지연과 실패 처리 문제로 제외했다. 표시를 `briefing_data` JSON 안에 두는 방식은 직접 편집 값용 열이 어차피 필요해 열로 통일했다.
+
 ## DEC-261207-numbered-situation-96c6 — 30초 상황 정리를 사건·범위·대응 순으로 나눈다
 
 - **Date**: 2026-12-07
@@ -198,7 +228,7 @@ updated: 2026-12-07
 ## DEC-261126-team-issue-briefing-comments-8f2c — 팀 이슈도 AI 브리핑을 생성하고 댓글을 받는다 (DEC-261123 개정)
 
 - **Date**: 2026-11-26
-- **Status**: Active. Amends DEC-261123-admin-team-issues-c159.
+- **Status**: Active. Amends DEC-261123-admin-team-issues-c159. (2)의 무효화 규칙은 DEC-261209-team-briefing-authored-5d1e로 대체됨.
 
 ### Context
 [Fact] DEC-261123은 팀 이슈를 `team_issues`/`team_issue_sources`에 분리 저장하고 공개 응답에는 결정적 브리핑(body/thought_chips)만 투영했다. 요약기는 `issue_generation_issues`/`archived_issues`의 `briefing_data IS NULL`만 스캔해 팀 이슈는 AI 브리핑 대상이 아니었다(`src/adapters/summaries.ts:124,131`).

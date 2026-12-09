@@ -1,10 +1,15 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-12-06
+updated: 2026-12-09
 ---
 
 # TODO
+
+## 2026-12-09 — 팀 이슈 수정 시 브리핑 유지와 직접 편집
+- [x] (2026-12-09) 저장·재생성이 브리핑을 지우지 않고 재생성 표시만 남기며, question·impacts·facts·related를 관리자가 직접 정하게 했다(migration 0033, prism-admin 편집기 포함). `npm run typecheck`, `npm test` 통과 / DEC-261209-team-briefing-authored-5d1e.
+- [ ] (2026-12-09) 사용자 승인 후 0033 원격 적용 → prism-api 배포 → prism-admin 배포. 완료 기준: 운영 `/v1/issues/{10049,10050,10051}` 응답이 배포 전과 같고, 관리자 요약 수정 뒤에도 질문·영향이 남는다 / DEC-261209-team-briefing-authored-5d1e.
+- [ ] (2026-12-09) 운영 10049–10051의 사람이 넣은 브리핑 값을 직접 편집 값으로 옮길지 정한다(관리 화면 "현재 브리핑 불러오기" 저장 또는 백필 SQL, 원격 쓰기 승인 필요). 완료 기준: 세 행의 `briefing_authored_json`이 채워지거나 옮기지 않기로 결정한다 / DEC-261209-team-briefing-authored-5d1e.
 
 ## 2026-12-06 — 연 1회 크롤링과 시연용 팀 전용 피드
 - [x] (2026-12-06) 수집 cron을 `0 0 6 12 *`로 바꾸고 `PUBLIC_TEAM_ONLY=1` 공개 목록 필터를 feature branch `feat/yearly-crawl-team-only`에 로컬 커밋했다. `npm run typecheck`, `npm test`(31 files / 273 tests), `git diff --check develop...HEAD` 통과. / DEC-261206-yearly-crawl-team-only-426d.
