@@ -440,7 +440,13 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
   const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, sourceIds,
     allowedRelatedIds, articles, team, { allowSourceIdsInRelated: true });
   // An authored flow owns step 1 (DEC-261202-authored-thought-flow).
-  const authoredStart = team.thought_flow ? { question: team.thought_flow.question, issues: [...team.thought_flow.issues] } : null;
+  const authoredStart = team.thought_flow ? {
+    question: team.thought_flow.question,
+    issues: [...team.thought_flow.issues],
+    ...(team.thought_flow.step1_clues ? { clues: team.thought_flow.step1_clues.map(clue => ({
+      label: clue.label, ...(clue.desc ? { desc: clue.desc } : {}),
+    })) } : {}),
+  } : null;
   const aiBriefing: BriefingData = cachedBriefing ?? {
       body: team.body.split(/\n+/u).map(line => line.trim()).filter(Boolean),
       unconfirmed: [],
