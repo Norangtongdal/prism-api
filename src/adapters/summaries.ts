@@ -60,7 +60,7 @@ type IssueSource = { id: number; title: string; provider: string; body: string }
 type IssueCandidate = Article;
 type IssueTarget = { id: number; generation_id: string; cluster_key: string; title: string; category: string; archived: boolean; sources: IssueSource[]; related: IssueCandidate[] };
 type TeamBriefingSource = { id: number; title: string; provider: string };
-type TeamBriefingTarget = { id: number; title: string; category: string; summary: string; body: string; sources: TeamBriefingSource[] };
+type TeamBriefingTarget = { id: number; title: string; category: string; summary: string; body: string; briefing_stale_token: string | null; sources: TeamBriefingSource[] };
 
 export async function reserveSummaryBudget(db: D1Database, month: string, nowSeconds: number, capMicros: number): Promise<Reservation | null> {
   await db.prepare("INSERT OR IGNORE INTO summary_budget(month) VALUES(?)").bind(month).run();
@@ -179,14 +179,17 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
 // same monthly reservation ledger, same backoff table. The only differences are
 // the target table, the admin-written summary/body as extra prompt context, and
 // the empty related-candidate set (team issues have no crawl pool). The select
-// degrades to an empty list until migration 0027 adds `briefing_data`, so the
-// cron keeps running between deploy and migration application.
+// degrades to an empty list until migrations 0027 and 0033 add the briefing
+// columns, so the cron keeps running between deploy and migration application.
 async function teamIssueTargets(db: D1Database, nowSeconds: number): Promise<TeamBriefingTarget[]> {
   const backoff = `NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_TEAM_ISSUE}' AND b.target_id=team_issues.id
     AND b.attempts>=${SUMMARY_BACKOFF_MAX_ATTEMPTS} AND b.last_attempt>${nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS})`;
   try {
-    const rows = await db.prepare(`SELECT id,title,category,summary,body FROM team_issues
-      WHERE status='published' AND briefing_data IS NULL AND ${backoff}
+    // A row is due when it has no briefing yet or an edit marked it stale
+    // (DEC-261209-team-briefing-authored-5d1e); a stale row keeps serving its
+    // previous briefing until this stage replaces it.
+    const rows = await db.prepare(`SELECT id,title,category,summary,body,briefing_stale_token FROM team_issues
+      WHERE status='published' AND (briefing_data IS NULL OR briefing_stale_token IS NOT NULL) AND ${backoff}
       ORDER BY updated_at DESC,id DESC LIMIT ?`).bind(MAX_TEAM_BRIEFINGS_PER_RUN)
       .all<Omit<TeamBriefingTarget, "sources">>();
     return await Promise.all(rows.results.map(async row => {
@@ -195,7 +198,7 @@ async function teamIssueTargets(db: D1Database, nowSeconds: number): Promise<Tea
       return { ...row, sources: sources.results };
     }));
   } catch {
-    console.warn(JSON.stringify({ event: "team_briefing_unavailable", reason: "migration_0027_pending" }));
+    console.warn(JSON.stringify({ event: "team_briefing_unavailable", reason: "migration_0033_pending" }));
     return [];
   }
 }
@@ -240,9 +243,13 @@ async function generateTeamIssueBriefing(env: Env, target: TeamBriefingTarget, m
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: [],
     question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
     thought_start: generated.output.thought_start };
-  const result = await env.DB.prepare(`UPDATE team_issues SET briefing_data=?,briefing_model=?
-    WHERE id=? AND status='published' AND briefing_data IS NULL`)
-    .bind(JSON.stringify(briefing), generated.model, target.id).run();
+  // Write only if no edit happened since the target was read: a newer
+  // summary/body/source edit sets a new stale token, so this result is
+  // discarded and the row stays due for the edited content. Authored fields
+  // live in `briefing_authored_json`, which this stage never writes.
+  const result = await env.DB.prepare(`UPDATE team_issues SET briefing_data=?,briefing_model=?,briefing_stale_token=NULL
+    WHERE id=? AND status='published' AND briefing_stale_token IS ? AND (? IS NOT NULL OR briefing_data IS NULL)`)
+    .bind(JSON.stringify(briefing), generated.model, target.id, target.briefing_stale_token, target.briefing_stale_token).run();
   await settleSummaryBudget(env.DB, reservation, generated.costMicros);
   if (!result.meta.changes) {
     console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "team_issue", issue_id: target.id, reason: "stale_target" }));

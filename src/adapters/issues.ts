@@ -1,6 +1,7 @@
 import { clusterArticles, ISSUE_WINDOW_SECONDS, MAX_CLUSTER_INPUTS, type ClusterInput, type IssueCluster } from "../core/issue-clustering";
 import { assignIssueIds, type ExistingIssueIdentity } from "../core/issue-identities";
 import { cachedBriefingRelatedIds, parseCachedBriefing } from "../core/briefing";
+import { authoredRelatedIds, overlayAuthoredBriefing, parseStoredAuthoredBriefing } from "../core/team-authored-briefing";
 import { PUBLIC_ARTICLE_FILTER } from "./db";
 import type { Article, BriefingData } from "../types";
 import { listTeamIssues, getTeamIssue, type TeamIssue } from "./admin";
@@ -424,18 +425,23 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
   // Team briefings may pin their own sources. Check other stored links against
   // the current public article pool by ID so new arrivals cannot displace them.
   const sourceIds = articles.map(source => source.id);
-  const storedRelatedIds = cachedBriefingRelatedIds(team.briefing_data).filter(id => !sourceIds.includes(id));
+  // Admin-written fields replace the AI fields and pass the same allowlist
+  // (DEC-261209-team-briefing-authored-5d1e).
+  const authored = parseStoredAuthoredBriefing(team.briefing_authored_json ?? null);
+  const storedRelatedIds = [...new Set([...cachedBriefingRelatedIds(team.briefing_data), ...authoredRelatedIds(authored)])]
+    .filter(id => !sourceIds.includes(id));
   const relatedCandidates = storedRelatedIds.length
     ? (await db.prepare(`SELECT articles.id FROM articles WHERE articles.category=?
       AND articles.id IN (${storedRelatedIds.map(() => "?").join(",")})
       AND articles.body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER}`)
       .bind(team.category, ...storedRelatedIds).all<{ id: number }>()).results
     : [];
+  const allowedRelatedIds = [...sourceIds, ...relatedCandidates.map(row => row.id)];
   const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, sourceIds,
-    [...sourceIds, ...relatedCandidates.map(row => row.id)], articles, team, { allowSourceIdsInRelated: true });
+    allowedRelatedIds, articles, team, { allowSourceIdsInRelated: true });
   // An authored flow owns step 1 (DEC-261202-authored-thought-flow).
   const authoredStart = team.thought_flow ? { question: team.thought_flow.question, issues: [...team.thought_flow.issues] } : null;
-  const briefing = cachedBriefing ?? {
+  const aiBriefing: BriefingData = cachedBriefing ?? {
       body: team.body.split(/\n+/u).map(line => line.trim()).filter(Boolean),
       unconfirmed: [],
       perspectives: team.thought_chips.important.map(keyword => ({
@@ -445,6 +451,7 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
       concerns: team.thought_chips.opposing_concerns, related: [],
       thought_start: null,
     };
+  const briefing = overlayAuthoredBriefing(aiBriefing, authored, allowedRelatedIds);
   if (authoredStart) briefing.thought_start = authoredStart;
   return {
     id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,

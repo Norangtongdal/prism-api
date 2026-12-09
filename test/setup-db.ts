@@ -27,6 +27,7 @@ import teamIssueBriefingMigration from "../migrations/0027_team_issue_briefing.s
 import nullableChangeNotesMigration from "../migrations/0028_nullable_change_notes.sql?raw";
 import boothModeMigration from "../migrations/0029_booth_mode.sql?raw";
 import teamThoughtFlowMigration from "../migrations/0030_team_thought_flow.sql?raw";
+import teamBriefingAuthoredMigration from "../migrations/0033_team_briefing_authored.sql?raw";
 
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -65,4 +66,5 @@ export async function initializeSchema(db: D1Database): Promise<void> {
   await db.batch(nullableChangeNotesMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(boothModeMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(teamThoughtFlowMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(teamBriefingAuthoredMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 }

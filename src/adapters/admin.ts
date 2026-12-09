@@ -2,6 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import { CATEGORIES, type Category } from "../types";
 import { auditStatement } from "./admin-extended";
 import { parseAuthoredFlow, validateAuthoredFlow, type AuthoredThoughtFlow } from "../core/thought-authored";
+import { authoredBriefingInput, parseStoredAuthoredBriefing, validateAuthoredBriefing, type AuthoredBriefingInput, type StoredAuthoredBriefing } from "../core/team-authored-briefing";
+import { PUBLIC_ARTICLE_FILTER } from "./db";
 
 const MAX_ADMIN_BODY = 32_000;
 const MAX_SOURCES = 8;
@@ -26,6 +28,9 @@ export type TeamIssueInput = {
   /** Optional authored 내 생각 정리 flow; null uses AI-generated steps.
    *  `undefined` (field omitted by an older admin client) keeps the stored flow on PUT. */
   thought_flow: AuthoredThoughtFlow | null | undefined;
+  /** Optional admin-written briefing fields (DEC-261209-team-briefing-authored-5d1e);
+   *  null fields use the AI briefing. `undefined` (older admin client) keeps the stored value on PUT. */
+  authored_briefing: AuthoredBriefingInput | null | undefined;
   sources: TeamSourceInput[];
 };
 export type TeamIssue = Omit<TeamIssueInput, "sources"> & {
@@ -38,6 +43,10 @@ export type TeamIssue = Omit<TeamIssueInput, "sources"> & {
   // type still describes rows selected before migration 0027 is applied.
   briefing_data?: string | null;
   briefing_model?: string | null;
+  /** Stored admin overrides (migration 0033); the public projection prefers them. */
+  briefing_authored_json?: string | null;
+  /** Set while a summary/body/source edit or the regenerate route awaits a new AI briefing. */
+  briefing_stale_token?: string | null;
 };
 
 export async function adminTokenMatches(configured: string | undefined, authorization: string | null): Promise<boolean> {
@@ -71,6 +80,15 @@ function validChips(value: unknown): value is { important: string[]; opposing_co
       Array.isArray(items) && items.length <= MAX_CHIPS && items.every(item => boundedText(item, 120)));
 }
 
+/** Korean message for an invalid `authored_briefing`, or null when it is absent or valid. */
+export function teamIssueBriefingError(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const authored = (value as Record<string, unknown>).authored_briefing;
+  if (authored === undefined) return null;
+  const result = validateAuthoredBriefing(authored);
+  return "error" in result ? result.error : null;
+}
+
 export function validateTeamIssue(value: unknown): TeamIssueInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const data = value as Record<string, unknown>;
@@ -82,6 +100,8 @@ export function validateTeamIssue(value: unknown): TeamIssueInput | null {
     || !validChips(data.thought_chips) || !Array.isArray(data.sources)
     || !(data.thought_flow === undefined || data.thought_flow === null || validateAuthoredFlow(data.thought_flow))
     || data.sources.length < 1 || data.sources.length > MAX_SOURCES) return null;
+  const authored = data.authored_briefing === undefined ? undefined : validateAuthoredBriefing(data.authored_briefing);
+  if (authored && "error" in authored) return null;
   const sources: TeamSourceInput[] = [];
   for (const value of data.sources) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -106,11 +126,12 @@ export function validateTeamIssue(value: unknown): TeamIssueInput | null {
     // Older admin clients omit the field: a create gets no flow, and an update
     // keeps the stored one. Only an explicit null clears it.
     thought_flow: data.thought_flow === undefined ? undefined : data.thought_flow ? validateAuthoredFlow(data.thought_flow) : null,
+    authored_briefing: authored === undefined ? undefined : authored.input,
     sources,
   };
 }
 
-type IssueRow = Omit<TeamIssue, "thought_chips" | "thought_flow" | "sources"> & { thought_chips_json: string; thought_flow_json?: string | null };
+type IssueRow = Omit<TeamIssue, "thought_chips" | "thought_flow" | "authored_briefing" | "sources"> & { thought_chips_json: string; thought_flow_json?: string | null };
 
 export async function listTeamIssues(db: D1Database, includeDrafts = false): Promise<TeamIssue[]> {
   const rows = await db.prepare("SELECT * FROM team_issues WHERE (?=1 OR status='published') ORDER BY updated_at DESC,id DESC")
@@ -134,9 +155,11 @@ async function hydrateTeamIssue(db: D1Database, row: IssueRow): Promise<TeamIssu
     id: row.id, category: row.category, title: row.title, summary: row.summary, body: row.body,
     image_url: row.image_url, image_attribution: row.image_attribution, thought_chips,
     thought_flow: parseAuthoredFlow(row.thought_flow_json ?? null),
+    authored_briefing: authoredBriefingInput(parseStoredAuthoredBriefing(row.briefing_authored_json ?? null)),
     sources: sources.results, created_at: row.created_at, updated_at: row.updated_at,
     status: (row as IssueRow & { status?: "draft" | "published" }).status ?? "published",
     briefing_data: row.briefing_data ?? null, briefing_model: row.briefing_model ?? null,
+    briefing_authored_json: row.briefing_authored_json ?? null, briefing_stale_token: row.briefing_stale_token ?? null,
   };
 }
 
@@ -153,7 +176,11 @@ async function storeSource(db: D1Database, issueId: number, category: Category, 
     .bind(issueId, position, articleId, source.provider, source.title, source.published_at, source.url, source.attribution).run();
 }
 
-export async function createTeamIssue(db: D1Database, input: TeamIssueInput, status: "draft" | "published" = "draft"): Promise<number> {
+export type TeamIssueWriteError = { briefing_error: string };
+
+export async function createTeamIssue(db: D1Database, input: TeamIssueInput, status: "draft" | "published" = "draft"): Promise<number | TeamIssueWriteError> {
+  const relatedError = await authoredRelatedError(db, input);
+  if (relatedError) return { briefing_error: relatedError };
   const now = Math.floor(Date.now() / 1000);
   const next = await db.prepare(`SELECT COALESCE(MAX(id),0)+1 id FROM (
       SELECT issue_id AS id FROM issue_generation_issues
@@ -168,28 +195,92 @@ export async function createTeamIssue(db: D1Database, input: TeamIssueInput, sta
     auditStatement(db,"team_issue.create","team_issue",id,{status,title:input.title},now),
   ]);
   for (const [position, source] of input.sources.entries()) await storeSource(db, id, input.category, source, position, now);
+  if (input.authored_briefing) await storeAuthoredBriefing(db, id, input);
   return id;
 }
 
-export async function updateTeamIssue(db: D1Database, id: number, input: TeamIssueInput): Promise<boolean> {
-  const exists = await db.prepare("SELECT id FROM team_issues WHERE id=?").bind(id).first();
-  if (!exists) return false;
+export async function updateTeamIssue(db: D1Database, id: number, input: TeamIssueInput): Promise<boolean | TeamIssueWriteError> {
+  const current = await db.prepare("SELECT summary,body FROM team_issues WHERE id=?").bind(id).first<{ summary: string; body: string }>();
+  if (!current) return false;
+  const relatedError = await authoredRelatedError(db, input);
+  if (relatedError) return { briefing_error: relatedError };
   const now = Math.floor(Date.now() / 1000);
-  const result = await db.batch([
-    // A PUT replaces the admin-written content and its source set, so the cached
-    // AI briefing no longer describes this issue: clear it and let the next
-    // scheduled AI run regenerate it.
+  // The AI briefing describes the summary, body and sources only. When one of
+  // them changes the stored briefing stays public and is marked for
+  // regeneration; it is replaced only by a successful generation for this mark
+  // (DEC-261209-team-briefing-authored-5d1e). Title, image, chip and flow edits
+  // leave the briefing untouched.
+  const staleToken = await briefingInputsChanged(db, id, current, input) ? crypto.randomUUID() : null;
+  const statements = [
     db.prepare(`UPDATE team_issues SET category=?,title=?,summary=?,body=?,image_url=?,
-      image_attribution=?,thought_chips_json=?,thought_flow_json=CASE WHEN ?=1 THEN thought_flow_json ELSE ? END,updated_at=?,briefing_data=NULL,briefing_model=NULL WHERE id=?`)
+      image_attribution=?,thought_chips_json=?,thought_flow_json=CASE WHEN ?=1 THEN thought_flow_json ELSE ? END,updated_at=?,
+      briefing_stale_token=COALESCE(?,briefing_stale_token) WHERE id=?`)
       .bind(input.category, input.title, input.summary, input.body, input.image_url, input.image_attribution,
         JSON.stringify(input.thought_chips), input.thought_flow === undefined ? 1 : 0,
-        input.thought_flow ? JSON.stringify(input.thought_flow) : null, now, id),
-    auditStatement(db,"team_issue.update","team_issue",id,{title:input.title},now),
-  ]);
+        input.thought_flow ? JSON.stringify(input.thought_flow) : null, now, staleToken, id),
+    auditStatement(db,"team_issue.update","team_issue",id,{title:input.title,briefing_regenerate:staleToken !== null},now),
+  ];
+  if (staleToken) statements.push(db.prepare("DELETE FROM summary_backoff WHERE kind='team_issue' AND target_id=?").bind(id));
+  const result = await db.batch(statements);
   if (!result[0].meta.changes) return false;
   await db.prepare("DELETE FROM team_issue_sources WHERE issue_id=?").bind(id).run();
   for (const [position, source] of input.sources.entries()) await storeSource(db, id, input.category, source, position, now);
+  if (input.authored_briefing !== undefined) await storeAuthoredBriefing(db, id, input);
   return true;
+}
+
+async function briefingInputsChanged(db: D1Database, id: number, current: { summary: string; body: string }, input: TeamIssueInput): Promise<boolean> {
+  if (current.summary !== input.summary || current.body !== input.body) return true;
+  const stored = await db.prepare("SELECT url,title,provider FROM team_issue_sources WHERE issue_id=? ORDER BY position")
+    .bind(id).all<{ url: string; title: string; provider: string }>();
+  const key = (items: Array<{ url: string; title: string; provider: string }>) => JSON.stringify(items.map(({ url, title, provider }) => [url, title, provider]));
+  return key(stored.results) !== key(input.sources);
+}
+
+// An authored related URL must name one of the submitted sources (the pinned
+// original article) or a public article of the same category with a body, the
+// same allowlist the public projection applies.
+async function authoredRelatedError(db: D1Database, input: TeamIssueInput): Promise<string | null> {
+  const refs = input.authored_briefing?.related ?? [];
+  const sourceUrls = new Set(input.sources.map(source => source.url));
+  for (const [index, ref] of refs.entries()) {
+    if (sourceUrls.has(ref.url)) continue;
+    const row = await db.prepare(`SELECT id FROM articles WHERE url=? AND category=? AND body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER}`)
+      .bind(ref.url, input.category).first<{ id: number }>();
+    if (!row) return `관련 기사·영상 ${index + 1}번: 이 이슈의 출처이거나, 본문이 있는 같은 분야(${input.category})의 공개 기사여야 합니다.`;
+  }
+  return null;
+}
+
+// Stores the overrides with related items resolved to article snapshots after
+// the sources are written, so a pinned source carries its current article ID.
+async function storeAuthoredBriefing(db: D1Database, id: number, input: TeamIssueInput): Promise<void> {
+  const authored = input.authored_briefing;
+  let stored: StoredAuthoredBriefing | null = null;
+  if (authored) {
+    stored = {};
+    if (authored.question !== null) stored.question = authored.question;
+    if (authored.impacts !== null) stored.impacts = authored.impacts;
+    if (authored.facts !== null) stored.facts = authored.facts;
+    if (authored.fact_titles !== null) stored.fact_titles = authored.fact_titles;
+    if (authored.related !== null) {
+      const related: NonNullable<StoredAuthoredBriefing["related"]> = [];
+      for (const ref of authored.related) {
+        const source = await db.prepare("SELECT article_id,url,title,provider,published_at FROM team_issue_sources WHERE issue_id=? AND url=?")
+          .bind(id, ref.url).first<{ article_id: number; url: string; title: string; provider: string; published_at: string }>();
+        if (source) {
+          related.push({ id: source.article_id, url: source.url, title: source.title, provider: source.provider, category: input.category,
+            published_at: source.published_at, summary: null, ai_generated: false, summary_model: null, image_url: ref.image_url, video_url: ref.video_url });
+          continue;
+        }
+        const article = await db.prepare("SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE url=?")
+          .bind(ref.url).first<{ id: number; url: string; title: string; provider: string; category: string; published_at: string; summary: string | null; summary_model: string | null }>();
+        if (article) related.push({ ...article, ai_generated: article.summary !== null, image_url: ref.image_url, video_url: ref.video_url });
+      }
+      stored.related = related;
+    }
+  }
+  await db.prepare("UPDATE team_issues SET briefing_authored_json=? WHERE id=?").bind(stored ? JSON.stringify(stored) : null, id).run();
 }
 
 export async function setTeamIssueStatus(db: D1Database, id: number, status: "draft" | "published"): Promise<boolean> {
@@ -204,15 +295,16 @@ export async function setTeamIssueStatus(db: D1Database, id: number, status: "dr
   return result[0].meta.changes > 0;
 }
 
-// Admin "regenerate briefing" for a published team issue: clear the cached
-// briefing and its backoff so the next scheduled AI run regenerates it. Drafts
-// are never generated, so they return false.
+// Admin "regenerate briefing" for a published team issue: mark the cached
+// briefing for regeneration and clear its backoff. The previous briefing stays
+// public until the next successful generation (DEC-261209-team-briefing-authored-5d1e).
+// Drafts are never generated, so they return false.
 export async function scheduleTeamBriefingRegeneration(db: D1Database, id: number): Promise<boolean> {
   const exists = await db.prepare("SELECT id FROM team_issues WHERE id=? AND status='published'").bind(id).first();
   if (!exists) return false;
   const at = Math.floor(Date.now() / 1000);
   await db.batch([
-    db.prepare("UPDATE team_issues SET briefing_data=NULL,briefing_model=NULL WHERE id=?").bind(id),
+    db.prepare("UPDATE team_issues SET briefing_stale_token=? WHERE id=?").bind(crypto.randomUUID(), id),
     db.prepare("DELETE FROM summary_backoff WHERE kind='team_issue' AND target_id=?").bind(id),
     auditStatement(db,"team_issue.briefing_regenerate","team_issue",id,{},at),
   ]);
