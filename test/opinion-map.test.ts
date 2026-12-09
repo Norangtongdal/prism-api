@@ -4,7 +4,7 @@ import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import worker from "../src/index";
-import { shouldRegenerate, validateAndNormalizeDraft } from "../src/core/opinion-map";
+import { signatureOf, shouldRegenerate, validateAndNormalizeDraft } from "../src/core/opinion-map";
 import { initializeSchema } from "./setup-db";
 
 declare module "cloudflare:test" { interface ProvidedEnv extends Env {} }
@@ -47,13 +47,11 @@ async function addComments(issueId: number, ownerId: number, count: number): Pro
 }
 
 function aiPayload(ids: number[]): unknown {
-  const split = [ids.slice(0, 9), ids.slice(9, 12), ids.slice(12, 13), ids.slice(13)];
-  const names = ["대기질·건강", "도로 혼잡", "상권 영향", "기타"];
-  const groups = names.map((name, index) => ({ name, comment_ids: split[index], core_claim: `${name}을 고려해야 해요.`, reasons: [`${name}이 중요해요.`] }));
-  const intersections = [];
-  for (let a = 0; a < names.length; a += 1) for (let b = a + 1; b < names.length; b += 1) {
-    intersections.push({ group_a: names[a], group_b: names[b], common_points: a === 0 && b === 1 ? ["주민의 건강과 이동을 함께 고려해야 해요.", "시행 전 충분한 근거가 필요해요.", "대안을 함께 검토해야 해요."] : [], divergence: `${names[a]}과 ${names[b]}은 우선순위가 달라요.` });
-  }
+  // 3–5 groups with at least three comments each (demo rules).
+  const split = [ids.slice(0, 4), ids.slice(4, 8), ids.slice(8, 12), ids.slice(12)];
+  const names = ["대기질·건강", "도로 혼잡", "상권 영향", "주민 안전"];
+  const groups = names.map((name, index) => ({ name, comment_ids: split[index], core_claim: `${name}을 고려해야 해요.`, reasons: [`${name}이 중요해요.`, "근거가 있어요."] }));
+  const intersections = [{ group_a: names[0], group_b: names[1], common_points: ["주민의 건강과 이동을 함께 고려해야 해요.", "시행 전 충분한 근거가 필요해요."], divergence: `${names[0]}과 ${names[1]}은 우선순위가 달라요.` }];
   return { groups, intersections };
 }
 
@@ -70,8 +68,11 @@ function provider(payload: unknown) {
 async function seedAnalysis(issueId: number, ids: number[], analyzedAt: number): Promise<void> {
   const analysis = validateAndNormalizeDraft(aiPayload(ids), ids);
   expect(analysis).not.toBeNull();
-  await env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result) VALUES(?,?,?,?)")
-    .bind(issueId, analyzedAt, ids.length, JSON.stringify(analysis)).run();
+  const rows = await env.DB.prepare("SELECT id,edited_at FROM comments WHERE issue_id=? AND deleted_at IS NULL AND admin_hidden_at IS NULL ORDER BY created_at DESC,id DESC")
+    .bind(issueId).all<{ id: number; edited_at: number | null }>();
+  const signature = await signatureOf(rows.results);
+  await env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result,signature) VALUES(?,?,?,?,?)")
+    .bind(issueId, analyzedAt, ids.length, JSON.stringify(analysis), signature).run();
 }
 
 beforeAll(async () => {
@@ -99,14 +100,14 @@ describe("Opinion Map", () => {
     const ready = await call(`/v1/articles/${articleId}/opinion-map`);
     const data = await ready.json() as { state: string; groups: Array<{ name: string; count: number; percent: number }>; public_comment_count: number };
     expect(data).toMatchObject({ state: "ready", public_comment_count: 15 });
-    expect(data.groups.map(group => group.name)).toEqual(["대기질·건강", "도로 혼잡", "기타"]);
+    expect(data.groups.map(group => group.name)).toEqual(["대기질·건강", "도로 혼잡", "상권 영향", "주민 안전"]);
     expect(data.groups.every(group => group.count >= 3)).toBe(true);
     expect(data.groups.reduce((sum, group) => sum + group.percent, 0)).toBe(100);
     expect(mock).toHaveBeenCalledTimes(1);
     const commonPage = await call(`/v1/articles/${articleId}/opinion-map/intersection?group_a=${encodeURIComponent("대기질·건강")}&group_b=${encodeURIComponent("도로 혼잡")}&page=1`);
-    expect(await commonPage.json()).toMatchObject({ page: 1, pages: 2, none: false, common_points: ["주민의 건강과 이동을 함께 고려해야 해요.", "시행 전 충분한 근거가 필요해요."] });
-    const noCommon = await call(`/v1/articles/${articleId}/opinion-map/intersection?group_a=${encodeURIComponent("대기질·건강")}&group_b=${encodeURIComponent("기타")}`);
-    expect(await noCommon.json()).toMatchObject({ page: 1, pages: 1, none: true, common_points: [] });
+    expect(await commonPage.json()).toMatchObject({ page: 1, pages: 1, none: false, common_points: ["주민의 건강과 이동을 함께 고려해야 해요.", "시행 전 충분한 근거가 필요해요."] });
+    const noCommon = await call(`/v1/articles/${articleId}/opinion-map/intersection?group_a=${encodeURIComponent("대기질·건강")}&group_b=${encodeURIComponent("주민 안전")}`);
+    expect(noCommon.status).toBe(404);
     const diverse = await call(`/v1/articles/${articleId}/comments?sort=diverse&tone_filter=false`);
     const ordered = (await diverse.json() as { items: Array<{ cluster: string | null }> }).items;
     expect(ordered.every(item => item.cluster !== null)).toBe(true);
@@ -115,11 +116,15 @@ describe("Opinion Map", () => {
     expect(ids).toHaveLength(14);
   });
 
-  it("validates exact ids and merges small groups into 기타", () => {
+  it("assigns leftover comments to the largest group", () => {
     const ids = Array.from({ length: 15 }, (_, index) => index + 1);
     const draft = aiPayload(ids) as { groups: Array<{ name: string; comment_ids: number[]; core_claim: string; reasons: string[] }>; intersections: unknown[] };
-    const result = validateAndNormalizeDraft(draft, ids);
-    expect(result?.groups.find(group => group.name === "기타")?.comment_ids).toHaveLength(3);
+    const leftover = draft.groups[0].comment_ids.pop()!;
+    const result = validateAndNormalizeDraft(draft, ids)!;
+    expect(result.groups.flatMap(group => group.comment_ids).sort((a, b) => a - b)).toEqual(ids);
+    const largest = [...result.groups].sort((a, b) => b.comment_ids.length - a.comment_ids.length)[0];
+    expect(largest.comment_ids).toContain(leftover);
+    expect(result.groups.every(group => group.comment_ids.length >= 3)).toBe(true);
     expect(validateAndNormalizeDraft({ ...draft, groups: draft.groups.map((group, i) => i === 0 ? { ...group, comment_ids: [...group.comment_ids, 999] } : group) }, ids)).toBeNull();
     const reactionOnly = { ...draft, groups: draft.groups.map((group, index) => index === 0 ? { ...group, reasons: [] } : group) };
     expect(validateAndNormalizeDraft(reactionOnly, ids)).toBeNull();
@@ -145,7 +150,7 @@ describe("Opinion Map", () => {
     analysis.groups[1].reasons = ["비용 부담"];
     analysis.groups[2].reasons = []; // A shipped 0.3.9 outline, never regenerated on read.
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result) VALUES(?,unixepoch(),?,?)")
+      env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result,signature) VALUES(?,unixepoch(),?,?,NULL)")
         .bind(issueId, ids.length, JSON.stringify(analysis)),
       env.DB.prepare("UPDATE comments SET body=?, admin_hidden_at=1 WHERE id=?").bind(hiddenReason, ids[0]),
       env.DB.prepare("UPDATE comments SET user_id=? WHERE id=?").bind(blocked.id, ids[1]),
@@ -161,7 +166,8 @@ describe("Opinion Map", () => {
       state: string; public_comment_count: number; groups: Array<{ name: string; reasons: string[]; count: number; comment_ids: number[] }>;
     };
     expect(map).toMatchObject({ state: "ready", public_comment_count: 18 });
-    expect(map.groups.map(group => group.reasons)).toEqual([[], ["비용 부담"], []]);
+    expect(map.groups.length).toBeGreaterThanOrEqual(3);
+    expect(map.groups.every(group => group.count >= 3)).toBe(true);
     expect(map.groups.flatMap(group => group.comment_ids).sort((a,b) => a-b)).toEqual(visible.sort((a,b) => a-b));
     for (const group of map.groups) {
       for (const owner of [`issues/${issueId}`, `articles/${articleId}`]) {
@@ -169,80 +175,52 @@ describe("Opinion Map", () => {
         const { items } = await list.json() as { items: Array<{ id: number; parent_id: number | null; replies: unknown[]; cluster: string }> };
         expect(items.map(item => item.id).sort((a,b) => a-b)).toEqual(group.comment_ids.filter(id => ids.includes(id) && id !== ids[3]).sort((a,b) => a-b));
         expect(items.every(item => item.cluster === group.name && item.parent_id === null)).toBe(true);
-        if (group === map.groups[1]) expect(items.find(item => item.id === ids[9])?.replies).toContainEqual(expect.objectContaining({ id: ids[3] }));
+        const withReply = items.find(item => item.id === ids[9]);
+        if (withReply) expect(withReply.replies).toContainEqual(expect.objectContaining({ id: ids[3] }));
       }
     }
   });
 
-  it("regenerates on an added or edited comment only after a minute", () => {
-    const storedIds = new Set([1, 2, 3]);
-    const unchanged = [{ id: 1, edited_at: null }, { id: 2, edited_at: null }, { id: 3, edited_at: null }];
-    const added = [...unchanged, { id: 4, edited_at: null }];
-    const editedInWindow = unchanged.map(comment => comment.id === 2 ? { ...comment, edited_at: 1_000 } : comment);
-    const editedBefore = unchanged.map(comment => comment.id === 2 ? { ...comment, edited_at: 999 } : comment);
-    expect(shouldRegenerate(storedIds, unchanged, 1_000, 1_059)).toBe(false);
-    expect(shouldRegenerate(storedIds, added, 1_000, 1_059)).toBe(false);
-    expect(shouldRegenerate(storedIds, unchanged, 1_000, 1_060)).toBe(false);
-    expect(shouldRegenerate(storedIds, added, 1_000, 1_060)).toBe(true);
-    expect(shouldRegenerate(storedIds, editedInWindow, 1_000, 1_060)).toBe(true);
-    expect(shouldRegenerate(storedIds, editedBefore, 1_000, 1_060)).toBe(false);
-    expect(shouldRegenerate(null, unchanged, 1_000, 1_060)).toBe(true);
-    expect(shouldRegenerate(null, unchanged, 1_000, 1_059)).toBe(false);
+  it("regenerates only when the visible signature changes", () => {
+    expect(shouldRegenerate(null, "a")).toBe(true);
+    expect(shouldRegenerate("a", "a")).toBe(false);
+    expect(shouldRegenerate("a", "b")).toBe(true);
+    expect(shouldRegenerate(null, "")).toBe(true);
   });
 
-  it("serves the cached map when a comment arrives 59 seconds after the analysis", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-02T00:00:00Z"));
-    const { articleId, issueId, userId } = await createIssue("map-regen-59@example.org");
-    const ids = await addComments(issueId, userId, 15);
-    const analyzedAt = Math.floor(Date.now() / 1000);
-    await seedAnalysis(issueId, ids, analyzedAt);
-    await addComments(issueId, userId, 1);
-    vi.setSystemTime(new Date((analyzedAt + 59) * 1000));
-    const fetch = vi.spyOn(globalThis, "fetch");
-    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number; public_comment_count: number };
-    expect(map).toMatchObject({ state: "ready", cached: true, analyzed_at: analyzedAt, public_comment_count: 16 });
-    expect(fetch).not.toHaveBeenCalled();
-    fetch.mockRestore();
-    vi.useRealTimers();
-  });
-
-  it("regenerates once when a comment arrives at least a minute after the analysis", async () => {
+  it("regenerates when a comment is added", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-02T00:10:00Z"));
     const { articleId, issueId, userId } = await createIssue("map-regen-added@example.org");
     const ids = await addComments(issueId, userId, 15);
-    const analyzedAt = Math.floor(Date.now() / 1000);
-    await seedAnalysis(issueId, ids, analyzedAt);
+    await seedAnalysis(issueId, ids, Math.floor(Date.now() / 1000) - 60);
     const allIds = await addComments(issueId, userId, 1);
-    vi.setSystemTime(new Date((analyzedAt + 60) * 1000));
     const mock = provider(aiPayload(allIds));
     const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number; public_comment_count: number };
-    expect(map).toMatchObject({ state: "ready", cached: false, analyzed_at: analyzedAt + 60, public_comment_count: 16 });
+    expect(map).toMatchObject({ state: "ready", cached: false, public_comment_count: 16 });
+    expect(map.analyzed_at).toBeGreaterThan(Math.floor(Date.now() / 1000) - 60);
     expect(mock).toHaveBeenCalledTimes(1);
     mock.mockRestore();
     vi.useRealTimers();
   });
 
-  it("regenerates when a public comment was edited at least a minute after the analysis", async () => {
+  it("regenerates when a public comment was edited", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-02T00:20:00Z"));
     const { articleId, issueId, userId } = await createIssue("map-regen-edited@example.org");
     const ids = await addComments(issueId, userId, 15);
-    const analyzedAt = Math.floor(Date.now() / 1000);
-    await seedAnalysis(issueId, ids, analyzedAt);
+    await seedAnalysis(issueId, ids, Math.floor(Date.now() / 1000) - 60);
     await env.DB.prepare("UPDATE comments SET body=?, edited_at=? WHERE id=?")
-      .bind("수정된 의견 — 사용자가 다시 쓴 댓글", analyzedAt + 30, ids[0]).run();
-    vi.setSystemTime(new Date((analyzedAt + 60) * 1000));
+      .bind("수정된 의견 — 사용자가 다시 쓴 댓글", Math.floor(Date.now() / 1000) - 30, ids[0]).run();
     const mock = provider(aiPayload(ids));
-    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number };
-    expect(map).toMatchObject({ state: "ready", cached: false, analyzed_at: analyzedAt + 60 });
+    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean };
+    expect(map).toMatchObject({ state: "ready", cached: false });
     expect(mock).toHaveBeenCalledTimes(1);
     mock.mockRestore();
     vi.useRealTimers();
   });
 
-  it("keeps the cached map when nothing was added or edited", async () => {
+  it("keeps the cached map when nothing changed", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-02T00:30:00Z"));
     const { articleId, issueId, userId } = await createIssue("map-regen-quiet@example.org");
@@ -258,35 +236,33 @@ describe("Opinion Map", () => {
     vi.useRealTimers();
   });
 
-  it("keeps the cached map when a comment was only deleted", async () => {
+  it("regenerates when a visible comment was deleted or hidden", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-02T00:40:00Z"));
     const { articleId, issueId, userId } = await createIssue("map-regen-deleted@example.org");
     const ids = await addComments(issueId, userId, 16);
-    const analyzedAt = Math.floor(Date.now() / 1000);
-    await seedAnalysis(issueId, ids, analyzedAt);
+    await seedAnalysis(issueId, ids, Math.floor(Date.now() / 1000) - 60);
     await env.DB.prepare("UPDATE comments SET deleted_at=1 WHERE id=?").bind(ids[0]).run();
-    vi.setSystemTime(new Date((analyzedAt + 60) * 1000));
-    const fetch = vi.spyOn(globalThis, "fetch");
-    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number; public_comment_count: number };
-    expect(map).toMatchObject({ state: "ready", cached: true, analyzed_at: analyzedAt, public_comment_count: 15 });
-    expect(fetch).not.toHaveBeenCalled();
-    fetch.mockRestore();
+    const remaining = ids.slice(1);
+    const mock = provider(aiPayload(remaining));
+    const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; public_comment_count: number };
+    expect(map).toMatchObject({ state: "ready", cached: false, public_comment_count: 15 });
+    expect(mock).toHaveBeenCalledTimes(1);
+    mock.mockRestore();
     vi.useRealTimers();
   });
 
-  it("replaces an unreadable cached result once a minute has passed", async () => {
+  it("replaces an unreadable cached result", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-02T00:50:00Z"));
     const { articleId, issueId, userId } = await createIssue("map-regen-broken@example.org");
     const ids = await addComments(issueId, userId, 15);
     const analyzedAt = Math.floor(Date.now() / 1000);
-    await env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result) VALUES(?,?,?,?)")
+    await env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result,signature) VALUES(?,?,?,?,NULL)")
       .bind(issueId, analyzedAt, 15, "not-json").run();
-    vi.setSystemTime(new Date((analyzedAt + 60) * 1000));
     const mock = provider(aiPayload(ids));
     const map = await (await call(`/v1/articles/${articleId}/opinion-map`)).json() as { state: string; cached: boolean; analyzed_at: number };
-    expect(map).toMatchObject({ state: "ready", cached: false, analyzed_at: analyzedAt + 60 });
+    expect(map).toMatchObject({ state: "ready", cached: false, analyzed_at: analyzedAt });
     expect(mock).toHaveBeenCalledTimes(1);
     mock.mockRestore();
     vi.useRealTimers();
@@ -319,7 +295,7 @@ describe("Opinion Map", () => {
     const report = await env.DB.prepare("SELECT reason,note,block_user FROM comment_reports WHERE comment_id=? ORDER BY id DESC LIMIT 1")
       .bind(commentId).first<{ reason: string; note: string; block_user: number }>();
     expect(report?.reason).toBe("기타");
-    expect(JSON.parse(report!.note)).toMatchObject({ kind: "opinion_map_correction", current_group: "대기질·건강", requested_group: "도로 혼잡" });
+    expect(JSON.parse(report!.note)).toMatchObject({ kind: "opinion_map_correction", current_group: "상권 영향", requested_group: "도로 혼잡" });
     expect(report?.block_user).toBe(0);
     expect(cached.groups[0].name).toBe("대기질·건강");
     const afterReport = await call(`/v1/articles/${articleId}/opinion-map`, {}, { ...env, SUMMARY_MONTHLY_CAP_MICROS: "20000000" });

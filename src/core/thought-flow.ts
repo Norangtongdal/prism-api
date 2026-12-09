@@ -1,4 +1,4 @@
-export type ThoughtFlowAnswer = { kind: "choice" | "custom"; value: string };
+export type ThoughtFlowAnswer = { kind: "choice" | "custom"; value: string; clue?: number };
 export type ThoughtStepAnswer = { keywords: string[]; text: string; clue?: string | null };
 export type ThoughtFlowAnswers = {
   step1: ThoughtFlowAnswer;
@@ -11,14 +11,14 @@ export type ThoughtNextRequest = {
   step: 2 | 3;
   answers: { step1: ThoughtFlowAnswer; step2?: ThoughtStepAnswer };
 };
-export type ThoughtNextOutput = { question: string; keywords: [string, string, string]; clues: [string, string, string] };
+export type ThoughtNextOutput = { question: string; keywords: [string, string, string]; clues: [string, string, string]; description?: string; clue_description?: string };
 
 export const THOUGHT_STEP1_UNSURE = "아직 잘 모르겠어요";
 export const THOUGHT_UNSURE = "아직 모르겠어요";
 const MAX_CHOICE_CHARS = 32;
 const MAX_CUSTOM_CHARS = 80;
 const MAX_ANSWER_CHARS = 500;
-const MAX_DRAFT_CHARS = 500;
+const MAX_DRAFT_CHARS = 1000;
 const MAX_CLUE_CHARS = 64;
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -34,11 +34,22 @@ function boundedText(value: unknown, max: number, allowEmpty = false): value is 
 }
 
 function validStep1(value: unknown, allowedIssues: readonly string[] | null): value is ThoughtFlowAnswer {
-  if (!object(value) || !exactKeys(value, "kind,value") || !boundedText(value.value, MAX_CUSTOM_CHARS)) return false;
-  if (value.kind === "custom") return true;
+  if (!object(value) || (Object.keys(value).sort().join(",") !== "clue,kind,value" && !exactKeys(value, "kind,value"))
+    || !boundedText(value.value, MAX_CUSTOM_CHARS)) return false;
+  if (value.kind === "custom") return Object.hasOwn(value, "clue") ? false : true;
   if (value.kind !== "choice" || !boundedText(value.value, MAX_CHOICE_CHARS)) return false;
+  if (Object.hasOwn(value, "clue")) {
+    // Only the "아직 잘 모르겠어요" branch offers routing clues.
+    if (!(value.value === THOUGHT_STEP1_UNSURE || value.value === THOUGHT_UNSURE)) return false;
+    if (!Number.isSafeInteger(value.clue) || Number(value.clue) < 0 || Number(value.clue) > 2) return false;
+  }
   return value.value === THOUGHT_STEP1_UNSURE || value.value === THOUGHT_UNSURE
     || allowedIssues === null || allowedIssues.includes(value.value);
+}
+
+function normalizeStep1(value: ThoughtFlowAnswer): ThoughtFlowAnswer {
+  const base = { kind: value.kind, value: value.value.trim() };
+  return Object.hasOwn(value, "clue") ? { ...base, clue: Number(value.clue) } : base;
 }
 
 function validStepAnswer(value: unknown, allowClue: boolean): value is ThoughtStepAnswer {
@@ -75,7 +86,7 @@ export function validateThoughtNextRequest(value: unknown): ThoughtNextRequest |
   const answers = value.answers;
   if (value.step === 2) {
     if (!exactKeys(answers, "step1") || !validStep1(answers.step1, null)) return null;
-    return { issue_id: Number(value.issue_id), step: 2, answers: { step1: { ...answers.step1, value: answers.step1.value.trim() } } };
+    return { issue_id: Number(value.issue_id), step: 2, answers: { step1: normalizeStep1(answers.step1) } };
   }
   if (!exactKeys(answers, "step1,step2") || !validStep1(answers.step1, null)
     || !validStepAnswer(answers.step2, true)
@@ -84,7 +95,7 @@ export function validateThoughtNextRequest(value: unknown): ThoughtNextRequest |
     issue_id: Number(value.issue_id),
     step: 3,
     answers: {
-      step1: { ...answers.step1, value: answers.step1.value.trim() },
+      step1: normalizeStep1(answers.step1),
       step2: normalizeStepAnswer(answers.step2),
     },
   };
@@ -108,11 +119,12 @@ export function validateThoughtNextOutput(value: unknown): ThoughtNextOutput | n
   };
 }
 
+/** The draft only has to be the user's own short prose: the demo's five forms
+ *  mix 해요체 and 습니다체 and may open with a keyword, so the old
+ *  "저는 … 니다" rule is no longer applied. */
 export function validateThoughtDraftOutput(value: unknown): string | null {
-  if (!object(value) || !exactKeys(value, "draft") || !boundedText(value.draft, 220)) return null;
-  const draft = value.draft.trim();
-  if (Array.from(draft).length < 15 || !draft.startsWith("저는") || !/니다[.!]?$/u.test(draft)) return null;
-  return draft;
+  if (!object(value) || !exactKeys(value, "draft") || !boundedText(value.draft, MAX_DRAFT_CHARS)) return null;
+  return value.draft.trim();
 }
 
 export function validateThoughtFlowData(value: unknown, allowedIssues: readonly string[] | null): ThoughtFlowData | null {
@@ -128,7 +140,7 @@ export function validateThoughtFlowData(value: unknown, allowedIssues: readonly 
   if (!step3.keywords.length && !step3.text) return null;
   return {
     answers: {
-      step1: { ...value.answers.step1, value: value.answers.step1.value.trim() },
+      step1: normalizeStep1(value.answers.step1),
       step2,
       step3,
     },
@@ -177,10 +189,10 @@ export function fallbackThoughtDraft(answers: ThoughtFlowAnswers): string {
   return Array.from(joined).slice(0, MAX_DRAFT_CHARS).join("");
 }
 
-export type ThoughtDraftRequest = { answers: ThoughtFlowAnswers; issue_id?: number; issue_title?: string; lines?: { q: string; a: string }[] };
+export type ThoughtDraftRequest = { answers: ThoughtFlowAnswers; issue_id?: number; issue_title?: string; lines?: { q: string; a: string }[]; form?: number };
 
 export function validateThoughtDraftRequest(value: unknown): ThoughtDraftRequest | null {
-  if (!object(value) || Object.keys(value).some(k => !["answers", "issue_id", "issue_title", "lines"].includes(k)) || !object(value.answers)
+  if (!object(value) || Object.keys(value).some(k => !["answers", "issue_id", "issue_title", "lines", "form"].includes(k)) || !object(value.answers)
     || !exactKeys(value.answers, "step1,step2,step3")
     || !validStep1(value.answers.step1, null)
     || !validStepAnswer(value.answers.step2, true)
@@ -188,6 +200,10 @@ export function validateThoughtDraftRequest(value: unknown): ThoughtDraftRequest
   const thought = validateThoughtFlowData({ answers: value.answers, draft: "임시 초안이에요." }, null);
   if (!thought) return null;
   const request: ThoughtDraftRequest = { answers: thought.answers };
+  if (value.form !== undefined) {
+    if (value.form !== 1 && value.form !== 2 && value.form !== 3 && value.form !== 4 && value.form !== 5) return null;
+    request.form = value.form;
+  }
   if (value.issue_id !== undefined) {
     if (typeof value.issue_id !== "number" || !Number.isSafeInteger(value.issue_id) || value.issue_id <= 0) return null;
     request.issue_id = value.issue_id;

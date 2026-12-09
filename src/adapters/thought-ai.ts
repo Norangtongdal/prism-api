@@ -1,5 +1,6 @@
 import type { ThoughtNextRequest, ThoughtFlowAnswers, ThoughtDraftRequest } from "../core/thought-flow";
-import { fallbackThoughtDraft, fallbackThoughtNext } from "../core/thought-flow";
+import { fallbackThoughtNext } from "../core/thought-flow";
+import { DRAFT_FORMS, resolveDraftForm, templateDraft } from "../core/draft-forms";
 import { fallbackThoughtWhy, polishKeepsUserWords, thoughtNextQualityIssue, type ThoughtWhyOutput } from "../core/thought-authored";
 import { utcMonth } from "../core/summaries";
 import { configuredCapMicros, reserveSummaryBudget, settleSummaryBudget } from "./summaries";
@@ -70,22 +71,32 @@ export async function aiThoughtNext(
 
 export async function aiThoughtDraft(
   env: Env,
-  { answers, issue_title, lines }: ThoughtDraftRequest,
-): Promise<{ draft: string; fallback: boolean }> {
-  const fallbackDraft = fallbackThoughtDraft(answers);
+  { answers, issue_title, lines, form: requestedForm }: ThoughtDraftRequest,
+): Promise<{ draft: string; source: "ai" | "template"; form: number; fallback: boolean }> {
+  // The demo picks a random allowed form and "다시 만들기" asks for a different
+  // one. The server resolves the same form so its template fallback and the
+  // returned form agree with what the app shows.
+  const form = resolveDraftForm(answers, requestedForm);
+  const template = templateDraft(answers, form);
+  const { name, rule } = DRAFT_FORMS[form];
   const now = Math.floor(Date.now() / 1000);
   const reservation = await reserve(env, now);
   if (!reservation) {
     console.warn(JSON.stringify({ event: "thought_draft_skipped", reason: "budget_cap" }));
-    return { draft: fallbackDraft, fallback: true };
+    return { draft: template, source: "template", form, fallback: true };
   }
   try {
     const input = lines
       ? lines.map(({ q, a }, i) => `${i + 1}. 질문: ${q}\n   답: ${a}`).join("\n")
       : JSON.stringify({ answers });
-    const generated = await generateThoughtDraftAI(env, `${issue_title ? `[이슈] ${issue_title}\n\n` : ""}[사용자 답변]\n${input}`, reservation.amount);
+    const generated = await generateThoughtDraftAI(
+      env,
+      `${issue_title ? `[이슈] ${issue_title}\n\n` : ""}[사용자 답변]\n${input}`,
+      reservation.amount,
+      `이번에 쓸 양식: ${name}\n양식 규칙: ${rule}\n사용자가 고르거나 쓴 내용만 쓴다. 다른 이슈의 예시 문장이나 내용은 가져오지 않는다.`,
+    );
     await settleSummaryBudget(env.DB, reservation, generated.ok ? generated.costMicros : settleCharge(generated));
-    if (generated.ok) return { draft: generated.output.draft, fallback: false };
+    if (generated.ok) return { draft: generated.output.draft, source: "ai", form, fallback: false };
     console.warn(JSON.stringify({
       event: "thought_draft_skipped",
       reason: generated.kind,
@@ -96,7 +107,7 @@ export async function aiThoughtDraft(
     await settleSummaryBudget(env.DB, reservation, null);
     console.warn(JSON.stringify({ event: "thought_draft_skipped", reason: "provider_exception" }));
   }
-  return { draft: fallbackDraft, fallback: true };
+  return { draft: template, source: "template", form, fallback: true };
 }
 
 /** "왜냐하면" prompt: one question and three hint words. Retried once on a

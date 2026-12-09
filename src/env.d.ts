@@ -3,6 +3,12 @@ declare namespace Cloudflare {
     OPENROUTER_API_KEY?: string;
     OPENROUTER_MODEL: string;
     OPENROUTER_FALLBACK_MODELS: string;
+    /** Per-task demo models (DEC: OpenRouter로 Claude). Unset falls back to
+     *  OPENROUTER_MODEL / OPENROUTER_FALLBACK_MODELS. */
+    OPENROUTER_DRAFT_MODEL?: string;
+    OPENROUTER_DRAFT_FALLBACK_MODELS?: string;
+    OPENROUTER_MAP_MODEL?: string;
+    OPENROUTER_MAP_FALLBACK_MODELS?: string;
     DB: D1Database;
     PRISM_CORS_ORIGIN: string;
     ARTICLE_BODY_RETENTION_DAYS: string;

@@ -16,7 +16,11 @@
     "PUBLIC_TEAM_ONLY": "1",
     "LATEST_APP_VERSION": "0.6.4",
     "OPENROUTER_MODEL": "anthropic/claude-opus-5.5",
-    "OPENROUTER_FALLBACK_MODELS": "openai/gpt-6.2-sol"
+    "OPENROUTER_FALLBACK_MODELS": "openai/gpt-6.2-sol",
+    "OPENROUTER_DRAFT_MODEL": "anthropic/claude-haiku-5.5",
+    "OPENROUTER_DRAFT_FALLBACK_MODELS": "anthropic/claude-haiku-4.5",
+    "OPENROUTER_MAP_MODEL": "anthropic/claude-sonnet-5.5",
+    "OPENROUTER_MAP_FALLBACK_MODELS": "anthropic/claude-haiku-5.5,anthropic/claude-haiku-4.5"
   },
   "observability": { "enabled": true, "head_sampling_rate": 1 }
 }

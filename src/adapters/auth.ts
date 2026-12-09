@@ -1,6 +1,8 @@
 import { hashPassword, verifyPassword } from "../core/security";
 import type { Env } from "../types";
 import { claimNickname, normalizeNickname } from "./nickname";
+import type { Consents } from "../core/consent";
+import { CONSENT_VERSION } from "../core/consent";
 
 const now = (): number => Math.floor(Date.now() / 1000);
 const encode = (value: Uint8Array): string => btoa(String.fromCharCode(...value))
@@ -84,7 +86,7 @@ export type AnonymousResult =
  *  Re-calling with the same device key returns the same user id with a fresh
  *  session token, which is what makes a reinstalled app keep its comments.
  */
-export async function anonymousLogin(env: Env, deviceKey: string, nickname: string): Promise<AnonymousResult> {
+export async function anonymousLogin(env: Env, deviceKey: string, nickname: string, consents?: Consents): Promise<AnonymousResult> {
   nickname = normalizeNickname(nickname);
   if (!await allowPasswordHash(env, `device:${deviceKey}`)) return { kind: "rate_limited" };
   const existing = await env.DB.prepare("SELECT id FROM users WHERE device_key=?")
@@ -106,6 +108,10 @@ export async function anonymousLogin(env: Env, deviceKey: string, nickname: stri
   }
   if (userId === null) return { kind: "invalid" };
   if (!await claimNickname(env.DB, userId, nickname)) return { kind: "nickname_taken" };
+  if (consents) {
+    await env.DB.prepare("UPDATE users SET consents_json=?,consent_version=? WHERE id=?")
+      .bind(JSON.stringify(consents), CONSENT_VERSION, userId).run();
+  }
   const token = encode(crypto.getRandomValues(new Uint8Array(32)));
   const tokenHash = await digest(token);
   await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)")

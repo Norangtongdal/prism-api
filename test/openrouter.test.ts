@@ -35,7 +35,7 @@ describe("OpenRouter adapter", () => {
       }))
       .mockResolvedValueOnce(Response.json({
         model: "test/cheap", usage: { cost: 0.001 },
-        choices: [{ message: { content: JSON.stringify({ draft: "x".repeat(501) }) } }],
+        choices: [{ message: { content: JSON.stringify({ draft: "x".repeat(1001) }) } }],
       }));
     vi.stubGlobal("fetch", fetchMock);
     expect(await generateThoughtDraftAI(config, JSON.stringify({ answers: {} }), 40_000))
@@ -44,7 +44,7 @@ describe("OpenRouter adapter", () => {
       .toMatchObject({ ok: false, kind: "invalid_response", stageReason: "validator:thought_draft" });
     const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     expect(request.temperature).toBe(0.3);
-    expect(request.response_format.json_schema.schema.properties.draft.maxLength).toBe(220);
+    expect(request.response_format.json_schema.schema.properties.draft.maxLength).toBe(1000);
     expect(request.messages[0].content).toContain("말투 예시");
   });
 

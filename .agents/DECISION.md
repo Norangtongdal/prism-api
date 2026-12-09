@@ -1,8 +1,41 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-12-09
+updated: 2026-12-10
 ---
+
+## DEC-261210-demo-web-align-5c1e — 시연 웹 기준으로 API 계약을 맞춘다
+
+- **Date**: 2026-12-10
+- **Status**: Active. Supersedes the numbered-situation generation/validation of `DEC-261207-numbered-situation-96c6`, the 60-second opinion-map cooldown of `DEC-261207-opinion-map-regen-b71c`, the booth-draft/skip rules of `DEC-261206-booth-demo-gap-b046`, and the skeleton/"왜냐하면" draft path of `DEC-261202-feedback-round` where they conflict.
+
+### Context
+
+The user asked to align `prism-app` and `prism-api` with `Norangtongdal/prism-demo-web` (`f02aeac`) for the 2026-12-10 showcase. The resolved scope covers screens, flow, server AI rules/models and operator features; content data and the pipeline prototype are excluded. The demo web was authoritative for conflicting behaviour.
+
+### Decision
+
+- Nicknames are 2–12 code points. `GET /v1/nickname/check` answers availability with up to three free `name+3 digits` suggestions; a 409 on register/profile also carries suggestions. Seed-comment name reservation is not implemented because the demo seed comments are excluded content.
+- Anonymous registration accepts the four required consents (`terms`, `privacy`, `age14`, `comments`) and stores the accepted set plus `consentVersion` `2026-12-10-v1`. The field stays optional for old clients.
+- Drafts use the demo's five forms (`src/core/draft-forms.ts`). The app picks a random allowed form; `POST /v1/ai/thought-draft` resolves the requested form, returns `{draft, source, form, fallback}`, and falls back to the same form's template on AI failure. The old "저는 … 니다" validator is removed.
+- Thought records accept `{mode, answers, draft_initial, draft_final, draft_source, draft_form}`; `mode=skipped` is stored but hidden from activity. The existing `thought_v2` contract stays.
+- Comments are 500 characters; more than five by one user in a minute returns 429. `fromDraft`/`draftEdited` are stored.
+- Opinion maps follow the demo: 3–5 groups (4 by default), ≥3 comments each, 2–10 character neutral names, one claim sentence, 2–3 reasons, 0–3 genuinely shared intersections, leftovers folded into the largest group. `common_ground` is kept. A map regenerates only when the visible signature (id + edit time, including delete/hide) changes; a 120-second lock bounds duplicate runs and a run that finishes after another change reruns once. The previous result is passed as reference.
+- `POST /v1/events` stores bounded normal-app events (`step`, `action`, `value`, optional article) per user and resolved issue.
+- Operator APIs add `GET /admin/api/overview`, `POST /admin/api/issues/:id/regenerate-map`, and `GET /admin/api/export?table=participants|comments|thoughts|events|users`. Hide/unhide needs no explicit invalidation because the signature changes.
+- Per-task models: `OPENROUTER_DRAFT_MODEL=anthropic/claude-haiku-5.5` with haiku-4.5 fallback; `OPENROUTER_MAP_MODEL=anthropic/claude-sonnet-5.5` with haiku-5.5 → haiku-4.5 fallbacks. Other tasks keep `OPENROUTER_MODEL`. No new secret.
+- Migration `0034_demo_align.sql` (0033 belongs to the stashed team-briefing WIP).
+
+### Consequences
+
+- The response shapes are additive; old app builds keep working. Long comments above 500 characters are now rejected.
+- A map read may wait for one inline generation; callers that lose the lock serve the last finished map.
+- Booth mode keeps its own flow and endpoints (D1: booth unchanged).
+
+### Alternatives
+
+Keeping the old draft and map rules would leave generated text and grouping visibly different from the showcase. Applying the demo's async map-run table was rejected because the API has no `waitUntil` plumbing in the read path.
+
 ## DEC-261209-team-briefing-authored-5d1e — 팀 이슈 브리핑은 수정해도 유지하고, 질문·영향·상황 정리·관련 기사는 관리자가 직접 정할 수 있다
 
 - **Date**: 2026-12-09
@@ -33,10 +66,11 @@ updated: 2026-12-09
 
 수정 즉시 NULL로 비우는 기존 방식은 질문·영향이 사라지는 구간과 영구 손실을 남겨 제외했다. 저장 요청 안에서 바로 재생성하는 방식은 저장 지연과 실패 처리 문제로 제외했다. 표시를 `briefing_data` JSON 안에 두는 방식은 직접 편집 값용 열이 어차피 필요해 열로 통일했다.
 
+
 ## DEC-261207-numbered-situation-96c6 — 30초 상황 정리를 사건·범위·대응 순으로 나눈다
 
 - **Date**: 2026-12-07
-- **Status**: Active
+- **Status**: Superseded by DEC-261210-demo-web-align-5c1e
 
 ### Context
 
@@ -65,7 +99,7 @@ updated: 2026-12-09
 ## DEC-261207-opinion-map-regen-b71c — 의견 지도는 댓글 추가·수정과 1분 간격으로 다시 만든다
 
 - **Date**: 2026-12-07
-- **Status**: Active
+- **Status**: Superseded by DEC-261210-demo-web-align-5c1e
 
 ### Context
 
@@ -100,7 +134,7 @@ updated: 2026-12-09
 ## DEC-261206-booth-demo-gap-b046 — 부스 시연 초안과 브리핑 생성 규칙
 
 - **Date**: 2026-12-06
-- **Status**: Active
+- **Status**: Superseded by DEC-261210-demo-web-align-5c1e (draft/skip clauses)
 
 ### Context
 답만 받던 초안 생성기는 부스에서 어떤 질문을 보여 줬는지 알 수 없었다. 기존 브리핑에는 사실 제목과 관련 기사 선정 이유가 없다.
@@ -149,7 +183,7 @@ updated: 2026-12-09
 ## DEC-261202-feedback-round — 부스 피드백 반영: 분야 축소, 작성 흐름, 자기 언어 초안, 공통 동의점
 
 - **Date**: 2026-12-02
-- **Status**: Active
+- **Status**: Superseded by DEC-261210-demo-web-align-5c1e where the skeleton/"왜냐하면" draft path conflicts
 
 ### Context
 

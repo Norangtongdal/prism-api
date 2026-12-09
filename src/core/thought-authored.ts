@@ -8,12 +8,18 @@ export type AuthoredStep2 = {
   question: string;
   keywords: [string, string, string];
   clues: [string, string, string];
+  /** Optional per-clue context lines, in the same order as `clues`. */
+  clue_descs?: [string, string, string];
   /** Step 3 for each keyword, each clue and "아직 모르겠어요". */
   next: Record<string, AuthoredStep3>;
 };
+/** Step-1 "아직 잘 모르겠어요" clue: `issue` routes to one of `issues`, and
+ *  `desc` is shown in the step 2/3 context box. */
+export type AuthoredStep1Clue = { label: string; issue: string; desc?: string };
 export type AuthoredThoughtFlow = {
   question: string;
   issues: [string, string, string, string];
+  step1_clues?: AuthoredStep1Clue[];
   /** Step 2 for each step-1 issue and "아직 잘 모르겠어요" (also used for free text). */
   step2: Record<string, AuthoredStep2>;
   /** Clues offered with step 3's "아직 모르겠어요". */
@@ -49,10 +55,17 @@ function step3(value: unknown): AuthoredStep3 | null {
 }
 
 function step2(value: unknown): AuthoredStep2 | null {
-  if (!object(value) || Object.keys(value).sort().join(",") !== "clues,keywords,next,question") return null;
+  if (!object(value)) return null;
+  const keys = Object.keys(value).sort().join(",");
+  if (keys !== "clues,keywords,next,question" && keys !== "clue_descs,clues,keywords,next,question") return null;
   if (!question(value.question) || !triple(value.keywords, MAX_LABEL) || !triple(value.clues, MAX_CLUE) || !object(value.next)) return null;
+  if (keys.startsWith("clue_descs") && (!Array.isArray(value.clue_descs) || value.clue_descs.length !== 3
+    || !value.clue_descs.every(item => text(item, 160)))) return null;
   const keywords = value.keywords.map(item => item.trim()) as AuthoredStep2["keywords"];
   const clues = value.clues.map(item => item.trim()) as AuthoredStep2["clues"];
+  const clueDescs = Array.isArray(value.clue_descs)
+    ? value.clue_descs.map(item => (item as string).trim()) as [string, string, string]
+    : undefined;
   const required = [...keywords, ...clues, THOUGHT_UNSURE];
   const next: Record<string, AuthoredStep3> = {};
   for (const [key, raw] of Object.entries(value.next)) {
@@ -62,18 +75,35 @@ function step2(value: unknown): AuthoredStep2 | null {
     next[key.trim()] = parsed;
   }
   if (!required.every(key => next[key])) return null;
-  return { question: value.question.trim(), keywords, clues, next };
+  return { question: value.question.trim(), keywords, clues, next, ...(clueDescs ? { clue_descs: clueDescs } : {}) };
 }
 
 /** A complete authored flow, or null. Every branch must lead to a step 3. */
 export function validateAuthoredFlow(value: unknown): AuthoredThoughtFlow | null {
-  if (!object(value) || Object.keys(value).sort().join(",") !== "issues,question,step2,step3_clues") return null;
+  if (!object(value)) return null;
+  const keys = Object.keys(value).sort().join(",");
+  if (keys !== "issues,question,step2,step3_clues" && keys !== "issues,question,step1_clues,step2,step3_clues") return null;
   if (!question(value.question) || !Array.isArray(value.issues) || value.issues.length !== 4
     || !value.issues.every(item => text(item, MAX_LABEL))
     || new Set(value.issues.map(item => (item as string).trim())).size !== 4
     || value.issues.some(item => [THOUGHT_UNSURE, THOUGHT_STEP1_UNSURE].includes((item as string).trim()))
     || !triple(value.step3_clues, MAX_CLUE) || !object(value.step2)) return null;
   const issues = value.issues.map(item => (item as string).trim()) as AuthoredThoughtFlow["issues"];
+  let step1Clues: AuthoredStep1Clue[] | undefined;
+  if (keys.includes("step1_clues")) {
+    if (!Array.isArray(value.step1_clues) || value.step1_clues.length < 1 || value.step1_clues.length > 6) return null;
+    const labels = new Set<string>();
+    step1Clues = [];
+    for (const raw of value.step1_clues) {
+      if (!object(raw) || (Object.keys(raw).sort().join(",") !== "issue,label" && Object.keys(raw).sort().join(",") !== "desc,issue,label")) return null;
+      if (!text(raw.label, MAX_CLUE) || !text(raw.issue, MAX_LABEL) || !issues.includes(raw.issue.trim() as never)) return null;
+      if (raw.desc !== undefined && !text(raw.desc, 160)) return null;
+      const label = raw.label.trim();
+      if (labels.has(label)) return null;
+      labels.add(label);
+      step1Clues.push({ label, issue: raw.issue.trim(), ...(raw.desc !== undefined ? { desc: (raw.desc as string).trim() } : {}) });
+    }
+  }
   const required = [...issues, THOUGHT_STEP1_UNSURE];
   const steps: Record<string, AuthoredStep2> = {};
   for (const [key, raw] of Object.entries(value.step2)) {
@@ -86,6 +116,7 @@ export function validateAuthoredFlow(value: unknown): AuthoredThoughtFlow | null
   return {
     question: value.question.trim(),
     issues,
+    ...(step1Clues ? { step1_clues: step1Clues } : {}),
     step2: steps,
     step3_clues: value.step3_clues.map(item => (item as string).trim()) as AuthoredThoughtFlow["step3_clues"],
   };
@@ -99,16 +130,22 @@ export function parseAuthoredFlow(raw: string | null): AuthoredThoughtFlow | nul
 /** The authored step for a thought-next request. Free text and unsure follow the unsure branch. */
 export function authoredNext(flow: AuthoredThoughtFlow, request: ThoughtNextRequest): ThoughtNextOutput {
   const first = request.answers.step1;
-  const key2 = first.kind === "choice" && flow.step2[first.value] ? first.value : THOUGHT_STEP1_UNSURE;
+  const clue = first.kind === "choice" && Number.isSafeInteger(first.clue) && flow.step1_clues
+    ? flow.step1_clues[Number(first.clue)] ?? null : null;
+  const key2 = clue ? clue.issue
+    : first.kind === "choice" && flow.step2[first.value] ? first.value : THOUGHT_STEP1_UNSURE;
   const s2 = flow.step2[key2];
-  if (request.step === 2) return { question: s2.question, keywords: s2.keywords, clues: s2.clues };
+  const description = clue?.desc;
+  if (request.step === 2) return { question: s2.question, keywords: s2.keywords, clues: s2.clues, ...(description ? { description } : {}) };
   const answer = request.answers.step2;
   const unsure = !answer || answer.keywords.includes(THOUGHT_UNSURE) || answer.keywords.length === 0;
-  const picked = unsure
-    ? (answer?.clue && s2.next[answer.clue] ? answer.clue : THOUGHT_UNSURE)
-    : (s2.keywords.find(keyword => answer.keywords.includes(keyword)) ?? THOUGHT_UNSURE);
+  const talked = unsure && answer?.clue && s2.next[answer.clue] ? answer.clue : null;
+  const picked = talked ?? (unsure ? THOUGHT_UNSURE
+    : (s2.keywords.find(keyword => answer!.keywords.includes(keyword)) ?? THOUGHT_UNSURE));
   const s3 = s2.next[picked];
-  return { question: s3.question, keywords: s3.keywords, clues: flow.step3_clues };
+  const clueDescription = talked && s2.clue_descs ? s2.clue_descs[s2.clues.indexOf(talked)] : undefined;
+  return { question: s3.question, keywords: s3.keywords, clues: flow.step3_clues,
+    ...(description ? { description } : {}), ...(clueDescription ? { clue_description: clueDescription } : {}) };
 }
 
 // ── AI quality rules ─────────────────────────────────────────────

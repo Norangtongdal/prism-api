@@ -44,3 +44,63 @@ export function issueIsNew(updatedAt: number, savedAt: number | null, lastViewed
 export function isStructuredThought(value: Record<string, unknown> | null): value is Record<string, unknown> & { issue_id: number; q1: unknown; q2_text: unknown; q3: unknown } {
   return value !== null && Object.hasOwn(value, "issue_id") && Object.hasOwn(value, "q2_text") && Object.hasOwn(value, "q3");
 }
+
+// ── Demo thought record (2026-12-10 alignment) ──────────────────────
+// The demo stores what the sheet collected: the mode the user chose, the raw
+// step answers, and the draft snapshots. The shape is bounded even though it
+// is private; the app reads it back to redraw the trail.
+const DEMO_KEYS = "s1Clue,s1Key,s1Text,s2Clue,s2Index,s2Text,s3Clue,s3Keywords,s3Text,s3Unknown";
+const DEMO_MODES = ["comment_draft", "private", "skipped"] as const;
+export type DemoThoughtMode = typeof DEMO_MODES[number];
+export type DemoThoughtInput = {
+  mode: DemoThoughtMode;
+  answers: Record<string, unknown> | null;
+  draft_initial: string | null;
+  draft_final: string | null;
+  draft_source: "ai" | "template" | null;
+  draft_form: number | null;
+};
+
+const optionalIndex = (value: unknown, max: number): boolean =>
+  value === null || (Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= max);
+const optionalText = (value: unknown, max: number): boolean =>
+  value === null || (typeof value === "string" && Array.from(value).length <= max);
+
+function demoAnswers(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const answers = value as Record<string, unknown>;
+  if (Object.keys(answers).sort().join(",") !== DEMO_KEYS) return null;
+  if (!(answers.s1Key === null || (typeof answers.s1Key === "string" && Array.from(answers.s1Key).length <= 32))) return null;
+  if (!optionalIndex(answers.s1Clue, 2) || !optionalIndex(answers.s2Clue, 2) || !optionalIndex(answers.s3Clue, 2)) return null;
+  if (!optionalIndex(answers.s2Index, 8)) return null;
+  if (!optionalText(answers.s1Text, 1000) || !optionalText(answers.s2Text, 1000) || !optionalText(answers.s3Text, 1000)) return null;
+  if (typeof answers.s3Unknown !== "boolean") return null;
+  if (!Array.isArray(answers.s3Keywords) || answers.s3Keywords.length > 6
+    || !answers.s3Keywords.every(item => typeof item === "string" && Array.from(item).length <= 64)) return null;
+  return answers;
+}
+
+export function validateDemoThoughtInput(value: Record<string, unknown>): DemoThoughtInput | null {
+  const mode = value.mode;
+  if (typeof mode !== "string" || !(DEMO_MODES as readonly string[]).includes(mode)) return null;
+  if (mode === "skipped") {
+    if (Object.keys(value).sort().join(",") !== "issue_id,mode") return null;
+    return { mode: mode as DemoThoughtMode, answers: null, draft_initial: null, draft_final: null, draft_source: null, draft_form: null };
+  }
+  if (Object.keys(value).sort().join(",") !== "answers,draft_final,draft_form,draft_initial,draft_source,issue_id,mode") return null;
+  const answers = demoAnswers(value.answers);
+  if (!answers) return null;
+  if (!optionalText(value.draft_initial, 1000) || !optionalText(value.draft_final, 1000)) return null;
+  const draftSource = value.draft_source;
+  if (draftSource !== null && draftSource !== "ai" && draftSource !== "template") return null;
+  const draftForm = value.draft_form;
+  if (draftForm !== null && !(Number.isSafeInteger(draftForm) && Number(draftForm) >= 1 && Number(draftForm) <= 5)) return null;
+  return {
+    mode: mode as DemoThoughtMode,
+    answers,
+    draft_initial: typeof value.draft_initial === "string" ? value.draft_initial : null,
+    draft_final: typeof value.draft_final === "string" ? value.draft_final : null,
+    draft_source: draftSource as "ai" | "template" | null,
+    draft_form: draftForm as number | null,
+  };
+}

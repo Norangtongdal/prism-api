@@ -100,7 +100,7 @@ describe("anonymous device identity", () => {
       body: JSON.stringify({ device_id: DEVICE_B, nickname }),
     });
     expect(duplicate.status).toBe(409);
-    expect(await duplicate.json()).toEqual({ error: "nickname_taken" });
+    expect(await duplicate.json()).toMatchObject({ error: "nickname_taken", suggestions: expect.any(Array) });
   });
 
   it("rejects an unknown device id", async () => {
@@ -112,8 +112,8 @@ describe("anonymous device identity", () => {
     }
   });
 
-  it("rejects a nickname outside 2–10 code points", async () => {
-    for (const nickname of ["", " ", "가", "가".repeat(11), "줄\n바꿈", "zero\u200Bwidth", 7]) {
+  it("rejects a nickname outside 2–12 code points", async () => {
+    for (const nickname of ["", " ", "가", "가".repeat(13), "줄\n바꿈", "zero\u200Bwidth", 7]) {
       const response = await call("/v1/auth/anonymous", {
         method: "POST", body: JSON.stringify({ device_id: DEVICE_A, nickname }),
       });
@@ -122,7 +122,7 @@ describe("anonymous device identity", () => {
   });
 
   it("accepts the inclusive nickname bounds", async () => {
-    for (const nickname of [`둘!${crypto.randomUUID().slice(0, 4)}`, `가${crypto.randomUUID().slice(0, 8)}`, `가족👨‍👩‍👧${crypto.randomUUID().slice(0, 3)}`]) {
+    for (const nickname of [`둘!${crypto.randomUUID().slice(0, 4)}`, `가${crypto.randomUUID().slice(0, 8)}`, `가족👨‍👩‍👧${crypto.randomUUID().slice(0, 3)}`, `가${"나".repeat(11)}`]) {
       const response = await call("/v1/auth/anonymous", {
         method: "POST", body: JSON.stringify({ device_id: DEVICE_A, nickname }),
       });

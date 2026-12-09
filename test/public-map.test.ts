@@ -16,7 +16,7 @@ it("authorizes map, header and cached intersection against the public detail's c
   await env.DB.prepare("INSERT INTO archived_issues(issue_id,cluster_key,title,category,created_at,updated_at) VALUES(?,'qa','archived','사회',1,1)").bind(issue).run();
   await env.DB.prepare("INSERT INTO archived_issue_articles VALUES(?,?)").bind(issue, old).run();
   const cached = JSON.stringify({groups:[{name:"A"},{name:"B"}],intersections:[{group_a:"A",group_b:"B",common_points:["fixture intersection"],divergence:"fixture"}]});
-  for (const id of [issue, team]) await env.DB.prepare("INSERT INTO opinion_map_analyses VALUES(?,1,0,?)").bind(id, cached).run();
+  for (const id of [issue, team]) await env.DB.prepare("INSERT INTO opinion_map_analyses(issue_id,analyzed_at,public_comment_count,result,signature) VALUES(?,1,0,?,NULL)").bind(id, cached).run();
   const checked = async (article: number, allowed: boolean, title: string) => {
     const statements: string[] = [];
     const db = new Proxy(env.DB, {get(target, key) {

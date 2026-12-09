@@ -42,15 +42,15 @@ describe("adaptive thought flow validation", () => {
     const record = { answers, draft: "저는 평가 기준과 설명 능력을 중요하게 생각해요." };
     expect(validateThoughtFlowData(record, ["시험의 공정성"])).toMatchObject(record);
     expect(validateThoughtFlowData(record, ["다른 쟁점"])).toBeNull();
-    expect(validateThoughtFlowData({ ...record, draft: "x".repeat(501) }, null)).toBeNull();
+    expect(validateThoughtFlowData({ ...record, draft: "x".repeat(1001) }, null)).toBeNull();
     expect(validateThoughtDraftRequest({ answers })).toMatchObject({ answers });
     const context = { issue_id: 42, issue_title: "평가 기준", lines: [{ q: "무엇이 중요할까요?", a: '직접 입력: "설명 능력"' }] };
     expect(validateThoughtDraftRequest({ answers, ...context })).toMatchObject(context);
     expect(validateThoughtDraftRequest({ answers, lines: [{ q: "?", a: "x".repeat(801) }] })).toBeNull();
-    expect(validateThoughtDraftOutput({ draft: record.draft })).toBeNull();
+    expect(validateThoughtDraftOutput({ draft: record.draft })).toBe(record.draft);
     const draft = "저는 평가 기준을 더 살펴보고 싶습니다. 설명 능력이 중요하다고 봅니다.";
     expect(validateThoughtDraftOutput({ draft })).toBe(draft);
-    expect(validateThoughtDraftOutput({ draft: `저는 ${"가".repeat(215)}봅니다.` })).toBeNull();
+    expect(validateThoughtDraftOutput({ draft: "x".repeat(1001) })).toBeNull();
   });
 
   it("accepts an optional step-3 clue and includes it in the answer-only draft", () => {

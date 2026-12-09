@@ -4,10 +4,16 @@ import { ACTIVE_CATEGORIES, isTeamOnlyFeed } from "../types";
 import { article, articleDetail, records } from "../adapters/db";
 import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues, publicMapIssue } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
-import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
+import { blockUser, commentsInLastMinute, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, aiCommentDraft } from "../adapters/comments_ai";
 import { limitAuth, login, logout, owner, register, anonymousLogin } from "../adapters/auth";
 import { charCount, emailPattern, validCategory, validDeviceKey, validNickname } from "../core/validation";
+import { nicknameAvailable, suggestNicknames } from "../adapters/nickname";
+import { validateConsents } from "../core/consent";
+import { validateAppEvents } from "../core/events";
+import { recordAppEvents } from "../adapters/events";
+import { adminOverview } from "../adapters/admin-overview";
+import { exportTable, isExportTable } from "../adapters/admin-export";
 import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
 import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
@@ -40,6 +46,21 @@ export function reply(request: Request, env: Env, status: number, payload: unkno
   }
   const body = status === 204 ? null : JSON.stringify(payload);
   return new Response(body, { status, headers });
+}
+
+function csvReply(request: Request, env: Env, csv: string, filename: string): Response {
+  const headers = new Headers({
+    "Content-Type": "text/csv; charset=utf-8",
+    "Content-Disposition": `attachment; filename="${filename}"`,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  const origin = request.headers.get("Origin");
+  if (origin && env.PRISM_CORS_ORIGIN.split(",").map(value => value.trim()).includes(origin)) {
+    headers.set("Access-Control-Allow-Origin", origin);
+    headers.set("Vary", "Origin");
+  }
+  return new Response(csv, { status: 200, headers });
 }
 
 async function body(request: Request, maxBytes = MAX_BODY): Promise<Record<string, unknown> | null> {
@@ -80,10 +101,12 @@ async function body(request: Request, maxBytes = MAX_BODY): Promise<Record<strin
 }
 
 function methodPathAllowed(path: string, method: string): boolean {
-  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home", "/v1/app/version", "/v1/notices"].includes(path)) return method === "GET";
+  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home", "/v1/app/version", "/v1/notices", "/v1/nickname/check"].includes(path)) return method === "GET";
   if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout", "/v1/auth/anonymous"].includes(path)) return method === "POST";
   if (path === "/v1/me/home-view") return method === "POST";
+  if (path === "/v1/events") return method === "POST";
   if (path === "/admin/api/comments") return method === "GET";
+  if (path === "/admin/api/overview" || path === "/admin/api/export") return method === "GET";
   if (["/admin/api/dashboard", "/admin/api/reports", "/admin/api/users", "/admin/api/crawled-issues", "/admin/api/audit-log"].includes(path)) return method === "GET";
   if (/^\/admin\/api\/reports\/\d+\/resolve$/.test(path)) return method === "POST";
   if (/^\/admin\/api\/users\/\d+$/.test(path)) return method === "GET";
@@ -91,7 +114,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (/^\/admin\/api\/crawled-issues\/\d+\/(hide|unhide|pin|unpin|regenerate-briefing)$/.test(path)) return method === "POST";
   if (path === "/admin/api/notices") return ["GET","POST"].includes(method);
   if (/^\/admin\/api\/notices\/\d+$/.test(path)) return ["PUT","DELETE"].includes(method);
-  if (/^\/admin\/api\/issues\/\d+\/(publish|unpublish|regenerate-briefing)$/.test(path)) return method === "POST";
+  if (/^\/admin\/api\/issues\/\d+\/(publish|unpublish|regenerate-briefing|regenerate-map)$/.test(path)) return method === "POST";
   if (/^\/admin\/api\/issues\/\d+$/.test(path)) return ["GET", "PUT", "DELETE"].includes(method);
   if (/^\/admin\/api\/comments\/\d+\/(hide|unhide)$/.test(path)) return method === "POST";
   if (/^\/admin\/api\/comments\/\d+$/.test(path)) return method === "DELETE";
@@ -148,11 +171,14 @@ async function anonymousRoute(request: Request, env: Env): Promise<Response> {
   const data = await body(request);
   const deviceId = data?.device_id;
   const nickname = data?.nickname;
-  if (!validDeviceKey(deviceId) || !validNickname(nickname)) {
+  const consents = data?.consents === undefined ? undefined : validateConsents(data.consents);
+  if (!validDeviceKey(deviceId) || !validNickname(nickname) || (data?.consents !== undefined && !consents)) {
     return reply(request, env, 400, { error: "invalid_input" });
   }
-  const result = await anonymousLogin(env, deviceId, nickname.trim());
-  if (result.kind === "nickname_taken") return reply(request, env, 409, { error: "nickname_taken" });
+  const result = await anonymousLogin(env, deviceId, nickname.trim(), consents ?? undefined);
+  if (result.kind === "nickname_taken") {
+    return reply(request, env, 409, { error: "nickname_taken", suggestions: await suggestNicknames(env.DB, nickname.trim()) });
+  }
   if (result.kind === "rate_limited") return reply(request, env, 429, { error: "rate_limited" });
   if (result.kind === "invalid") return reply(request, env, 400, { error: "invalid_input" });
   return reply(request, env, 200, { token: result.token });
@@ -177,6 +203,36 @@ async function authRoute(request: Request, env: Env, path: string): Promise<Resp
   if (result.kind === "rate_limited") return reply(request, env, 429, { error: "rate_limited" });
   if (result.kind === "invalid") return reply(request, env, 401, { error: "invalid_credentials" });
   return reply(request, env, 200, { token: result.token });
+}
+
+async function nicknameCheckRoute(request: Request, env: Env, url: URL): Promise<Response> {
+  const raw = url.searchParams.get("nickname") ?? "";
+  const nickname = raw.trim();
+  if (!validNickname(nickname)) {
+    return reply(request, env, 200, {
+      available: false,
+      error: "닉네임은 2자 이상 12자까지 쓸 수 있어요.",
+      suggestions: [],
+    });
+  }
+  if (await nicknameAvailable(env.DB, nickname)) return reply(request, env, 200, { available: true });
+  return reply(request, env, 200, {
+    available: false,
+    error: "이미 쓰고 있는 닉네임이에요.",
+    suggestions: await suggestNicknames(env.DB, nickname),
+  });
+}
+
+async function appEventsRoute(request: Request, env: Env): Promise<Response> {
+  const user = await authenticate(request, env);
+  if (!user) return reply(request, env, 401, { error: "login_required" });
+  const events = validateAppEvents(await body(request));
+  if (!events) return reply(request, env, 400, { error: "invalid_input" });
+  await recordAppEvents(env.DB, user, events, async article => {
+    const id = Number(article);
+    return Number.isSafeInteger(id) && id > 0 ? issueIdForArticle(env.DB, id) : null;
+  });
+  return reply(request, env, 200, { accepted: events.length });
 }
 
 async function articleCommentsRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
@@ -210,10 +266,13 @@ async function articleCommentsRoute(request: Request, env: Env, url: URL, articl
     const text = typeof data?.body === "string" ? data.body.trim() : "";
     const parentId = data?.parent_id ?? null;
     const parsedParentId = parentId !== null ? Number(parentId) : null;
-    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (!text || charCount(text) > 500) return reply(request, env, 400, { error: "invalid_input" });
     if (parsedParentId !== null && (!Number.isSafeInteger(parsedParentId) || parsedParentId <= 0)) return reply(request, env, 400, { error: "invalid_input" });
+    if (await commentsInLastMinute(env.DB, user) >= 5) return reply(request, env, 429, { error: "rate_limited" });
     try {
-      const comment = await createComment(env.DB, user, issueId, parsedParentId, text, articleId);
+      const comment = await createComment(env.DB, user, issueId, parsedParentId, text, articleId, {
+        fromDraft: data?.fromDraft === true, draftEdited: data?.draftEdited === true,
+      });
       return reply(request, env, 201, comment);
     } catch {
       return reply(request, env, 400, { error: "invalid_input" });
@@ -340,7 +399,7 @@ async function recordRoute(request: Request, env: Env, user: number, table: "com
   if (request.method === "POST") {
     const data = await body(request);
     text = typeof data?.body === "string" ? data.body.trim() : "";
-    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (!text || charCount(text) > 500) return reply(request, env, 400, { error: "invalid_input" });
     if (table === "thoughts" && data?.article_id !== undefined && data.article_id !== null) {
       if (!Number.isSafeInteger(data.article_id)) return reply(request, env, 400, { error: "invalid_input" });
       target = Number(data.article_id);
@@ -484,12 +543,15 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
     const data = await body(request);
     const text = typeof data?.body === "string" ? data.body.trim() : "";
     const parentId = data?.parent_id === null || data?.parent_id === undefined ? null : Number(data.parent_id);
-    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (!text || charCount(text) > 500) return reply(request, env, 400, { error: "invalid_input" });
     if (parentId !== null && (!Number.isSafeInteger(parentId) || parentId <= 0)) return reply(request, env, 400, { error: "invalid_input" });
+    if (await commentsInLastMinute(env.DB, user) >= 5) return reply(request, env, 429, { error: "rate_limited" });
     const articleId = await anchorArticleForIssue(env.DB, issueId);
     if (articleId === null) return reply(request, env, 404, { error: "not_found" });
     try {
-      const comment = await createComment(env.DB, user, issueId, parentId, text, articleId);
+      const comment = await createComment(env.DB, user, issueId, parentId, text, articleId, {
+        fromDraft: data?.fromDraft === true, draftEdited: data?.draftEdited === true,
+      });
       return reply(request, env, 201, comment);
     } catch {
       return reply(request, env, 400, { error: "invalid_input" });
@@ -536,7 +598,7 @@ async function commentRoute(request: Request, env: Env, url: URL, parts: string[
   if (request.method === "PATCH") {
     const data = await body(request);
     const text = typeof data?.body === "string" ? data.body.trim() : "";
-    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (!text || charCount(text) > 500) return reply(request, env, 400, { error: "invalid_input" });
     const result = await editComment(env.DB, user, id, text);
     if (!result) return reply(request, env, 404, { error: "not_found" });
     return reply(request, env, 200, result);
@@ -754,6 +816,13 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
     return reply(request, env, 200, { items: await listAdminComments(env.DB, mode === "reported", limit, offset) });
   }
   if (path === "/admin/api/dashboard") return reply(request,env,200,await dashboard(env.DB));
+  if (path === "/admin/api/overview") return reply(request, env, 200, await adminOverview(env.DB));
+  if (path === "/admin/api/export") {
+    const table = url.searchParams.get("table") ?? "";
+    if (!isExportTable(table)) return reply(request, env, 400, { error: "invalid_input" });
+    const { csv } = await exportTable(env.DB, table);
+    return csvReply(request, env, csv, `prism-${table}.csv`);
+  }
   if (path === "/admin/api/reports") {
     const limit = Number(url.searchParams.get("limit") ?? "50");
     const offset = Number(url.searchParams.get("offset") ?? "0");
@@ -892,13 +961,23 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
     if (!updated) return reply(request, env, 404, { error: "not_found" });
     return reply(request, env, 200, { item: await getTeamIssue(env.DB, id) });
   }
-  const teamStatusMatch = path.match(/^\/admin\/api\/issues\/(\d+)\/(publish|unpublish|regenerate-briefing)$/);
+  const teamStatusMatch = path.match(/^\/admin\/api\/issues\/(\d+)\/(publish|unpublish|regenerate-briefing|regenerate-map)$/);
   if (teamStatusMatch) {
     const id = Number(teamStatusMatch[1]);
     if (teamStatusMatch[2] === "regenerate-briefing") {
       return await scheduleTeamBriefingRegeneration(env.DB,id)
         ? reply(request,env,200,{status:"ok",action:"regenerate-briefing"})
         : reply(request,env,404,{error:"not_found"});
+    }
+    if (teamStatusMatch[2] === "regenerate-map") {
+      // The next opinion-map read rebuilds from the current visible comments.
+      const issue = await getTeamIssue(env.DB, id, false);
+      if (!issue) return reply(request, env, 404, { error: "not_found" });
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM opinion_map_analyses WHERE issue_id=?").bind(id),
+        env.DB.prepare("DELETE FROM opinion_map_locks WHERE issue_id=?").bind(id),
+      ]);
+      return reply(request, env, 200, { status: "ok", action: "regenerate-map", started: true });
     }
     const status = teamStatusMatch[2] === "publish" ? "published" : "draft";
     return await setTeamIssueStatus(env.DB,id,status) ? reply(request,env,200,{status}) : reply(request,env,404,{error:"not_found"});
@@ -914,6 +993,8 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (!methodPathAllowed(path, method)) return reply(request, env, 404, { error: "not_found" });
   if (path.startsWith("/admin/api/")) return adminRoute(request, env, url, path);
   if (path === "/v1/notices") return reply(request, env, 200, { items: await listNotices(env.DB) });
+  if (path === "/v1/nickname/check") return nicknameCheckRoute(request, env, url);
+  if (path === "/v1/events") return appEventsRoute(request, env);
   if (["POST","PATCH","DELETE"].includes(method) && isUgcWritePath(path)) {
     const user = await authenticate(request, env);
     if (user !== null && await isUserSuspended(env.DB, user)) return reply(request, env, 403, { error: "user_suspended" });
