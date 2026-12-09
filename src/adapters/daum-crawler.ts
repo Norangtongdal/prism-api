@@ -15,15 +15,14 @@ const MAX_ARTICLES_PER_SECTION = 3;
 const MAX_BODY_DAYS = 30;
 
 type Section = { category: Category; route: string; label: string };
+// Only the active categories are collected (DEC-261202-active-categories).
+// 정치·경제·국제·문화 sections were mapped before and are intentionally dropped.
 const SECTIONS: Section[] = [
-  { category: "정치", route: "/politics", label: "정치" },
   { category: "사회", route: "/society", label: "사회" },
-  { category: "경제", route: "/economy", label: "경제" },
-  { category: "국제", route: "/world", label: "국제" },
   { category: "과학·기술", route: "/tech", label: "과학·기술" },
-  { category: "문화", route: "/culture", label: "문화" },
 ];
-export const UNMAPPED_CATEGORIES = ["환경", "교육"] as const satisfies readonly Category[];
+/** Active categories without a verified permitted Daum source. */
+export const UNMAPPED_CATEGORIES = ["교육"] as const satisfies readonly Category[];
 export const MAX_EXTERNAL_FETCHES_PER_CRON = 2 + SECTIONS.length * (1 + MAX_ARTICLES_PER_SECTION);
 
 type Rule = { allow: boolean; pattern: string };

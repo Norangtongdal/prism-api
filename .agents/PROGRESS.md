@@ -1,10 +1,188 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-24
+updated: 2026-12-09
 ---
 
 # Progress
+
+## 2026-12-09 — 팀 이슈 브리핑 유지와 직접 편집 (DEC-261209-team-briefing-authored-5d1e)
+
+### Completed
+
+- `updateTeamIssue`와 재생성 경로가 `briefing_data`를 비우지 않는다. 요약·본문·출처가 바뀔 때만 `briefing_stale_token`을 넣는다(`src/adapters/admin.ts`).
+- AI 단계가 NULL 또는 표시된 행을 고르고, 읽은 토큰으로 쓰기를 막는다(`src/adapters/summaries.ts`).
+- `authored_briefing` 검증·저장과 공개 응답 덮어쓰기(`src/core/team-authored-briefing.ts`, `src/adapters/issues.ts`, `src/entry/router.ts`).
+- `test/team-briefing.test.ts`에 회귀 테스트 7개(HEAD에서 7개 모두 실패, 수정 뒤 통과).
+
+### Blockers
+
+- 0033 원격 적용과 두 Worker 배포는 사용자 승인 대기.
+
+### Next
+
+- 배포 뒤 운영 세 팀 이슈 응답 확인, 사람이 넣은 브리핑 값을 직접 편집 값으로 옮길지 결정.
+
+## 2026-12-06 — 연 1회 크롤링과 시연용 팀 전용 피드 (DEC-261206-yearly-crawl-team-only-426d)
+
+### Completed
+
+- `wrangler.jsonc` 수집 cron을 `0 0 6 12 *`로 바꿨다. AI 전용 cron `10-50/10 * * * *`은 그대로다.
+- `PUBLIC_TEAM_ONLY=1`일 때 `/v1/home`, `/v1/issues`, `/v1/articles` 목록, `/v1/articles/{id}/perspectives`가 게시 팀 이슈와 그 출처 기사만 반환한다. 상세, `/v1/me/*` 기록, `/admin/api/*`는 그대로다.
+- `test/team-only-feed.test.ts`에 모드 on/off, 상세 접근, offset 페이지를 확인하는 테스트를 넣었다.
+- `LATEST_APP_VERSION` 0.4.0 변경은 별도 `chore` 커밋으로 먼저 넣었다.
+- `npm run typecheck`, `npm test`(31 files / 273 tests), `git diff --check develop...HEAD` 통과.
+
+### Blockers
+
+- 원격 반영(push, develop 통합, `wrangler deploy`)은 사용자 승인 대기다.
+
+### Notes
+
+- `vitest.config.ts`가 테스트 런타임의 `PUBLIC_TEAM_ONLY`를 빈 값으로 덮어 기존 테스트의 크롤 포함 계약을 유지한다.
+- `.agents` TODO/PROGRESS/DECISION 보존 정리는 기존 TODO 항목대로 별도 작업으로 남긴다.
+
+### Next
+
+- 승인 뒤 feature branch push, develop ff 통합, 배포, 스모크.
+
+## 2026-11-28 — 0.3.11 패치 릴리스
+
+### Completed
+
+- `fix/remove-applies-to-briefing`을 `develop`에 fast-forward 통합하고 원격에 반영했다.
+- 0.3.11 앱 버전과 `LATEST_APP_VERSION`을 배포했다. Worker 배포 성공: prism-api `427be64f-0628-42a7-9742-87204f67e418`.
+- 원격 migration 목록은 pending 없음. `/health` 200, `/v1/app/version`은 0.3.11이며 공개 이슈 상세 응답에서 레거시 키는 노출되지 않는다.
+
+### Blockers
+
+- None
+
+### Notes
+
+- 원격 D1 데이터와 마이그레이션은 변경하지 않았다.
+
+### Next
+
+- None
+
+## 2026-11-28 — 브리핑 적용 대상 문장 제거 (DEC-261128-remove-applies-to-1896)
+
+### Completed
+
+- 생성 프롬프트·스키마·검증·캐시 쓰기·공개 응답에서 `applies_to`를 제거했다.
+- 기존 캐시 키는 무시하며 API 테스트와 타입 검사를 통과했다.
+
+### Blockers
+
+- None
+
+### Notes
+
+- 원격 D1 데이터는 변경하지 않았다.
+
+### Next
+
+- 해당 변경은 0.3.11 패치 릴리스에 포함되어 완료했다.
+
+## 2026-11-26 — OpenRouter change-note prompt/validator 불일치 수정
+
+### Completed
+- OpenRouter key/model은 운영에서 정상 확인됐다: change note 174건, 최근 summary/report 생성 모델 `openai/gpt-6-luna`; 20:50 KST scheduled run의 `failuresByType`는 `{}`였다. 따라서 이전 TODO의 provider `http_error` 차단 진단은 현재 상황에 해당하지 않는다.
+- 지속 실패한 change_note 10개는 5–10회 backoff 후 저장된 note가 없었다. 원인은 프롬프트가 빈 change_note를 허용하지만 validator가 거부하고, JSON schema는 240자까지 허용하는 반면 validator는 120자를 초과하면 거부하는 계약 불일치다.
+- `fix/change-note-output-validation`의 코드 커밋 `0179595`에서 빈 note를 성공적으로 settle하고 `(issue_id, marker)`에 note/model `NULL`을 저장해 읽기 응답이 `null`을 유지한다. 실패 backoff는 지우며 후속 실행이 동일 marker를 반복 시도하지 않는다. Schema 상한은 validator와 같은 120자로 설정한다.
+- 회귀 검증: `npm run typecheck` 통과; `npm test` 25 files / 232 tests 통과; `git diff --check` 통과.
+
+### Blockers
+- None. 사용자 승인 후 `0028_nullable_change_notes.sql`을 Worker 배포보다 먼저 적용했다.
+
+### Notes
+- API reader `src/adapters/issues.ts`는 nullable 저장값을 `row.issue_change_note ?? null`로 공개해 빈 문자열을 노출하지 않는다.
+- 기존 10개 backoff row에 별도 운영 조치는 필요하지 않다. migration/deploy 뒤 최신 marker와 같거나 낮은 row는 대상에서 제외된다; 최신 marker보다 큰 새 업데이트가 있으면 정상 처리된다.
+- AIRequestKind 전체를 비교했고, 실제 prompt/schema/validator 모순은 `issue_change_note`에서만 확인했다.
+- 실행 순서 및 결과: feature branch `fix/change-note-output-validation` push → `develop` fast-forward merge, 통합 결과 `npm run typecheck` 통과 및 `npm test` 25 files / 232 tests 통과 → `develop` push → D1 owner account `dc198a113e8dcc39c2258f8fbddecb99` 확인(설정 account). Backup `/private/var/folders/dc/jl2vnvjx7wg294hnm6lfxj7c0000gn/T/opencode/prism-api-production-pre-0028-20261126.sql` 생성.
+- Backup 복원본에서 0028 rehearsal: issue_change_notes 174→174행, `PRAGMA integrity_check` = `ok` (전/후), `PRAGMA foreign_key_check` 결과 없음, `change_note`/`change_note_model` nullable 확인. 원격 적용 후 migrations list `No migrations to apply!`, row count 174(사전 count 174), 두 컬럼 nullable 확인.
+- Worker deploy 성공, version `631cc88f-07ff-428f-852d-2e10b35b5aed`. Smoke: `GET /health` 200, `GET /v1/app/version` 200 (`{"latest":"0.3.7"}`), `GET /v1/home` 200.
+
+### Next
+- 다음 scheduled AI 실행에서 change-note 생성과 기존 backoff 해소를 관측한다.
+
+## 2026-11-26 — 팀 이슈 AI 브리핑과 댓글
+
+### Completed
+- 게시된 팀 이슈가 기존 스케줄 AI 단계(시간당·10-50/10 AI 전용)에서 크롤러 이슈와 같은 프롬프트/스키마·원장·백오프로 AI 브리핑을 생성하도록 `src/adapters/summaries.ts`에 `teamIssueTargets`/`generateTeamIssueBriefing`을 추가했다. 실행당 최대 2건, 게시된 이슈만 대상이다.
+- `migrations/0027_team_issue_briefing.sql`이 `team_issues.briefing_data`/`briefing_model`을 추가한다. 적용 전에는 대상 select가 예외를 잡아 `team_briefing_unavailable` 로그 후 0건으로 동작한다.
+- `PUT /admin/api/issues/{id}`가 두 컬럼을 NULL로 초기화하고, `POST /admin/api/issues/{id}/regenerate-briefing`이 캐시와 `team_issue` 백오프를 지운다(`src/adapters/admin.ts`, `src/entry/router.ts`).
+- 공개 투영(`src/adapters/issues.ts`)은 현재 출처 ID·빈 related 집합에 대해 캐시를 검증할 때만 AI 브리핑을 쓰고, 아니면 기존 결정적 브리핑으로 폴백한다. `summary`/`body`/`thought_chips`/`kind:"team"`/`ai_generated:false`는 유지한다.
+- 회귀 테스트 `test/team-briefing.test.ts` 6건: 생성·저장·공개 투영, 무효 캐시 폴백, regenerate 라우트, PUT 무효화, 게시 팀 이슈 댓글 작성/목록(이슈·기사 두 경로), 초안 팀 이슈 댓글 404.
+- 검증: `npm run typecheck`, `npm test` 25 files / 227 tests, `git diff --check` 통과.
+
+### Blockers
+- None.
+
+### Notes
+- 실행당 외부 fetch: AI 전용 20, 시간당 수집 46(50 한도 여유 4). 팀 브리핑은 6시간 신규 창에서 예외다.
+- README 계약과 DECISION(DEC-261126-team-issue-briefing-comments-8f2c, DEC-261123 개정, DEC-261119-no-monthly-cap-7d3b 재확인)을 갱신했다.
+- 댓글 실패 원인: API 라우트는 게시 팀 이슈를 정상 해석한다(운영 8187 `GET /v1/issues/8187/comments` 200). 앱은 팀 이슈를 별도 kind로 구분하지 않고 기사 경로로 댓글을 쓰므로, 같은 기사를 공유하는 크롤 이슈가 있으면 `issueIdForArticle` 첫 매칭으로 귀속될 수 있다. 앱 수정은 이 저장소 범위 밖이다.
+
+### Next
+- 0027 원격 적용 후 Worker 배포, 다음 AI 실행에서 팀 브리핑 생성·원장 증가를 관측한다(별도 승인 필요).
+
+## 2026-11-26 — AI 전용 cron과 신규 기사 6시간 창 (적용 범위 확대)
+
+### Completed
+- `wrangler.jsonc` triggers에 AI 전용 cron `10-50/10 * * * *`를 추가하고 `src/index.ts` scheduled handler에서 `AI_CRON` 분기를 만들어 `generatePendingSummaries`·`generatePendingRewrites`·`generatePendingChangeNotes`만 실행한다(크롤·클러스터링·prune 없음).
+- 두 scheduled 종류가 같은 metric shape를 쓰도록 `scheduledMetrics(kind)`와 `persistScheduledRun`을 분리했다. AI 실행은 `kind:"ai"`, 시간당 실행은 `kind:"ingest"`로 `scheduled_run_summaries`에 남는다.
+- 관리자 대시보드 `last_scheduled_run`은 `kind`가 ingest인 최신 행만 읽도록 `src/adapters/admin-extended.ts`를 조정해 기존 계약을 유지했다.
+- 기사 단위 AI 대상(기사 요약·재작성 보고서·재작성)을 `body_fetched_at` 6시간 창(`ARTICLE_AI_RECENCY_WINDOW_SECONDS`)으로 제한해 추가 실행이 기존 백로그를 건드리지 않게 했다. 백오프·상한·원장 의미는 그대로다.
+- 후속(사용자 결정): 재작성·보고서 상한을 실행당 4로 올려 시간당 재작성 24건으로 유입 15건을 따라잡았다. 이슈 브리핑·변경 내용에도 `ISSUE_AI_RECENCY_WINDOW_SECONDS`(6시간, 최신 구성 기사 `body_fetched_at` 기준)를 적용해 아카이브 이슈 백로그 소진을 막았다.
+- 회귀 테스트: `test/scheduled-ai.test.ts` 3건(AI cron이 크롤·클러스터링·prune 없이 AI 단계만 실행, 기사 6시간 창 밖 제외, 이슈 창 밖 브리핑·변경 내용 제외). `test/summaries.test.ts`의 overage fixture는 실행 시각 기준으로 `body_fetched_at`을 맞췄다.
+- 검증: `npm run typecheck`, `npm test` 24 files / 221 tests, `git diff --check` 통과.
+
+### Blockers
+- None.
+
+### Notes
+- 실행당 외부 fetch: AI 전용 18건(요약·브리핑 8 + 재작성 8 + 변경 내용 2), 시간당 수집 44건(크롤 26 포함). 50 한도 안에서 여유는 수집 실행 기준 6건이다.
+- `.agents` DECISION/PROGRESS 보존 규칙(최신 10개, 오래된 항목 `archive/` 이동)은 이번 갱신에도 적용하지 않았다. 별도 정리 작업이 필요하다.
+
+### Next
+- 배포 후 다음 정각·10분 실행에서 `scheduled_run_summaries`의 `kind`와 요약/재작성 증가를 관측한다.
+
+## 2026-11-24 — v2 생각 기록 전용 수정 경로
+
+### Completed
+- v2 기록은 전체 `thought_v2` payload로 검증 후 수정하고, legacy payload는 400으로 거부해 v2 답변 JSON을 보존하도록 했다.
+- README 계약과 `activity.test.ts`에 v2 재수정, 잘못된 v2 payload 거부, legacy payload에 의한 데이터 유실 방지를 기록했다.
+
+### Blockers
+- None.
+
+### Notes
+- `npm run typecheck` 통과; `npx vitest run test/activity.test.ts` 1 file / 6 tests 통과; `git diff --check` 통과.
+- 원격 통합·migration·배포·briefing 재생성은 승인된 요청의 나머지 단계로 진행 전이다.
+
+### Next
+- 전체 테스트를 실행하고 fix-up을 Conventional Commit한 뒤 승인된 원격 단계로 이어간다.
+
+## 2026-11-24 — 내 생각 정리 adaptive v2 API
+
+### Completed
+- 브리핑 캐시에 `thought_start` 쟁점 질문과 4개 선택지를 추가하고, 이전 캐시는 `null`로 파싱한다.
+- 인증된 다음 질문·답변 초안 endpoint와 검증/fallback, 기존 월 예산 정산, E2E loopback mock을 추가했다.
+- migration `0026_thought_flow_v2.sql`과 호환 가능한 private thought payload 저장/조회 지원을 추가하고 README 계약을 작성했다.
+- prism-api `feat/thought-flow-v2`에 로컬 Conventional Commit을 만들었다. push, 배포, 원격 migration은 하지 않았다.
+
+### Blockers
+- None.
+
+### Notes
+- 최종 초안 프롬프트에는 사용자 답변만 전달하며 해요체 1–5문장·500자 제한을 검증한다. fallback은 답변 문자열을 이어 붙인다.
+- 확인: `npm run typecheck` 통과; `npm test` 23 files / 218 tests 통과; mock script syntax checks와 `git diff --check` 통과.
+- 계약 상세는 README의 `Private thought flow v2` 항목에 기록했다.
+
+### Next
+- 앱 팀은 README `Private thought flow v2` 계약을 구현에 사용한다. migration 적용과 Worker 배포는 별도 승인 후 수행한다.
 
 ## 2026-11-24 — Briefing 화면용 AI 필드 추가
 

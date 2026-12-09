@@ -1,13 +1,361 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-24
+updated: 2026-12-10
 ---
+
+## DEC-261210-demo-web-align-5c1e — 시연 웹 기준으로 API 계약을 맞춘다
+
+- **Date**: 2026-12-10
+- **Status**: Active. Supersedes the numbered-situation generation/validation of `DEC-261207-numbered-situation-96c6`, the 60-second opinion-map cooldown of `DEC-261207-opinion-map-regen-b71c`, the booth-draft/skip rules of `DEC-261206-booth-demo-gap-b046`, and the skeleton/"왜냐하면" draft path of `DEC-261202-feedback-round` where they conflict.
+
+### Context
+
+The user asked to align `prism-app` and `prism-api` with `Norangtongdal/prism-demo-web` (`f02aeac`) for the 2026-12-10 showcase. The resolved scope covers screens, flow, server AI rules/models and operator features; content data and the pipeline prototype are excluded. The demo web was authoritative for conflicting behaviour.
+
+### Decision
+
+- Nicknames are 2–12 code points. `GET /v1/nickname/check` answers availability with up to three free `name+3 digits` suggestions; a 409 on register/profile also carries suggestions. Seed-comment name reservation is not implemented because the demo seed comments are excluded content.
+- Anonymous registration accepts the four required consents (`terms`, `privacy`, `age14`, `comments`) and stores the accepted set plus `consentVersion` `2026-12-10-v1`. The field stays optional for old clients.
+- Drafts use the demo's five forms (`src/core/draft-forms.ts`). The app picks a random allowed form; `POST /v1/ai/thought-draft` resolves the requested form, returns `{draft, source, form, fallback}`, and falls back to the same form's template on AI failure. The old "저는 … 니다" validator is removed.
+- Thought records accept `{mode, answers, draft_initial, draft_final, draft_source, draft_form}`; `mode=skipped` is stored but hidden from activity. The existing `thought_v2` contract stays.
+- Comments are 500 characters; more than five by one user in a minute returns 429. `fromDraft`/`draftEdited` are stored.
+- Opinion maps follow the demo: 3–5 groups (4 by default), ≥3 comments each, 2–10 character neutral names, one claim sentence, 2–3 reasons, 0–3 genuinely shared intersections, leftovers folded into the largest group. `common_ground` is kept. A map regenerates only when the visible signature (id + edit time, including delete/hide) changes; a 120-second lock bounds duplicate runs and a run that finishes after another change reruns once. The previous result is passed as reference.
+- `POST /v1/events` stores bounded normal-app events (`step`, `action`, `value`, optional article) per user and resolved issue.
+- Operator APIs add `GET /admin/api/overview`, `POST /admin/api/issues/:id/regenerate-map`, and `GET /admin/api/export?table=participants|comments|thoughts|events|users`. Hide/unhide needs no explicit invalidation because the signature changes.
+- Per-task models: `OPENROUTER_DRAFT_MODEL=anthropic/claude-haiku-5.5` with haiku-4.5 fallback; `OPENROUTER_MAP_MODEL=anthropic/claude-sonnet-5.5` with haiku-5.5 → haiku-4.5 fallbacks. Other tasks keep `OPENROUTER_MODEL`. No new secret.
+- Migration `0034_demo_align.sql` (0033 belongs to the stashed team-briefing WIP).
+
+### Consequences
+
+- The response shapes are additive; old app builds keep working. Long comments above 500 characters are now rejected.
+- A map read may wait for one inline generation; callers that lose the lock serve the last finished map.
+- Booth mode keeps its own flow and endpoints (D1: booth unchanged).
+
+### Alternatives
+
+Keeping the old draft and map rules would leave generated text and grouping visibly different from the showcase. Applying the demo's async map-run table was rejected because the API has no `waitUntil` plumbing in the read path.
+
+## DEC-261209-team-briefing-authored-5d1e — 팀 이슈 브리핑은 수정해도 유지하고, 질문·영향·상황 정리·관련 기사는 관리자가 직접 정할 수 있다
+
+- **Date**: 2026-12-09
+- **Status**: Active. DEC-261126-team-issue-briefing-comments-8f2c의 (2)를 대체한다.
+
+### Context
+
+> aprism.bdev.io 에서 번경하면 오늘의 질문이나 impact가 사라지는 문제 해결좀
+
+[Fact] 관리 화면 저장(`PUT /admin/api/issues/{id}`)과 브리핑 재생성 버튼이 `team_issues.briefing_data`를 NULL로 비웠다. 다음 AI 실행까지는 질문·영향이 없는 결정적 폴백이 나갔고, 생성이 실패하면 계속 그 상태였다. 생성에 성공해도 `related: []`로 저장해 고정한 원문 기사와 썸네일이 사라졌다.
+사용자 답: (1) "이전 브리핑 유지 (추천)", (2) "관리 화면에서 직접 편집", (3) "요약·본문·출처 변경 시만 (추천)".
+
+### Decision
+
+- 저장과 재생성 버튼은 브리핑을 지우지 않는다. 요약·본문·출처 목록(URL·제목·제공자·순서)이 바뀌었을 때만 새 `briefing_stale_token`을 넣고 `team_issue` 백오프를 지운다. 제목·이미지·생각할 점·생각 정리 흐름만 바꾼 저장은 브리핑을 건드리지 않는다.
+- AI 단계는 브리핑이 없거나 표시가 붙은 게시 행을 고른다. 읽어 둔 토큰이 그대로일 때만 결과를 쓰고 토큰을 지운다. 생성 도중 다시 수정되면 결과를 버리고 다음 실행에서 새 내용으로 만든다. 실패하면 이전 브리핑이 그대로 나간다.
+- 관리자는 `authored_briefing`으로 question, impacts, facts(+fact_titles), related를 직접 정할 수 있다. null인 항목은 AI가 만든다. 값은 공개 응답의 캐시 규칙과 같은 규칙으로 저장할 때 검사하고, 어긋나면 `400 invalid_briefing`과 한국어 `detail`을 돌려준다. related는 이 이슈의 출처이거나 본문이 있는 같은 분야 공개 기사만 받는다.
+- 직접 정한 값은 `briefing_authored_json`에 따로 저장한다(관련 기사는 기사 스냅숏으로). AI 단계는 이 열을 쓰지 않는다. 공개 응답은 AI 브리핑(또는 폴백) 위에 이 값을 덮는다. 생각 정리 흐름(DEC-261202-authored-thought-flow)과 같은 방식이다.
+- 마이그레이션 `0033_team_briefing_authored.sql`이 두 열을 더한다. 운영 데이터 변경은 필요 없다.
+
+### Consequences
+
+- 수정 직후부터 새 브리핑이 생성될 때까지는 이전 질문·영향이 새 본문과 조금 어긋날 수 있다. [Risk]
+- 운영 10049–10051은 `briefing_authored_json`이 NULL이라 배포 뒤에도 똑같이 보인다. 다만 이 행들의 질문·영향·상황 정리·관련 기사는 사람이 넣은 값이라, 요약·본문·출처를 고친 뒤 재생성되면 AI 값으로 바뀌고 관련 기사는 비게 된다. 관리 화면의 "현재 브리핑 불러오기" 후 저장하거나, 승인을 받아 백필 SQL로 직접 편집 값으로 옮겨야 지켜진다. [Risk]
+- 배포 순서: 0033 원격 적용 → prism-api 배포 → prism-admin 배포. 적용 전 API 코드는 팀 브리핑 대상 선택에서 `team_briefing_unavailable`을 남기고 0건으로 동작한다.
+
+### Alternatives
+
+수정 즉시 NULL로 비우는 기존 방식은 질문·영향이 사라지는 구간과 영구 손실을 남겨 제외했다. 저장 요청 안에서 바로 재생성하는 방식은 저장 지연과 실패 처리 문제로 제외했다. 표시를 `briefing_data` JSON 안에 두는 방식은 직접 편집 값용 열이 어차피 필요해 열로 통일했다.
+
+
+## DEC-261207-numbered-situation-96c6 — 30초 상황 정리를 사건·범위·대응 순으로 나눈다
+
+- **Date**: 2026-12-07
+- **Status**: Superseded by DEC-261210-demo-web-align-5c1e
+
+### Context
+
+> 브리핑 30초 상황정리도,
+> 1
+> 2
+> 3
+> 이런 번호 매긴 정리로 바꿔줘
+
+사용자가 고른 항목은 “세 항목으로 새로 구성 (Recommended)”이다.
+
+> 1 무슨 일이 있었나, 2 어디까지 번졌나, 3 지금 어떤 대응 중인가로 나눠요. API의 생성 형식과 읽기 규칙, 앱(일반 브리핑과 부스)을 같이 바꿔요. 8187은 지금 있는 두 문장을 사실을 더하지 않고 세 항목으로 나눈 뒤 운영 D1에 넣어야 해요. 이 작업은 준비를 마친 뒤 따로 승인받을게요.
+
+### Decision
+
+새 브리핑은 출처가 뒷받침하는 사건, 확산 범위, 현재 대응을 한 문장씩 쓴다. 범위나 대응을 확인할 수 없으면 추측하지 않는다. 소제목은 항목마다 하나씩 받는다. 읽을 때는 저장된 두 항목도 그대로 내보내며 소제목 개수가 맞지 않으면 소제목만 뺀다.
+
+### Consequences
+
+기존 브리핑은 다시 생성하지 않는다. 8187은 11월 26일판의 첫 문장만 나누고 질문과 영향 카드는 그대로 둔다. API 배포 뒤 별도 승인을 받아 해당 행에만 적용하고, 그 뒤 앱을 배포한다.
+
+### Alternatives
+
+두 문단에 번호만 붙이는 대신, 사건과 확산 범위를 따로 읽을 수 있는 세 항목을 택했다.
+
+## DEC-261207-opinion-map-regen-b71c — 의견 지도는 댓글 추가·수정과 1분 간격으로 다시 만든다
+
+- **Date**: 2026-12-07
+- **Status**: Superseded by DEC-261210-demo-web-align-5c1e
+
+### Context
+
+[Fact] 사용자가 갱신 조건을 바꾸라고 했고, 문장은 이렇다. "갱신 조건을 바꾸자." "댓글 추가 / 수정되었을경우 + 마지막 갱신에서 1분 이상 지난경우"
+
+[Fact] 기존 규칙은 공개 댓글 수가 20% 또는 5개 이상 늘고 마지막 분석에서 1시간이 지났을 때만 다시 만들었다. 그래서 조금씩 붙는 댓글은 20%·5개에 못 미치면 한 시간이 지나도 반영되지 않았고, 수정만 된 댓글은 조건에 아예 없었다. 의견 지도는 `GET /v1/articles/:id/opinion-map`에서만 만들어지고 cron은 없다.
+
+### Decision
+
+- 캐시된 분석은 분석 입력(공개 댓글 최신 200개, 삭제·관리자 숨김 제외)에 마지막 성공 분석 이후 추가되거나 수정된 댓글이 있고, `now - analyzed_at >= 60`일 때만 다시 만든다. 20%·5개 임계값과 1시간 조건은 없앤다.
+- 추가는 현재 입력의 댓글 id가 저장된 분석의 id에 없는 경우다(검증이 모든 입력 id를 정확히 한 번씩 담으므로). 수정은 `edited_at >= analyzed_at`인 경우다. 저장된 결과를 읽을 수 없으면 바뀐 것으로 본다.
+- 분석 시각은 입력 스냅샷을 읽기 전에 잡는다. 분석이 도는 동안이나 저장 시각과 같은 초에 들어온 추가·수정도 다음 차례에 반영되므로 트리거를 잃지 않는다.
+- 판정은 순수 함수 `shouldRegenerate`(`src/core/opinion-map.ts`)가 맡고, 간격 상수는 `MIN_REGENERATION_INTERVAL_SECONDS = 60`으로 `MIN_PUBLIC_COMMENTS` 옆에 둔다. I/O는 기존처럼 어댑터 `opinionMap`에 둔다.
+- 삭제, 관리자 숨김, 차단은 갱신 조건이 아니다. 15개 미만 `insufficient`, 48,000바이트 건너뛰기, 단일 예약·원장, 초안 검증, 읽기 시점 그룹 표시는 그대로 둔다.
+- 스키마는 바꾸지 않는다. `edited_at`은 migration `0012`에 이미 있고, 분석 대상 id는 저장된 결과 안에 있다. `public_comment_count`도 계속 기록한다.
+
+### Consequences
+
+- 댓글 한 건만 붙어도 1분 뒤에 다시 만들 수 있어 AI 호출과 비용이 늘어난다. 월 상한(`SUMMARY_MONTHLY_CAP_MICROS`)은 의도적으로 비워 두었으므로 비용을 막아 주는 상한이 없다.
+- 모든 AI 작업이 공유하는 단일 예약(`reserved_micros=0`, 120초 리스)에 줄이 늘어난다. 의견 지도 요청이 몰리면 요약·브리핑 대기가 길어질 수 있다.
+- 삭제는 갱신을 부르지 않는다. 댓글이 지워진 이슈는 다음 추가·수정이 있을 때까지 예전 분석을 쓴다. 읽기 시점 그룹 규칙은 3개 이상인 `기타` 아닌 그룹이 2개 이상 남아야 하고, 어느 그룹에도 없는 댓글이 있으면 `기타` 그룹과 3개 이상이 필요하다. 삭제나 관리자 숨김으로 그룹이 3개 밑으로 내려가거나 `기타`에 1~2개만 남으면 다음 갱신 전까지 응답이 `unavailable`이 된다.
+- 공개 댓글이 200개를 넘는 이슈에서는 삭제로 최신 200개 창에 오래된 댓글이 다시 들어온다. 분석할 때 숨겨져 있던 댓글도 숨김을 풀면 다시 보인다. 두 댓글의 id는 저장된 분석에 없으므로 '추가'로 세어져 60초 뒤 갱신을 부른다.
+- 실패한 시도는 1분 타이머를 되돌리지 않는다. `analyzed_at`이 그대로여서 추가나 수정이 대기 중이면 의견 지도 GET마다 AI 호출을 다시 시도하고, backoff는 없다. 부스 앱은 지도가 `ready`가 아니거나 내 댓글이 아직 반영되지 않았으면 3초마다 다시 조회한다(`prism-app` `src/booth/issue.rs:424-439`). 시도는 공유 예약이 비어 있을 때만 실제로 나가고 한 번에 하나만 돈다.
+
+### Alternatives
+
+- 성장률·5개 임계값 유지: 사용자가 고른 조건이 아니다. 작은 변화를 계속 놓친다.
+- 1시간 간격 유지: 사용자가 1분으로 바꾸라고 했다.
+- 댓글 쓰기 경로에서 즉시 재생성: 요청 경로에 AI 호출을 붙이고, 사용자가 정한 "1분 이상" 조건과 어긋난다.
+- 새 열이나 별도 트리거 표: migration이 필요하고 이번 범위를 넘는다.
+
+## DEC-261206-booth-demo-gap-b046 — 부스 시연 초안과 브리핑 생성 규칙
+
+- **Date**: 2026-12-06
+- **Status**: Superseded by DEC-261210-demo-web-align-5c1e (draft/skip clauses)
+
+### Context
+답만 받던 초안 생성기는 부스에서 어떤 질문을 보여 줬는지 알 수 없었다. 기존 브리핑에는 사실 제목과 관련 기사 선정 이유가 없다.
+
+### Decision
+부스 초안은 이슈 제목과 질문·답을 받아 답마다 한 문장씩, ‘저는’으로 시작하는 습니다체 2~3문장(220자 이내)으로 다듬는다. 시연 예시 두 개는 말투만 참고한다. 초안의 temperature만 0.3으로 올린다. 의견 지도는 핵심 주장을 ‘~는 의견이에요’처럼 60자 이내, 이유는 해요체 40자 이내로 요청한다. 새 브리핑에는 각 사실의 제목과 관련 기사별 이유를 요청한다.
+
+### Consequences
+답만 보내는 기존 앱도 계속 지원한다. 기존 브리핑은 다시 생성하지 않는다. 의견 지도 검증과 공통점·교차점 구조는 유지한다.
+
+### Alternatives
+모델 교체와 건너뛰기 전용 저장소는 채택하지 않았다. 건너뛰기는 행동 이벤트로만 기록한다.
+
+## DEC-261206-yearly-crawl-team-only-426d — 크롤링은 연 1회로 미루고 시연용 공개 목록은 팀 이슈만 보여 준다
+
+- **Date**: 2026-12-06
+- **Status**: Active
+
+### Context
+
+[Fact] 사용자가 뉴스 기사 크롤링을 당분간 멈추라고 요청했고, 멈추는 방법으로 "크롤 주기를 1년에 한 번으로"를 골랐다. 운영 크롤링은 Cloudflare Worker `prism-api`의 cron `0 * * * *`에서만 돈다. 같은 실행에 본문 보존 기간 prune, 세션 prune, 클러스터링, AI 단계가 묶여 있어 함께 연 1회가 된다는 점도 받아들였다.
+
+[Fact] 시연에서는 aprism.bdev.io에서 작성한 팀 기사만 보이면 된다. 상세 화면은 기존 링크와 QR 코드로 계속 열려야 하고, prism-admin의 수집 이슈 화면도 그대로 동작해야 한다.
+
+### Decision
+
+- 수집 cron을 `0 0 6 12 *`(UTC, 다음 실행 2027-12-06)로 바꾼다. AI 전용 cron `10-50/10 * * * *`은 그대로 둔다. 게시 팀 이슈는 6시간 창에서 예외라 팀 브리핑은 계속 생성된다.
+- `PUBLIC_TEAM_ONLY`(비밀 아님, `wrangler.jsonc` vars) 값이 `"1"`이면 공개 탐색 목록만 팀 콘텐츠로 좁힌다. 대상은 `/v1/home`, `/v1/issues`, `/v1/articles` 목록, `/v1/articles/{id}/perspectives`다. 게시된 팀 이슈와 그 출처 기사만 남기고 offset 페이지는 보이는 목록 기준으로 계산한다.
+- `/v1/issues/{id}`, `/v1/articles/{id}` 상세, `/v1/me/*` 기록, `/admin/api/*`는 바꾸지 않는다. 그래서 예전 링크·QR 코드와 수집 이슈 검수는 그대로 동작한다.
+- 값이 없거나 `"1"`이 아니면 기존 크롤 포함 피드로 돌아간다. 되돌릴 때는 var를 지우고 다시 배포한다.
+
+### Consequences
+
+- 크롤링·클러스터링·prune이 1년에 한 번만 돌아 새 기사와 새 크롤 이슈는 생기지 않는다. 기존 데이터는 그대로 남는다.
+- 팀 전용 모드에서는 홈의 새 이슈 배지도 팀 이슈만 센다.
+- Vitest는 `wrangler.jsonc` vars를 읽으므로 `vitest.config.ts`에서 `PUBLIC_TEAM_ONLY`를 빈 값으로 덮어 기존 테스트의 크롤 포함 계약을 유지한다. 팀 전용 테스트는 요청마다 `"1"`을 넣는다.
+- 미커밋 `LATEST_APP_VERSION` 0.4.0 변경은 별도 `chore` 커밋으로 먼저 넣어, 뒤의 배포가 0.3.11로 되돌아가지 않게 했다.
+- 배포와 cron 변경 반영은 사용자 승인 뒤에 한다.
+
+### Alternatives
+
+- 크롤러 코드 제거: 되돌리기 어렵고 요청 범위를 넘는다.
+- cron을 빈 배열로 비활성화: AI 단계와 prune까지 함께 멈춘다. 사용자가 고른 "1년에 한 번"과 다르다.
+- 상세 라우트까지 팀 콘텐츠로 제한: 기존 링크와 QR 코드가 깨진다. 사용자가 "목록에서만 숨김"을 골랐다.
+
+## DEC-261202-feedback-round — 부스 피드백 반영: 분야 축소, 작성 흐름, 자기 언어 초안, 공통 동의점
+
+- **Date**: 2026-12-02
+- **Status**: Superseded by DEC-261210-demo-web-align-5c1e where the skeleton/"왜냐하면" draft path conflicts
+
+### Context
+
+[Fact] 사용자가 부스 피드백 정리본을 수정 요청으로 전달했고, 범위로 "1 문구·디자인, 2 질문 품질, 3 자기 언어 초안, 5 의견 지도 공통점"을 골랐다. 분야는 "교육, 사회, 과학·기술만 노출하고 api에서 수집하는 것도 그렇게"로 정했다. 2·3번은 "일반 앱만" 적용한다.
+
+### Decision
+
+- **DEC-261202-active-categories**: `ACTIVE_CATEGORIES = 사회, 과학·기술, 교육`.
+  - 크롤러는 Daum `/society`, `/tech`만 수집하고, 교육은 미매핑으로 남긴다.
+  - `/v1/categories`와 홈 피드는 활성 분야만 보여 준다. 전체 8분야는 저장된 행 검증용으로만 유지한다.
+- **DEC-261202-authored-thought-flow**: 팀 이슈에 선택 항목 `thought_flow`를 둔다(migration `0030_team_thought_flow.sql`).
+  - 흐름이 있으면 `briefing.thought_start`를 그 1단계로 바꾸고, `/v1/ai/thought-next`가 AI 없이 응답한다(`source: "authored"`).
+  - 흐름이 없으면 AI가 만든다. 이때 부스 A~E 예시를 지시문에 넣고 품질 규칙을 적용한다. 질문은 60자 이내이고 `까요?/나요?/가요?`로 끝나야 하며, 유도어·예약 칩·키워드 겹침·이전 선택 반복을 금지한다. 규칙에 걸리면 1회 재생성하고, 또 실패하면 기본 질문을 쓴다.
+  - 기본 3단계 질문은 2단계 기본값과 겹치지 않게 바꿨다.
+- **DEC-261202-own-words-draft**: `POST /v1/ai/thought-why`는 질문 1개와 힌트 단어 3개를 돌려준다. 힌트는 문장이 아니어야 한다.
+  - `POST /v1/ai/thought-polish`는 맞춤법과 연결만 고친다. 사용자 단어가 70% 이상 남지 않거나 길이가 늘면 원문을 돌려준다(`changed: false`).
+- **DEC-261202-common-ground**: 의견 지도 분석에 `common_ground`(최대 2개)를 추가한다.
+  - 근거 댓글 id가 실제로 있고 두 묶음 이상에 걸칠 때만 남긴다. 응답에서는 지금 보이는 댓글 기준으로 근거 수와 묶음 수를 다시 센다.
+
+### Consequences
+
+- 원격 적용에는 migration 0030 적용과 Worker 배포가 필요하며, 각각 별도 승인 대상이다.
+- 이미 저장된 의견 지도 분석에는 공통 동의점이 없다. 댓글이 늘어 다시 분석될 때 생긴다.
+- 정치·경제·국제·문화 이슈는 홈에서 사라지지만 상세 링크로는 계속 열 수 있다.
+
+### Alternatives
+
+- 질문 흐름을 관리자 폼의 중첩 필드로 받는 안은 범위가 커서 보류했다. 이번에는 JSON 편집기, 예시 불러오기, 실시간 검증으로 대신했다.
+
+## DEC-261202-booth-mode — 부스 모드는 설문 저장과 행동 기록만 새 라우트로 받는다
+
+- **Date**: 2026-12-02
+- **Status**: Active
+
+### Context
+
+[Fact] 사용자가 배포된 부스 데모(`prism-booth.prism-beta.workers.dev`)를 prism-app의 부스 모드로 옮기기로 했다. 사용자 결정: "계약 형태를 맞출 필요는 없고", 설문·선물 저장은 "prism-api에 새 엔드포인트", 이후 "선물/이벤트는 구현 X / 이벤트: 로깅만".
+
+### Decision
+
+- 부스 데모의 `/api/*` 계약은 따르지 않는다. 닉네임·익명 세션·이슈·댓글·의견 지도·v2 생각 기록은 기존 라우트를 그대로 쓴다.
+- 새 라우트는 `GET /v1/booth/{issueId}/me`, `POST /v1/booth/{issueId}/survey`, `POST /v1/booth/{issueId}/events`뿐이다. 설문 문항 문구는 앱이 가지고, 서버는 키·값 형태와 길이만 제한한다.
+- 선물 지급 라우트·테이블은 만들지 않는다. 행동 이벤트는 기록(INSERT)만 하고 공개 API로 읽지 않는다.
+- Migration `0029_booth_mode.sql`은 로컬 D1에서만 검증했다. 원격 적용과 Worker 배포는 별도 승인 대상이다.
+
+### Consequences
+
+설문 응답과 이벤트는 사용자·이슈별 비공개 연구 데이터다. 보관 기간과 파기 절차는 부스 동의 문구의 빈칸처럼 아직 정해지지 않았다(Gap).
+
+### Alternatives
+
+부스 데모 API를 그대로 옮기는 안은 사용자가 계약을 맞출 필요가 없다고 해 제외했다. 선물 1회 지급 라우트는 처음 구현했다가 사용자 결정으로 제거했다.
+
+## DEC-261128-remove-applies-to-1896 — 이슈 브리핑에서 적용 대상 문장을 제거한다
+
+- **Date**: 2026-11-28
+- **Status**: Active
+
+### Context
+
+[Fact] 사용자가 브리핑의 `applies_to` 생성·조회·UI를 제거하기로 결정했다. 기존 `briefing_data` 캐시는 원격 데이터 변경 없이 호환해야 한다.
+
+### Decision
+
+생성 스키마와 검증, 캐시 쓰기, 공개 응답에서 `applies_to`를 제거한다. 과거 캐시에 해당 키가 있어도 읽기를 거부하지 않고 출력에서는 제외한다. 영향 필드와 다른 브리핑 필드는 유지한다.
+
+### Consequences
+
+기존 D1 행은 수정하지 않아도 되고 새 API 응답에는 해당 키가 포함되지 않는다.
+
+### Alternatives
+
+해당 없음.
+
+
+## DEC-261126-team-issue-briefing-comments-8f2c — 팀 이슈도 AI 브리핑을 생성하고 댓글을 받는다 (DEC-261123 개정)
+
+- **Date**: 2026-11-26
+- **Status**: Active. Amends DEC-261123-admin-team-issues-c159. (2)의 무효화 규칙은 DEC-261209-team-briefing-authored-5d1e로 대체됨.
+
+### Context
+[Fact] DEC-261123은 팀 이슈를 `team_issues`/`team_issue_sources`에 분리 저장하고 공개 응답에는 결정적 브리핑(body/thought_chips)만 투영했다. 요약기는 `issue_generation_issues`/`archived_issues`의 `briefing_data IS NULL`만 스캔해 팀 이슈는 AI 브리핑 대상이 아니었다(`src/adapters/summaries.ts:124,131`).
+[Fact] 사용자 요구 원문: "한도를 200 으로 올리고, 댓글을 달수있도록 해야함 / 2. 팀 이슈에도 AI 브리핑을 생성하도록 기능을 추가해야함". 이번 라운드에서 한도 변경은 별도 확인으로 분리되었고, 사용자는 2026-11-26에 "지금처럼 무제한 유지"로 재확인했다(DEC-261119-no-monthly-cap-7d3b).
+[Fact] 공개 팀 이슈 8187(사회, 8개 출처, 본문 1,709자)이 운영에 존재한다. `GET /v1/issues/8187/comments`는 200 `{"items":[]}`를 반환했고, `isPublicIssue`는 게시된 `team_issues`를 포함한다(`src/adapters/issues.ts:232-240`).
+
+### Decision
+(1) 게시된 팀 이슈는 크롤러 이슈와 같은 AI 브리핑 경로를 재사용한다: 동일 프롬프트/스키마, 로컬 검증, OpenRouter 어댑터, UTC 월 예약 원장, `summary_backoff`(kind `team_issue`). 프롬프트 입력은 관리자가 쓴 summary·body와 출처 기사 제목/제공자이며, `source_ref`는 팀 이슈 출처의 `article_id`다. 실행당 최대 2건, 게시된 이슈만 대상으로 한다. (2) 생성 결과는 `team_issues.briefing_data`/`briefing_model`에 저장하고, `PUT /admin/api/issues/{id}`가 내용을 교체하면 두 컬럼을 비워 다음 실행에서 재생성한다. `POST /admin/api/issues/{id}/regenerate-briefing`도 같은 초기화를 제공한다. (3) 공개 투영은 현재 출처 `article_id` 집합과 빈 related 후보 집합에 대해 캐시가 검증될 때만 AI 브리핑을 쓰고, 아니면 기존 결정적 브리핑으로 폴백한다. `summary`, `body`, `thought_chips`, `kind:"team"`, `ai_generated:false`는 그대로 둔다. (4) 팀 이슈 댓글은 기존 라우트를 그대로 쓴다: `GET`/`POST /v1/issues/{id}/comments`와 `/v1/articles/{article_id}/comments`. 초안 팀 이슈는 404다. (5) 팀 브리핑은 DEC-261126의 6시간 신규 창에서 예외로 둔다. 관리자 생성 이슈는 수가 적고 실행당 2건 상한·백오프로 소진 속도가 제한되며, 6시간 창의 목적은 크롤 아카이브 백로그 소진 방지이기 때문이다.
+
+### Consequences
+[Fact] 마이그레이션 `0027_team_issue_briefing.sql`이 `team_issues`에 `briefing_data`, `briefing_model`을 추가한다. 적용 전에는 스케줄 단계가 `team_briefing_unavailable` 로그를 남기고 대상 0건으로 동작한다. [Risk] 실행당 외부 fetch가 AI 전용 18→20, 시간당 수집 44→46으로 늘어 50 한도 여유가 4로 줄었다. [Risk] 팀 이슈 캐시는 출처 기사 본문을 쓰지 않으므로(관리자 summary·body·출처 제목만) 크롤러 브리핑보다 근거가 얕을 수 있다. [Risk] 앱은 팀 이슈를 별도 kind로 구분하지 않고 기존 댓글 화면을 쓰므로, 앱이 기사 경로(`/v1/articles/{id}/comments`)로 댓글을 쓰면 `issueIdForArticle`의 첫 매칭 규칙상 같은 기사를 공유하는 크롤 이슈로 귀속될 수 있다. 운영 8187의 출처는 공개 크롤 이슈와 겹치지 않아 현재는 팀 이슈로 해석된다. 앱 수정은 이 저장소 범위 밖이다.
+
+### Alternatives
+별도 AI 스택(전용 프롬프트·전용 원장)은 중복과 비용 추적 분리를 만들어 제외했다. 팀 이슈를 크롤 generation 테이블로 옮기는 방안은 DEC-261123의 분리 결정을 뒤집고 크론 교체/보관 의미를 깨뜨려 제외했다. 댓글을 새 라우트로 분리하는 방안은 기존 `GET`/`POST /v1/issues/{id}/comments`가 이미 팀 이슈를 해석하므로 제외했다.
+
+## DEC-261126-ai-scope-caps-27e4 — AI cron 후속: 재작성 상한 4/4, 이슈 단위 신규 제한, 승인된 배포
+
+- **Date**: 2026-11-26
+- **Status**: Active
+
+### Context
+[Fact] `42d35b0` 검토에서 두 가지가 남았다. 재작성은 시간당 12건(2건 × 6회)으로 유입 15건에 못 미쳐 커버리지가 약 80%였고, 이슈 브리핑·변경 내용은 창 제한 대상이 아니라 AI cron이 아카이브 백로그를 6배 속도로 소진했다.
+[Fact] 사용자는 재작성 상한을 "4건으로 올리기", 이슈는 "최근 이슈로 제한", 진행 범위는 "push + develop 통합 + 배포"로 선택했다.
+
+### Decision
+(1) `MAX_REWRITES_PER_RUN`을 4로 올리고, 재작성은 저장된 보고서를 먼저 요구하므로 `MAX_REPORTS_PER_RUN`도 4로 올린다(시간당 보고서·재작성 각 24건 > 유입 15건). 실행당 외부 fetch는 AI 전용 18건, 시간당 수집 44건(크롤 26 + 요약·브리핑 8 + 재작성 8 + 변경 내용 2)으로 50 한도 안이다. (2) 이슈 단위 AI 단계(브리핑·변경 내용)에도 `ISSUE_AI_RECENCY_WINDOW_SECONDS`(6시간) 창을 적용해 "신규" 규칙을 이슈까지 확장한다. 기준은 이슈 최신 구성 기사의 `body_fetched_at`이며, `issue_generation_issues.updated_at`은 시간당 재구축마다 다시 쓰여 무변경 재구축도 최신처럼 보이므로 쓰지 않는다. (3) 승인 범위(피처 브랜치 push, develop ff 통합·재검증·push, `npx wrangler deploy`)만 실행하고, 원격 D1 쓰기·마이그레이션·시크릿 변경은 하지 않는다.
+
+### Consequences
+시간당 재작성 24건으로 커버리지가 유입을 따라잡는다. 시간당 수집 실행의 여유는 50 중 6건으로 줄어, 추가 AI 호출을 넣으려면 다른 단계를 줄여야 한다. 6시간 창 밖의 아카이브 이슈는 브리핑·변경 내용을 생성하지 않는다. 배포 후 `scheduled_run_summaries`에서 `kind:"ai"` 행과 요약·재작성 증가를 관측해야 한다.
+
+### Alternatives
+재작성만 4로 올리고 보고서를 2로 두면 보고서 단계가 병목(12건/시간)이 되어 효과가 없어 기각했다. 이슈 `updated_at` 기준 창은 무변경 재구축까지 최신으로 판정해 백로그를 계속 소진하므로 기각했다.
+
+## DEC-261126-ai-only-cron-0d3d — AI 전용 cron과 6시간 수집 창으로 신규 기사만 AI 처리한다
+
+- **Date**: 2026-11-26
+- **Status**: Active
+
+### Context
+[Fact] 운영 D1 관측(2026-11-26): 시간당 cron은 기사 약 15건을 저장하지만 실행당 AI 상한이 요약 4·보고서 2·재작성 2라 요약은 약 27%, 재작성은 약 13%만 생성됐다. 대상 선택이 최신순이라 누락된 기사는 이후 실행에서도 선택되지 않은 채 앱에 노출됐다.
+[Fact] 사용자는 "AI 전용 cron 추가"와 "신규 기사만 처리"(기존 약 1,400건 백로그 백필 없음)를 선택했다. 배포와 원격 D1 변경은 이 작업 범위가 아니다.
+
+### Decision
+(1) `0 * * * *` 시간당 실행은 수집·클러스터링·AI 단계를 그대로 유지하고, AI 단계만 실행하는 `10-50/10 * * * *` cron을 추가한다. 분을 10~50으로 둔 이유는 `reserveSummaryBudget`이 월 행당 하나의 활성 예약만 허용하므로 정각 동시 실행이 모든 단계에서 `budget_cap`으로 끝나기 때문이다. (2) AI 전용 실행 지표는 기존 `scheduled_run` 형태를 유지하고 `kind:"ai"`를 추가한다(시간당 실행은 `kind:"ingest"`). 관리자 대시보드의 `last_scheduled_run`은 ingest 행만 읽어 기존 계약을 보존한다. (3) 기사 단위 AI 대상(기사 요약·재작성 보고서·재작성)은 `body_fetched_at` 6시간 창(`ARTICLE_AI_RECENCY_WINDOW_SECONDS`) 안으로 제한한다. 6시간은 시간당 유입 15건 기준 약 90건이며, 추가 실행 처리량(요약 24/시간·보고서 12/시간·재작성 12/시간)이 유입을 넘어도 기존 백로그로 번지지 않는 범위다. (4) 실행당 상한과 예산 원장 의미는 바꾸지 않는다.
+
+### Consequences
+AI 전용 실행 1회는 외부 fetch 14건(요약·브리핑 8 + 재작성 4 + 변경 내용 2)으로, 문서화된 시간당 실행 38건보다 작다. 시간당 AI 호출은 요약 24·보고서 12·재작성 12가 되고 비용은 처리량에 비례해 늘어난다. 6시간 창 밖의 기존 백로그는 계속 AI 산출물 없이 남는다. 창이 6시간이므로 백오프 쿨다운(24시간) 이후 재시도는 기사 단위 단계에서 사실상 발생하지 않는다. AI 전용 실행이 10분을 넘겨 다음 실행과 겹치면 후행 실행의 예약이 실패해 그 대상은 해당 실행에서 건너뛰고, 대상이 창 안에 남아 있으면 다음 실행이 다시 선택한다.
+
+### Alternatives
+시간당 실행의 상한만 올리는 방법은 한 invocation의 subrequest 예산(50)을 함께 키워야 해 기각했다. 정각을 포함한 10분 주기(`*/10`)는 시간당 수집 실행과 예약이 충돌해 기각했다.
+
+## DEC-261124-thought-v2-edit-a1b3 — v2 생각 기록은 전용 payload로만 수정한다
+
+- **Date**: 2026-11-24
+- **Status**: Active
+
+### Context
+[Fact] prism-app은 저장된 생각 기록에 레거시 활동 편집기를 사용하면 v2 전체 답변 데이터가 지워지는 문제를 확인했다.
+[Fact] 사용자는 "v2 전용 편집기로 대체"를 선택했고, v1 기록은 기존 편집 동작을 유지하기로 했다.
+
+### Decision
+v2 기록의 편집은 create와 동일한 전체 `thought_v2` payload를 받아 기존 validator로 검증한 뒤 교체한다. v2 기록에 레거시 편집 payload가 오면 400으로 거부해 데이터 유실이나 body/JSON 불일치를 막는다. v1 기록은 기존 업데이트 경로를 계속 사용한다.
+
+### Consequences
+앱의 v2 편집기는 `PATCH /v1/me/thoughts/{id}`에 `issue_id`와 전체 `thought_v2:{answers,draft}`를 보내야 한다. 레거시 앱은 v1 기록에 한해 기존처럼 편집할 수 있다.
+
+### Alternatives
+레거시 update가 v2 JSON을 그대로 두고 `body`만 바꾸면 편집 초안과 저장된 v2 draft가 달라진다. v2 JSON을 비우는 현재 경로는 답변 데이터가 손실되므로 v2 기록에서는 거부한다.
+
+## DEC-261124-thought-flow-v2-084b — 생각 정리 v2는 프리컴퓨트 시작점과 답변 기반 AI 후속 단계를 사용한다
+
+- **Date**: 2026-11-24
+- **Status**: Active
+
+### Context
+[Fact] Figma의 생각 정리 화면은 브리핑 직후 쟁점 선택, 답변 기반 후속 질문 2단계, 답변만으로 만든 편집 가능한 초안으로 이어진다.
+[Fact] 사용자는 1단계 질문·선택지를 브리핑 생성 시 미리 만들고 2·3단계는 실시간 생성하기로 했다. 초안은 사용자 답변만 사용하며, 실패 시 답변을 이어 붙인 초안을 제공한다.
+[Fact] 기존 앱은 `/v1/me/thoughts`의 레거시 q1/q2/q3 필드를 사용하며, 구버전 앱 호환이 필요하다.
+
+### Decision
+브리핑에 `thought_start`를 추가하고 과거 캐시는 이 필드를 `null`로 읽는다. 인증된 `/v1/ai/thought-next`와 `/v1/ai/thought-draft`를 제공하며 기존 월 예산 원장과 OpenRouter 오류 정산·검증 패턴을 재사용한다. AI 실패는 결정적 로컬 fallback으로 처리한다. 전체 답변과 편집 초안은 migration `0026_thought_flow_v2.sql`의 private `thought_v2_json`에 저장하고 기존 thoughts payload/응답 필드는 유지한다.
+
+### Consequences
+새 앱은 단계마다 AI 호출이 가능하고, 1회 완주 시 step 2·3 질문과 최종 초안 요청이 발생한다. 각 요청은 기존 월별 예산으로 제한하고 요청별 비용 상한은 $0.04로 둔다. prism-app UI와 원격 migration/deploy는 이 작업에 포함하지 않는다.
+
+### Alternatives
+모든 답변을 기존 q1/q2/q3에 재해석하면 단계별 키워드·단서 및 전체 편집 초안을 보존할 수 없어 JSON 컬럼을 추가했다. 전체 흐름을 실시간 생성하면 1단계 대기와 반복 비용이 늘어나므로 첫 단계만 briefing 생성 시 준비한다.
 
 ## DEC-261124-briefing-screen-fields-6b2a — 브리핑 화면용 구조 필드를 기존 계약에 추가한다
 
 - **Date**: 2026-11-24
 - **Status**: Active
+- 신규 `facts` 개수만 Superseded by DEC-261207-numbered-situation-96c6.
 
 ### Context
 [Fact] 브리핑 화면 시안은 오늘의 질문, 사실 2개, 상황별 영향 카드, 20대 대한민국 국민 기준 적용 설명을 요구한다.
@@ -67,7 +415,7 @@ Migration `0025_nickname_claims.sql`은 기존 duplicate nickname 데이터를 u
 ## DEC-261123-admin-team-issues-c159 — 관리자 API와 영구 팀 이슈 저장소를 분리한다
 
 - **Date**: 2026-11-23
-- **Status**: Active
+- **Status**: Active. Amended by DEC-261126-team-issue-briefing-comments-8f2c (team issues now receive AI briefings and public comments).
 
 ### Context
 [Fact] 크롤 이슈는 시간 세대 교체와 archive 생명주기를 따르며, 댓글 공개 목록과 Opinion Map은 별도 조회 경로를 사용한다. 별도 관리 UI는 `prism-admin` Worker(`aprism.bdev.io`)에서 만들며 Service Binding으로 API를 호출하기로 했다.
@@ -113,6 +461,7 @@ robots 제한을 계속 준수해 크롤을 중지하는 방안은 보고된 연
 
 ### Decision
 사용자 답변 원문(2026-11-19): "ㄱㅊ 그대로놔둬". `SUMMARY_MONTHLY_CAP_MICROS`는 미설정으로 둔다. 운영 환경은 변경하지 않는다.
+[Fact] 2026-11-26 사용자가 무제한 유지 여부를 다시 확인했고, 답변 원문은 "지금처럼 무제한 유지"다. 상한 변경은 하지 않는다.
 
 ### [Risk]
 - [Risk] 상한이 없으므로 요약·기사 재작성·변경 내용·이슈 브리핑의 월 비용이 제한되지 않는다. 11월 누적은 이미 $118.59로 $20 목표를 넘었다. 비용 상승은 사용자가 수용했다.

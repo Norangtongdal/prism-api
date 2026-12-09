@@ -1,5 +1,9 @@
 import type { Article, Category, HomeFeed, HomeIssue } from "../types";
+import { ACTIVE_CATEGORIES, isActiveCategory } from "../types";
 import { listTeamIssues } from "./admin";
+
+// Constant list (no user input), inlined into the feed SQL.
+const ACTIVE_SQL = ACTIVE_CATEGORIES.map(category => `'${category}'`).join(",");
 
 const HOME_PAGE_SIZE = 20;
 
@@ -37,6 +41,7 @@ export async function homeFeed(
   offset: number,
   snapshotAt: number,
   personalized: boolean,
+  teamOnly = false,
 ): Promise<HomeFeed> {
   const [cursor, interests] = await Promise.all([
     userId === null
@@ -54,18 +59,20 @@ export async function homeFeed(
   // ordering and the interest reason. `추천순`/`최신순` themselves are untouched:
   // with personalization off, 추천순 falls back to the plain recency order.
   const personalizedSort = sort === "recommended" && personalized;
+  // Team-only demo mode pages the team issues directly; the crawl-inclusive
+  // feed keeps loading them on the first page only, as before.
   const [count, teamIssues, pins] = await Promise.all([
-    countNewIssues(db, lastHomeViewAt),
-    offset === 0 ? listTeamIssues(db) : Promise.resolve([]),
+    countNewIssues(db, lastHomeViewAt, teamOnly),
+    teamOnly || offset === 0 ? listTeamIssues(db) : Promise.resolve([]),
     db.prepare("SELECT issue_id,pinned_position FROM issue_admin_state WHERE pinned_position IS NOT NULL")
       .all<{ issue_id: number; pinned_position: number }>(),
   ]);
-  const rows = await fetchHomePage(db, userId, category, personalizedSort, offset);
+  const rows = teamOnly ? [] : await fetchHomePage(db, userId, category, personalizedSort, offset);
   // The reason depends on the personalization setting, not on the sort: `최신순`
   // still labels an interest-matched issue, but opting out removes the reason.
   const issues = groupHomeRows(rows, matchedInterests, personalized);
   for (const team of teamIssues) {
-    if (category && team.category !== category) continue;
+    if ((category && team.category !== category) || !isActiveCategory(team.category)) continue;
     const commentCount = await db.prepare("SELECT COUNT(*) AS count FROM comments WHERE issue_id=? AND deleted_at IS NULL AND admin_hidden_at IS NULL")
       .bind(team.id).first<CountRow>();
     issues.push({
@@ -86,6 +93,16 @@ export async function homeFeed(
     || (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0)
     || (personalizedSort ? Number(b.recommendation_interest !== null) - Number(a.recommendation_interest !== null) : 0)
     || b.updated_at - a.updated_at || b.id - a.id);
+  if (teamOnly) {
+    return {
+      items: issues.slice(offset, offset + HOME_PAGE_SIZE),
+      new_issue_count: count,
+      last_home_view_at: lastHomeViewAt,
+      snapshot_at: snapshotAt,
+      interests: matchedInterests,
+      has_more: issues.length > offset + HOME_PAGE_SIZE,
+    };
+  }
   const hasMore = issues.length > HOME_PAGE_SIZE;
   return {
     items: issues.slice(0, HOME_PAGE_SIZE),
@@ -97,19 +114,25 @@ export async function homeFeed(
   };
 }
 
-export async function countNewIssues(db: D1Database, since: number | null): Promise<number> {
+export async function countNewIssues(db: D1Database, since: number | null, teamOnly = false): Promise<number> {
   if (since === null) return 0;
+  if (teamOnly) {
+    const teamRow = await db.prepare(`SELECT COUNT(*) AS count FROM team_issues team
+      WHERE team.status='published' AND team.category IN (${ACTIVE_SQL}) AND team.updated_at>?`)
+      .bind(since).first<CountRow>();
+    return teamRow?.count ?? 0;
+  }
   const row = await db.prepare(`SELECT COUNT(*) AS count FROM (
     SELECT issue.updated_at FROM issue_generation_state state
       JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
       LEFT JOIN issue_admin_state hidden ON hidden.issue_id=issue.issue_id
-      WHERE state.singleton=1 AND hidden.hidden_at IS NULL
+      WHERE state.singleton=1 AND hidden.hidden_at IS NULL AND issue.category IN (${ACTIVE_SQL})
     UNION ALL
     SELECT a.updated_at FROM archived_issues a LEFT JOIN issue_admin_state hidden ON hidden.issue_id=a.issue_id
-      WHERE hidden.hidden_at IS NULL AND NOT EXISTS(SELECT 1 FROM issue_generation_state s
+      WHERE hidden.hidden_at IS NULL AND a.category IN (${ACTIVE_SQL}) AND NOT EXISTS(SELECT 1 FROM issue_generation_state s
       JOIN issue_generation_issues c ON c.generation_id=s.generation_id WHERE s.singleton=1 AND c.issue_id=a.issue_id)
     UNION ALL
-    SELECT team.updated_at FROM team_issues team WHERE team.status='published'
+    SELECT team.updated_at FROM team_issues team WHERE team.status='published' AND team.category IN (${ACTIVE_SQL})
   ) pool WHERE pool.updated_at>?`).bind(since).first<CountRow>();
   return row?.count ?? 0;
 }
@@ -141,13 +164,13 @@ async function fetchHomePage(
         FROM issue_generation_state state
         JOIN issue_generation_issues issue ON issue.generation_id=state.generation_id
         LEFT JOIN issue_admin_state adm ON adm.issue_id=issue.issue_id
-        WHERE state.singleton=1 AND adm.hidden_at IS NULL AND (?='' OR issue.category=?)
+        WHERE state.singleton=1 AND adm.hidden_at IS NULL AND (?='' OR issue.category=?) AND issue.category IN (${ACTIVE_SQL})
         UNION ALL
         SELECT 0 live,a.issue_id,a.cluster_key,a.title,a.category,a.updated_at,a.summary,a.summary_model,adm.pinned_position,
           CASE WHEN EXISTS(SELECT 1 FROM interests interest
             WHERE interest.user_id=? AND interest.category=a.category) THEN 1 ELSE 0 END interest_match
         FROM archived_issues a LEFT JOIN issue_admin_state adm ON adm.issue_id=a.issue_id
-        WHERE adm.hidden_at IS NULL AND (?='' OR a.category=?) AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c
+        WHERE adm.hidden_at IS NULL AND (?='' OR a.category=?) AND a.category IN (${ACTIVE_SQL}) AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c
           JOIN active ON c.generation_id=active.generation_id WHERE c.issue_id=a.issue_id)
       ),
       selected AS (

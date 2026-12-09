@@ -13,7 +13,8 @@ import {
 import type { AIRequestKind } from "../src/adapters/openrouter";
 
 const KINDS: AIRequestKind[] = ["article", "issue", "comment_check", "comment_rewrite", "comment_questions", "comment_draft",
-  "opinion_map", "issue_briefing", "article_report", "article_rewrite", "issue_change_note"];
+  "opinion_map", "issue_briefing", "thought_next", "thought_draft", "thought_why", "thought_polish",
+  "article_report", "article_rewrite", "issue_change_note"];
 
 // The few-shot examples inside the prompts must pass the same validators as real model output;
 // otherwise the prompt teaches the model answers that production rejects.

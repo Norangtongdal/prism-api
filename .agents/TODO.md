@@ -1,10 +1,24 @@
 ---
 project: prism-api
 created: 2026-10-27
-updated: 2026-11-24
+updated: 2026-12-09
 ---
 
 # TODO
+
+## 2026-12-09 — 팀 이슈 수정 시 브리핑 유지와 직접 편집
+- [x] (2026-12-09) 저장·재생성이 브리핑을 지우지 않고 재생성 표시만 남기며, question·impacts·facts·related를 관리자가 직접 정하게 했다(migration 0033, prism-admin 편집기 포함). `npm run typecheck`, `npm test` 통과 / DEC-261209-team-briefing-authored-5d1e.
+- [ ] (2026-12-09) 사용자 승인 후 0033 원격 적용 → prism-api 배포 → prism-admin 배포. 완료 기준: 운영 `/v1/issues/{10049,10050,10051}` 응답이 배포 전과 같고, 관리자 요약 수정 뒤에도 질문·영향이 남는다 / DEC-261209-team-briefing-authored-5d1e.
+- [ ] (2026-12-09) 운영 10049–10051의 사람이 넣은 브리핑 값을 직접 편집 값으로 옮길지 정한다(관리 화면 "현재 브리핑 불러오기" 저장 또는 백필 SQL, 원격 쓰기 승인 필요). 완료 기준: 세 행의 `briefing_authored_json`이 채워지거나 옮기지 않기로 결정한다 / DEC-261209-team-briefing-authored-5d1e.
+
+## 2026-12-06 — 연 1회 크롤링과 시연용 팀 전용 피드
+- [x] (2026-12-06) 수집 cron을 `0 0 6 12 *`로 바꾸고 `PUBLIC_TEAM_ONLY=1` 공개 목록 필터를 feature branch `feat/yearly-crawl-team-only`에 로컬 커밋했다. `npm run typecheck`, `npm test`(31 files / 273 tests), `git diff --check develop...HEAD` 통과. / DEC-261206-yearly-crawl-team-only-426d.
+- [ ] (2026-12-06) 사용자 승인 후 `feat/yearly-crawl-team-only` push, `develop` ff 통합, `wrangler deploy`로 cron·vars 반영, `/v1/home`·`/v1/issues`·`/v1/app/version`(0.4.0) 스모크. 완료 기준: 원격 트리거가 `0 0 6 12 *`이고 공개 목록이 게시 팀 이슈와 그 출처 기사만 반환한다 / DEC-261206-yearly-crawl-team-only-426d.
+
+## 2026-11-26 — 팀 이슈 AI 브리핑과 댓글
+- [x] (2026-11-26) 게시 팀 이슈에 AI 브리핑 생성·캐시·무효화와 댓글 회귀 테스트를 추가했다. `npm run typecheck`, `npm test`(25 files / 227 tests), `git diff --check` 통과. 남은 작업: 0027 원격 적용·배포·운영 관측(별도 승인) / DEC-261126-team-issue-briefing-comments-8f2c.
+- [x] (2026-11-26) OpenRouter live 상태와 AI 프롬프트/스키마/validator를 점검하고 change_note의 빈 출력 및 120자 상한 불일치를 수정·활성화했다. key/model live OK(174 change notes, 최근 summaries/reports 모델 `openai/gpt-6-luna`), 20:50 KST cron `failuresByType {}`. root cause는 유효한 빈 출력을 실패 처리하고 schema 240자/validator 120자가 불일치한 점이다. 코드 `0179595`; migration 0028 적용 후 Worker deploy 완료(version `631cc88f-07ff-428f-852d-2e10b35b5aed`). D1 174행 보존, migration list pending 0, `/health`·`/v1/app/version`·`/v1/home` 모두 200. 상세/백업·rehearsal 결과는 아래 PROGRESS 참조.
+- [ ] (2026-11-26) 앱이 팀 이슈 댓글을 기사 경로로 쓸 때 같은 기사를 공유하는 크롤 이슈로 귀속될 수 있는 위험을 확인한다. 완료 기준: prism-app이 팀 이슈를 `/v1/issues/{id}/comments`로 쓰거나, 운영 팀 이슈 출처가 크롤 이슈와 겹치지 않음을 확인한다. / DEC-261126-team-issue-briefing-comments-8f2c.
 
 ## Current session — nickname uniqueness and local E2E
 - [x] (2026-11-24) Enforce normalized nickname claims while grandfathering existing duplicates and same-owner resubmission.
@@ -23,6 +37,9 @@ updated: 2026-11-24
 
 ## High Priority
 
+- [x] (2026-11-26) AI 전용 cron(`10-50/10 * * * *`)과 기사·이슈 6시간 수집 창으로 신규 콘텐츠만 AI 처리한다(요약·보고서·재작성·변경 내용, 크롤/클러스터링/prune 없음). 보고서·재작성 상한 4로 인상, 이슈 브리핑·변경 내용도 창 적용. `npm run typecheck`, `npm test`(24 files/221 tests), `git diff --check` 통과. 남은 작업: push·develop 통합·배포·운영 관측(사용자 승인 범위) / DEC-261126-ai-only-cron-0d3d, DEC-261126-ai-scope-caps-27e4.
+- [ ] (2026-11-26) `.agents` DECISION/PROGRESS 보존 정리: 최신 10개만 남기고 오래된 항목을 `archive/DECISION-2026.md`·`archive/PROGRESS-2026.md`로 이동한다. 완료 기준: 이동 전후 항목 수·본문 바이트 합이 같고 링크/ID가 유지된다 / DEC-261126-ai-only-cron-0d3d.
+
 - [x] (2026-11-23) 관리자 기능 확장: dashboard, 신고 종결, 사용자 검색·정지, 크롤 이슈 숨김·pin·브리핑 예약, 팀 이슈 초안/게시·삭제, 공지 API, 감사 로그. README 계약·회귀 테스트 완료, 0024 원격 적용 및 Worker 배포 완료 / DEC-261123-admin-extended-issues-7ac2.
 - [x] (2026-11-23) 관리자 JSON API 및 영구 팀 이슈 등록: token 보호, 댓글 숨김/복구/삭제, 팀 이슈 CRUD와 기존 feed/detail 응답 통합. 이미지 attribution은 사용자 결정으로 API metadata에만 보존하고 앱 표시는 추가하지 않았다. migration 0023, Worker secret, 배포까지 완료 / DEC-261123-admin-team-issues-c159.
 - [ ] D1 `0020_anonymous_identity.sql` 로컬·원격 적용 후 `POST /v1/auth/anonymous` 스모크(같은 device_id 재호출이 같은 user id + 새 토큰) — 완료 기준: 적용 후 200/동일 user 확인 / DEC-261116-anonymous-device-identity-2d9c.
@@ -31,7 +48,7 @@ updated: 2026-11-24
 - [x] 2026-11-03 — `feat/issue-archive`를 develop으로 ff 통합, 원격 push·D1 0016·0017 apply, 승인된 임시 크론+플래그 운영 백필(102행) 완료 후 원복·최종 배포(8e24e9e1)·스모크까지 실행했다. DEC-013.
 - [x] 2026-11-03 — 잔여 커서 소진 재실행 완료(tail 메트릭: slices 67 / updated 265 / skipped_live 7), 원복 배포(version 020f0406, `0 * * * *`만), 스모크 200 확인. DEC-013.
 - [x] 2026-11-04 — 수정본(version 24d3a240) 배포 후 cron 관측으로 실패 클래스 확정: 8건 전부 `http_error`/`billing=uncertain`, 더미 키 프로브는 auth 게이트 HTTP 401(엔드포인트·요청 형식 정상). DEC-014 후속.
-- [ ] OpenRouter provider 근본 원인 수정: (a) `OPENROUTER_API_KEY` 프로브 또는 (b) 임시 raw status 로그 + 다음 cron 캡처로 실제 status(500/403/fetch throw 의심)를 확인한 뒤 status별로 수정(provider 제약/모델/redirect/자격증명). DEC-014 후속.
+- [x] (2026-11-26) OpenRouter 전체 점검: key/model live OK(174 change notes, 최근 summaries/reports 모델 `openai/gpt-6-luna`), 20:50 KST scheduled cron `failuresByType {}`. 현재 남은 10개 change_note backoff는 provider 장애가 아니라 prompt가 허용한 빈 출력과 240/schema 대 120/비허용 validator의 모순으로 확인; 코드에서 empty marker를 settled NULL로 기록하고 schema maxLength를 120으로 맞춤. 적용은 migration 0028 후 deploy 순서이며 별도 승인 필요.
 - [ ] 2026-11 원장 정정: `summary_budget` 2026-11 `spent_micros`를 실제 청구액으로 설정(승인 "정정 승인" — 수정판 배포로 unbilled 실패는 charge 0이라 안전). DEC-014.
 - [ ] `origin/develop` push(7c27c95, d293594 — develop가 origin 대비 2커밋 ahead, 승인 대기). DEC-014.
 - [ ] 백필된 아카이브 이슈 요약은 시간당 4건 cron으로 순차 채워진다(모니터링). 2026-11 원장 정정은 별도 승인 단계. 무커서 발화의 커서 재생성(플래핑) 제거는 별도 코드 개선 과제. DEC-013.

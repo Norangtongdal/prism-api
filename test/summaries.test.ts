@@ -15,18 +15,19 @@ function mockedSummary(cost = 0.001): Response {
   return Response.json({ model: "test/cheap", usage: { cost }, choices: [{ message: { content: '{"summary":"검증된 요약"}' } }] });
 }
 
-function mockedBriefing(sourceId: number, cost = 0.001): Response {
+function mockedBriefing(sourceId: number, cost = 0.001, related_refs: number[] = []): Response {
   return Response.json({ model: "test/structured", usage: { cost }, choices: [{ message: { content: JSON.stringify({
+    fact_titles: ["배경", "범위", "대응"], related_reasons: related_refs.map(() => "대체 교통 현황"),
     summary: "검증된 이슈 요약", body: ["지자체가 주말 통행 제한을 검토하고 있습니다."], unconfirmed: ["시행 구간은 아직 확인되지 않았습니다."],
-    perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 이동 수단을 먼저 보강해야 합니다.", evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }], concerns: ["상권 영향"], related_refs: [],
+    perspectives: [{ name: "대중교통 이용자", keyword: "이동 편의", claim: "대체 이동 수단을 먼저 보강해야 합니다.", evidence: "현재 자료는 배차 현황을 보여줍니다.", alternative: null, source_ref: sourceId }], concerns: ["상권 영향"], related_refs,
     question: "통행 제한은 누구에게 영향을 줄까요?",
-    facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],
+    thought_start: { question: "통행 제한에서 가장 신경 쓰이는 점은 무엇인가요?", issues: ["이동 경로", "상권 영향", "운행 계획", "지원 방안"] },
+    facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요.", "기관은 주민 의견을 받고 있어요."],
     impacts: [
       { situation: "대중교통 이용자", change: "대체 이동이 늘 수 있어요.", worry: "혼잡이 커질 수 있어요.", unknown: "운행 계획은 아직 정해지지 않았어요." },
       { situation: "상인", change: "방문 경로가 바뀔 수 있어요.", worry: "매출이 줄 수 있어요.", unknown: "지원 방안은 아직 정해지지 않았어요." },
       { situation: "운전자", change: "이동 경로가 달라질 수 있어요.", worry: "이동 시간이 길어질 수 있어요.", unknown: "대상 구간은 아직 정해지지 않았어요." },
     ],
-    applies_to: "대한민국 20대도 이동 경로에 따라 영향을 받을 수 있어요.",
   }) } }] });
 }
 
@@ -75,10 +76,14 @@ describe("summary generation and public fields", () => {
     await env.DB.prepare(`INSERT INTO archived_issues(issue_id,cluster_key,title,category,created_at,updated_at,summary,summary_model,briefing_data)
       VALUES(1799001,'1799001','아카이브 이슈','정치',?,?,NULL,NULL,NULL)`).bind(runAt, runAt).run();
     await env.DB.prepare("INSERT INTO archived_issue_articles(issue_id,article_id) VALUES(1799001,?)").bind(article!.id).run();
+    await env.DB.prepare(`INSERT INTO articles(id,url,title,provider,category,published_at,fetched_at,body)
+      VALUES(1799003,'https://example.org/1799003','다른 분야별 공약 비교','fixture','정치','today',?,'private candidate')`).bind(runAt).run();
 
     const calls = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const request = JSON.parse(String(init?.body)) as { response_format: { json_schema: { name: string } } };
-      return request.response_format.json_schema.name === "issue_briefing" ? mockedBriefing(article!.id) : mockedSummary();
+      if (request.response_format.json_schema.name !== "issue_briefing") return mockedSummary();
+      expect(String(init?.body)).toContain("다른 분야별 공약 비교");
+      return mockedBriefing(article!.id, 0.001, [1799003]);
     });
     vi.stubGlobal("fetch", calls);
     await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "" }, runAt);
@@ -89,16 +94,17 @@ describe("summary generation and public fields", () => {
     expect(row?.briefing_data).toContain("지자체가 주말 통행 제한을 검토하고 있습니다.");
     const detail = await worker.fetch!(new Request("https://example.com/v1/issues/1799001"), env);
     expect(detail.status).toBe(200);
-    const payload = await detail.json() as { briefing: { body: string[]; question: string | null; facts: string[] | null; impacts: unknown[] | null; applies_to: string | null } | null };
+    const payload = await detail.json() as { briefing: { body: string[]; question: string | null; facts: string[] | null; impacts: unknown[] | null; [key: string]: unknown } | null };
     expect(payload.briefing?.body).toEqual(["지자체가 주말 통행 제한을 검토하고 있습니다."]);
     expect(payload.briefing).toMatchObject({
       question: "통행 제한은 누구에게 영향을 줄까요?",
-      facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요."],
+      facts: ["지자체가 통행 제한을 검토하고 있어요.", "현재 자료에는 시행 구간이 공개되지 않았어요.", "기관은 주민 의견을 받고 있어요."],
       impacts: expect.arrayContaining([expect.objectContaining({ situation: "대중교통 이용자" })]),
-      applies_to: "대한민국 20대도 이동 경로에 따라 영향을 받을 수 있어요.",
+      related: [expect.objectContaining({id:1799003})],
     });
+    expect(payload.briefing).not.toHaveProperty("applies_to");
     await env.DB.prepare("DELETE FROM archived_issues WHERE issue_id=1799001").run();
-    await env.DB.prepare("DELETE FROM articles WHERE id=1799002").run();
+    await env.DB.prepare("DELETE FROM articles WHERE id IN (1799002,1799003)").run();
   });
 
   it("keeps adversarial source instructions inside the untrusted JSON payload and never returns source body", async () => {
@@ -187,18 +193,19 @@ describe("summary generation and public fields", () => {
   });
 
   it("charges provider-reported overage, rejects its content, and blocks later requests", async () => {
+    const runAt = Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000);
     await env.DB.prepare("INSERT OR REPLACE INTO summary_budget(month,spent_micros,reserved_micros) VALUES('2026-12',0,0)").run();
     const article = await env.DB.prepare("INSERT INTO articles(url,title,provider,category,published_at,fetched_at,body,body_fetched_at) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
-      .bind("https://v.daum.net/v/1301", "over-cap test", "Daum", "정치", "2026-12-05T12:00:00Z", now, "over-cap body", now).first<{ id: number }>();
+      .bind("https://v.daum.net/v/1301", "over-cap test", "Daum", "정치", "2026-12-05T12:00:00Z", runAt, "over-cap body", runAt).first<{ id: number }>();
     vi.stubGlobal("fetch", vi.fn(async () => mockedSummary(25)));
-    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000));
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, runAt);
     const row = await env.DB.prepare("SELECT spent_micros,reserved_micros FROM summary_budget WHERE month='2026-12'").first<{ spent_micros: number; reserved_micros: number }>();
     expect(row?.spent_micros).toBeGreaterThan(20_000_000);
     expect(row?.reserved_micros).toBe(0);
     const uncached = await env.DB.prepare("SELECT summary FROM articles WHERE id=?").bind(article!.id).first<{ summary: string | null }>();
     expect(uncached?.summary).toBeNull();
     const callsBefore = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
-    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, Math.floor(Date.parse("2026-12-05T12:00:00Z") / 1000));
+    await generatePendingSummaries({ ...env, OPENROUTER_API_KEY: "test", OPENROUTER_MODEL: "test/cheap", OPENROUTER_FALLBACK_MODELS: "", SUMMARY_MONTHLY_CAP_MICROS: "20000000" }, runAt);
     expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore);
   });
 

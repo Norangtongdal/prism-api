@@ -1,6 +1,8 @@
 import { clusterArticles, ISSUE_WINDOW_SECONDS, MAX_CLUSTER_INPUTS, type ClusterInput, type IssueCluster } from "../core/issue-clustering";
 import { assignIssueIds, type ExistingIssueIdentity } from "../core/issue-identities";
-import { parseCachedBriefing } from "../core/briefing";
+import { cachedBriefingRelatedIds, parseCachedBriefing } from "../core/briefing";
+import { authoredRelatedIds, overlayAuthoredBriefing, parseStoredAuthoredBriefing } from "../core/team-authored-briefing";
+import { PUBLIC_ARTICLE_FILTER } from "./db";
 import type { Article, BriefingData } from "../types";
 import { listTeamIssues, getTeamIssue, type TeamIssue } from "./admin";
 
@@ -341,11 +343,11 @@ const ISSUE_POOL_SQL = `WITH active AS (SELECT generation_id FROM issue_generati
 
 const ISSUE_ROW_SQL = `
     (SELECT COUNT(*) FROM comments c WHERE c.issue_id=selected.issue_id AND c.deleted_at IS NULL AND c.admin_hidden_at IS NULL) issue_comment_count,
-    (SELECT json_group_array(candidate.id) FROM (SELECT related.id FROM articles related WHERE related.category=selected.issue_category
-      AND related.body IS NOT NULL AND related.id NOT IN
+    (SELECT json_group_array(candidate.id) FROM (SELECT articles.id FROM articles WHERE articles.category=selected.issue_category
+      AND articles.body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER} AND articles.id NOT IN
         (SELECT article_id FROM issue_generation_articles WHERE generation_id=(SELECT generation_id FROM active) AND cluster_key=selected.cluster_key
          UNION SELECT article_id FROM archived_issue_articles WHERE issue_id=selected.issue_id)
-      ORDER BY related.fetched_at DESC,related.id DESC LIMIT 8) candidate) related_article_ids,
+      ORDER BY articles.fetched_at DESC,articles.id DESC LIMIT 8) candidate) related_article_ids,
     a.id article_id,a.url,a.title,a.provider,a.category,a.published_at,a.summary article_summary,a.summary_model article_model,
     a.fetched_at article_fetched_at,a.image_url article_image_url
   FROM selected
@@ -353,7 +355,34 @@ const ISSUE_ROW_SQL = `
   LEFT JOIN archived_issue_articles aa ON selected.live=0 AND aa.issue_id=selected.issue_id
   JOIN articles a ON a.id=COALESCE(la.article_id,aa.article_id)`;
 
-export async function listIssues(db: D1Database, offset: number): Promise<PublicIssue[]> {
+// Use the same selected pool *and membership* as detail. In particular an
+// archived article link isn't public proof of membership in a re-formed live issue.
+export async function publicMapIssue(db: D1Database, articleId: number): Promise<number | null> {
+  return db.prepare(`${ISSUE_POOL_SQL}
+    SELECT issue_id FROM (
+      SELECT p.issue_id, 2 priority FROM pool p JOIN issue_generation_articles m
+        ON p.live=1 AND m.generation_id=(SELECT generation_id FROM active) AND m.cluster_key=p.cluster_key
+        WHERE m.article_id=?
+      UNION ALL SELECT p.issue_id, 1 priority FROM pool p JOIN archived_issue_articles m
+        ON p.live=0 AND m.issue_id=p.issue_id WHERE m.article_id=?
+      UNION ALL SELECT t.id, 0 priority FROM team_issue_sources m JOIN team_issues t ON t.id=m.issue_id
+        WHERE m.article_id=? AND t.status='published'
+        AND NOT EXISTS(SELECT 1 FROM pool p WHERE p.issue_id=t.id)
+        AND NOT EXISTS(SELECT 1 FROM issue_admin_state h WHERE h.issue_id=t.id AND h.hidden_at IS NOT NULL)
+    ) ORDER BY priority DESC,issue_id LIMIT 1`).bind(articleId, articleId, articleId).first<number>("issue_id");
+}
+
+export async function listIssues(db: D1Database, offset: number, teamOnly = false): Promise<PublicIssue[]> {
+  const pins = await db.prepare("SELECT issue_id,pinned_position FROM issue_admin_state WHERE pinned_position IS NOT NULL")
+    .all<{ issue_id: number; pinned_position: number }>();
+  const pinOrder = new Map(pins.results.map(row => [row.issue_id,row.pinned_position]));
+  if (teamOnly) {
+    // Demo team-only mode: page the published team issues directly so offset
+    // keeps walking the visible list. Detail and admin reads are unaffected.
+    const teamIssues = (await listTeamIssues(db)).slice(offset, offset + ISSUES_PAGE_LIMIT);
+    return sortIssues(await Promise.all(teamIssues.map(team => teamPublicIssue(db, team))), pinOrder)
+      .slice(0, ISSUES_PAGE_LIMIT);
+  }
   const rows = await db.prepare(`${ISSUE_POOL_SQL},
     selected AS (SELECT pool.*,adm.pinned_position FROM pool LEFT JOIN issue_admin_state adm ON adm.issue_id=pool.issue_id
       ORDER BY CASE WHEN adm.pinned_position IS NULL THEN 1 ELSE 0 END,adm.pinned_position,issue_updated_at DESC,issue_id DESC
@@ -363,16 +392,14 @@ export async function listIssues(db: D1Database, offset: number): Promise<Public
   const teamIssues = offset === 0
     ? await Promise.all((await listTeamIssues(db)).map(team => teamPublicIssue(db, team)))
     : [];
-  const [pins] = await Promise.all([
-    db.prepare("SELECT issue_id,pinned_position FROM issue_admin_state WHERE pinned_position IS NOT NULL")
-      .all<{ issue_id: number; pinned_position: number }>(),
-  ]);
-  const pinOrder = new Map(pins.results.map(row => [row.issue_id,row.pinned_position]));
-  return [...hydrateIssues(rows.results), ...teamIssues]
-    .sort((a, b) => (pinOrder.has(a.id) ? 0 : 1) - (pinOrder.has(b.id) ? 0 : 1)
-      || (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0)
-      || b.updated_at - a.updated_at || b.id - a.id)
+  return sortIssues([...hydrateIssues(rows.results), ...teamIssues], pinOrder)
     .slice(0, ISSUES_PAGE_LIMIT);
+}
+
+function sortIssues(issues: PublicIssue[], pinOrder: Map<number, number>): PublicIssue[] {
+  return issues.sort((a, b) => (pinOrder.has(a.id) ? 0 : 1) - (pinOrder.has(b.id) ? 0 : 1)
+    || (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0)
+    || b.updated_at - a.updated_at || b.id - a.id);
 }
 
 export async function getIssue(db: D1Database, issueId: number): Promise<PublicIssue | null> {
@@ -395,10 +422,32 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
     published_at: source.published_at, summary: null, ai_generated: false,
     summary_model: null, attribution: source.attribution,
   }));
-  return {
-    id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
-    summary: team.summary, ai_generated: false, summary_model: null, comment_count: count?.count ?? 0,
-    recommendation_interest: null, articles, briefing: {
+  // Team briefings may pin their own sources. Check other stored links against
+  // the current public article pool by ID so new arrivals cannot displace them.
+  const sourceIds = articles.map(source => source.id);
+  // Admin-written fields replace the AI fields and pass the same allowlist
+  // (DEC-261209-team-briefing-authored-5d1e).
+  const authored = parseStoredAuthoredBriefing(team.briefing_authored_json ?? null);
+  const storedRelatedIds = [...new Set([...cachedBriefingRelatedIds(team.briefing_data), ...authoredRelatedIds(authored)])]
+    .filter(id => !sourceIds.includes(id));
+  const relatedCandidates = storedRelatedIds.length
+    ? (await db.prepare(`SELECT articles.id FROM articles WHERE articles.category=?
+      AND articles.id IN (${storedRelatedIds.map(() => "?").join(",")})
+      AND articles.body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER}`)
+      .bind(team.category, ...storedRelatedIds).all<{ id: number }>()).results
+    : [];
+  const allowedRelatedIds = [...sourceIds, ...relatedCandidates.map(row => row.id)];
+  const cachedBriefing = parseCachedBriefing(team.briefing_data ?? null, sourceIds,
+    allowedRelatedIds, articles, team, { allowSourceIdsInRelated: true });
+  // An authored flow owns step 1 (DEC-261202-authored-thought-flow).
+  const authoredStart = team.thought_flow ? {
+    question: team.thought_flow.question,
+    issues: [...team.thought_flow.issues],
+    ...(team.thought_flow.step1_clues ? { clues: team.thought_flow.step1_clues.map(clue => ({
+      label: clue.label, ...(clue.desc ? { desc: clue.desc } : {}),
+    })) } : {}),
+  } : null;
+  const aiBriefing: BriefingData = cachedBriefing ?? {
       body: team.body.split(/\n+/u).map(line => line.trim()).filter(Boolean),
       unconfirmed: [],
       perspectives: team.thought_chips.important.map(keyword => ({
@@ -406,7 +455,14 @@ async function teamPublicIssue(db: D1Database, team: TeamIssue): Promise<PublicI
         alternative: null, source_ref: team.sources[0].article_id,
       })),
       concerns: team.thought_chips.opposing_concerns, related: [],
-    },
+      thought_start: null,
+    };
+  const briefing = overlayAuthoredBriefing(aiBriefing, authored, allowedRelatedIds);
+  if (authoredStart) briefing.thought_start = authoredStart;
+  return {
+    id: team.id, title: team.title, category: team.category, updated_at: team.updated_at,
+    summary: team.summary, ai_generated: false, summary_model: null, comment_count: count?.count ?? 0,
+    recommendation_interest: null, articles, briefing,
     updates: [], image_url: team.image_url, change_note: null, kind: "team",
     body: team.body, image_attribution: team.image_attribution, thought_chips: team.thought_chips,
   };
@@ -456,7 +512,7 @@ function hydrateIssues(rows: IssueRow[]): PublicIssue[] {
     });
   }
   for (const issue of issues.values()) {
-    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? []);
+    issue.briefing = parseCachedBriefing(briefingByIssue.get(issue.id), issue.articles.map(article => article.id), relatedIdsByIssue.get(issue.id) ?? [], issue.articles, issue);
     issue.updates = updateHistory(fetchedByIssue.get(issue.id) ?? []);
     issue.image_url = earliestImage(imagesByIssue.get(issue.id) ?? []);
   }

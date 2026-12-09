@@ -1,19 +1,36 @@
-import type { Env } from "../types";
-import { CATEGORIES } from "../types";
+import type { Article, Env } from "../types";
+import { MIN_PUBLIC_COMMENTS } from "../core/opinion-map";
+import { ACTIVE_CATEGORIES, isTeamOnlyFeed } from "../types";
 import { article, articleDetail, records } from "../adapters/db";
-import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues } from "../adapters/issues";
+import { anchorArticleForIssue, getIssue, isPublicIssue, issueIdForArticle, issuePoolHeader, listIssues, publicMapIssue } from "../adapters/issues";
 import { advanceHomeView, homeFeed } from "../adapters/home";
-import { blockUser, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
+import { blockUser, commentsInLastMinute, createComment, deleteComment, editComment, getReplies, listBlocks, listComments, profileStats, reportComment, toggleReaction, unblockUser, validReason } from "../adapters/comments";
 import { aiRewriteOpenRouter, aiSuggestionsOpenRouter, aiToneCheckCached, aiCommentDraft } from "../adapters/comments_ai";
 import { limitAuth, login, logout, owner, register, anonymousLogin } from "../adapters/auth";
 import { charCount, emailPattern, validCategory, validDeviceKey, validNickname } from "../core/validation";
+import { nicknameAvailable, suggestNicknames } from "../adapters/nickname";
+import { validateConsents } from "../core/consent";
+import { validateAppEvents } from "../core/events";
+import { recordAppEvents } from "../adapters/events";
+import { adminOverview } from "../adapters/admin-overview";
+import { exportTable, isExportTable } from "../adapters/admin-export";
 import { getProfile, getRecommendationSettings, updateProfile, updateRecommendationSettings } from "../adapters/profile";
 import { cachedGroupAssignments, intersection as opinionIntersection, opinionMap, requestCorrection } from "../adapters/opinion-map";
 import { createThought, deleteThought, listThoughts, myComments, savedArticles, savedIssues, toggleSavedIssue, updateThought } from "../adapters/activity";
-import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, setCommentHidden, setTeamIssueStatus, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
+import { adminDeleteComment, adminTokenMatches, createTeamIssue, deleteTeamIssue, getTeamIssue, listAdminComments, listTeamIssues, scheduleTeamBriefingRegeneration, setCommentHidden, setTeamIssueStatus, teamIssueBriefingError, updateTeamIssue, validateTeamIssue } from "../adapters/admin";
 import { dashboard, deleteNotice, getAdminUser, isUserSuspended, listAdminNotices, listAdminReports, listAdminUsers, listAuditLog, listCrawledIssues, listNotices, mutateNotice, resolveReport, scheduleBriefingRegeneration, setCrawledIssueState, setUserSuspended, validateNotice } from "../adapters/admin-extended";
+import { aiThoughtDraft, aiThoughtNext, aiThoughtPolish, aiThoughtWhy } from "../adapters/thought-ai";
+import { THOUGHT_STEP1_UNSURE, THOUGHT_UNSURE, validateThoughtDraftRequest, validateThoughtNextRequest } from "../core/thought-flow";
+import { authoredNext } from "../core/thought-authored";
+import { validateBoothEvents, validateBoothSurvey } from "../core/booth";
+import { boothStatus, recordBoothEvents, saveBoothSurvey } from "../adapters/booth";
 
 const MAX_BODY = 8192;
+
+// Demo team-only mode (PUBLIC_TEAM_ONLY="1"): a discovery list keeps only the
+// articles that are sources of a published team issue.
+const TEAM_ONLY_ARTICLE_FILTER = `AND EXISTS(SELECT 1 FROM team_issue_sources ts JOIN team_issues tt ON tt.id=ts.issue_id
+      WHERE ts.article_id=articles.id AND tt.status='published')`;
 
 export function reply(request: Request, env: Env, status: number, payload: unknown): Response {
   const headers = new Headers({
@@ -29,6 +46,21 @@ export function reply(request: Request, env: Env, status: number, payload: unkno
   }
   const body = status === 204 ? null : JSON.stringify(payload);
   return new Response(body, { status, headers });
+}
+
+function csvReply(request: Request, env: Env, csv: string, filename: string): Response {
+  const headers = new Headers({
+    "Content-Type": "text/csv; charset=utf-8",
+    "Content-Disposition": `attachment; filename="${filename}"`,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  const origin = request.headers.get("Origin");
+  if (origin && env.PRISM_CORS_ORIGIN.split(",").map(value => value.trim()).includes(origin)) {
+    headers.set("Access-Control-Allow-Origin", origin);
+    headers.set("Vary", "Origin");
+  }
+  return new Response(csv, { status: 200, headers });
 }
 
 async function body(request: Request, maxBytes = MAX_BODY): Promise<Record<string, unknown> | null> {
@@ -69,10 +101,12 @@ async function body(request: Request, maxBytes = MAX_BODY): Promise<Record<strin
 }
 
 function methodPathAllowed(path: string, method: string): boolean {
-  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home", "/v1/app/version", "/v1/notices"].includes(path)) return method === "GET";
+  if (["/health", "/v1/categories", "/v1/articles", "/v1/issues", "/v1/home", "/v1/app/version", "/v1/notices", "/v1/nickname/check"].includes(path)) return method === "GET";
   if (["/v1/auth/register", "/v1/auth/login", "/v1/auth/logout", "/v1/auth/anonymous"].includes(path)) return method === "POST";
   if (path === "/v1/me/home-view") return method === "POST";
+  if (path === "/v1/events") return method === "POST";
   if (path === "/admin/api/comments") return method === "GET";
+  if (path === "/admin/api/overview" || path === "/admin/api/export") return method === "GET";
   if (["/admin/api/dashboard", "/admin/api/reports", "/admin/api/users", "/admin/api/crawled-issues", "/admin/api/audit-log"].includes(path)) return method === "GET";
   if (/^\/admin\/api\/reports\/\d+\/resolve$/.test(path)) return method === "POST";
   if (/^\/admin\/api\/users\/\d+$/.test(path)) return method === "GET";
@@ -80,7 +114,7 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (/^\/admin\/api\/crawled-issues\/\d+\/(hide|unhide|pin|unpin|regenerate-briefing)$/.test(path)) return method === "POST";
   if (path === "/admin/api/notices") return ["GET","POST"].includes(method);
   if (/^\/admin\/api\/notices\/\d+$/.test(path)) return ["PUT","DELETE"].includes(method);
-  if (/^\/admin\/api\/issues\/\d+\/(publish|unpublish)$/.test(path)) return method === "POST";
+  if (/^\/admin\/api\/issues\/\d+\/(publish|unpublish|regenerate-briefing|regenerate-map)$/.test(path)) return method === "POST";
   if (/^\/admin\/api\/issues\/\d+$/.test(path)) return ["GET", "PUT", "DELETE"].includes(method);
   if (/^\/admin\/api\/comments\/\d+\/(hide|unhide)$/.test(path)) return method === "POST";
   if (/^\/admin\/api\/comments\/\d+$/.test(path)) return method === "DELETE";
@@ -114,7 +148,11 @@ function methodPathAllowed(path: string, method: string): boolean {
   if (path === "/v1/ai/toned-rewrite") return method === "POST";
   if (path === "/v1/ai/suggestions") return method === "POST";
   if (path === "/v1/ai/comment-draft") return method === "POST";
+  if (path === "/v1/ai/thought-next" || path === "/v1/ai/thought-draft") return method === "POST";
+  if (path === "/v1/ai/thought-why" || path === "/v1/ai/thought-polish") return method === "POST";
   if (/^\/v1\/me\/saved\/\d+$/.test(path)) return ["POST", "DELETE"].includes(method);
+  if (/^\/v1\/booth\/\d+\/me$/.test(path)) return method === "GET";
+  if (/^\/v1\/booth\/\d+\/(survey|events)$/.test(path)) return method === "POST";
   return false;
 }
 
@@ -133,11 +171,14 @@ async function anonymousRoute(request: Request, env: Env): Promise<Response> {
   const data = await body(request);
   const deviceId = data?.device_id;
   const nickname = data?.nickname;
-  if (!validDeviceKey(deviceId) || !validNickname(nickname)) {
+  const consents = data?.consents === undefined ? undefined : validateConsents(data.consents);
+  if (!validDeviceKey(deviceId) || !validNickname(nickname) || (data?.consents !== undefined && !consents)) {
     return reply(request, env, 400, { error: "invalid_input" });
   }
-  const result = await anonymousLogin(env, deviceId, nickname.trim());
-  if (result.kind === "nickname_taken") return reply(request, env, 409, { error: "nickname_taken" });
+  const result = await anonymousLogin(env, deviceId, nickname.trim(), consents ?? undefined);
+  if (result.kind === "nickname_taken") {
+    return reply(request, env, 409, { error: "nickname_taken", suggestions: await suggestNicknames(env.DB, nickname.trim()) });
+  }
   if (result.kind === "rate_limited") return reply(request, env, 429, { error: "rate_limited" });
   if (result.kind === "invalid") return reply(request, env, 400, { error: "invalid_input" });
   return reply(request, env, 200, { token: result.token });
@@ -164,12 +205,44 @@ async function authRoute(request: Request, env: Env, path: string): Promise<Resp
   return reply(request, env, 200, { token: result.token });
 }
 
+async function nicknameCheckRoute(request: Request, env: Env, url: URL): Promise<Response> {
+  const raw = url.searchParams.get("nickname") ?? "";
+  const nickname = raw.trim();
+  if (!validNickname(nickname)) {
+    return reply(request, env, 200, {
+      available: false,
+      error: "닉네임은 2자 이상 12자까지 쓸 수 있어요.",
+      suggestions: [],
+    });
+  }
+  if (await nicknameAvailable(env.DB, nickname)) return reply(request, env, 200, { available: true });
+  return reply(request, env, 200, {
+    available: false,
+    error: "이미 쓰고 있는 닉네임이에요.",
+    suggestions: await suggestNicknames(env.DB, nickname),
+  });
+}
+
+async function appEventsRoute(request: Request, env: Env): Promise<Response> {
+  const user = await authenticate(request, env);
+  if (!user) return reply(request, env, 401, { error: "login_required" });
+  const events = validateAppEvents(await body(request));
+  if (!events) return reply(request, env, 400, { error: "invalid_input" });
+  await recordAppEvents(env.DB, user, events, async article => {
+    const id = Number(article);
+    return Number.isSafeInteger(id) && id > 0 ? issueIdForArticle(env.DB, id) : null;
+  });
+  return reply(request, env, 200, { accepted: events.length });
+}
+
 async function articleCommentsRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
   // Resolve the issue that owns this article (legacy mapping, archive or the
   // live generation), then delegate to the comments adapter.
-  const issueId = await issueIdForArticle(env.DB, articleId);
+  const grouped = request.method === "GET" && url.searchParams.has("group");
+  const issueId = grouped ? await publicMapIssue(env.DB, articleId) : await issueIdForArticle(env.DB, articleId);
 
   if (!issueId) {
+    if (grouped) return reply(request, env, 404, { error: "not_found" });
     const user = await authenticate(request, env);
     if (!user) return reply(request, env, 401, { error: "login_required" });
     return recordRoute(request, env, user, "comments", articleId);
@@ -184,15 +257,7 @@ async function articleCommentsRoute(request: Request, env: Env, url: URL, articl
 
   if (request.method === "GET") {
     if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
-    const groups = sort === "diverse" ? await cachedGroupAssignments(env.DB, issueId) : undefined;
-    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse", groups);
-    const withReplies = await Promise.all(items.map(async (comment) => {
-      const root = await applyToneFilter(env, comment, toneFilter === "true");
-      const replies = await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
-        .map(reply => applyToneFilter(env, reply, toneFilter === "true")));
-      return { ...root, replies };
-    }));
-    return reply(request, env, 200, { items: withReplies });
+    return commentListResponse(request, env, url, issueId, user, sort as "latest" | "reactions" | "diverse", toneFilter === "true");
   }
 
   if (request.method === "POST") {
@@ -201,10 +266,13 @@ async function articleCommentsRoute(request: Request, env: Env, url: URL, articl
     const text = typeof data?.body === "string" ? data.body.trim() : "";
     const parentId = data?.parent_id ?? null;
     const parsedParentId = parentId !== null ? Number(parentId) : null;
-    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (!text || charCount(text) > 500) return reply(request, env, 400, { error: "invalid_input" });
     if (parsedParentId !== null && (!Number.isSafeInteger(parsedParentId) || parsedParentId <= 0)) return reply(request, env, 400, { error: "invalid_input" });
+    if (await commentsInLastMinute(env.DB, user) >= 5) return reply(request, env, 429, { error: "rate_limited" });
     try {
-      const comment = await createComment(env.DB, user, issueId, parsedParentId, text, articleId);
+      const comment = await createComment(env.DB, user, issueId, parsedParentId, text, articleId, {
+        fromDraft: data?.fromDraft === true, draftEdited: data?.draftEdited === true,
+      });
       return reply(request, env, 201, comment);
     } catch {
       return reply(request, env, 400, { error: "invalid_input" });
@@ -221,6 +289,19 @@ async function applyToneFilter<T extends { body: string; deleted: boolean; toned
   return { ...comment, body: "", toned_body: result.toned, toned: true, tone_flagged: true };
 }
 
+async function commentListResponse(request: Request, env: Env, url: URL, issueId: number, user: number | null,
+  sort: "latest" | "reactions" | "diverse", toneFilter: boolean): Promise<Response> {
+  const group = url.searchParams.get("group");
+  if (group !== null && (!group.trim() || group.length > 60)) return reply(request, env, 400, { error: "invalid_filter" });
+  const groups = sort === "diverse" || group !== null ? await cachedGroupAssignments(env.DB, issueId, user) : undefined;
+  const items = await listComments(env.DB, issueId, user, sort, groups, group);
+  return reply(request, env, 200, { items: await Promise.all(items.map(async comment => ({
+    ...await applyToneFilter(env, comment, toneFilter),
+    replies: await Promise.all((await getReplies(env.DB, comment.id, user)).filter(child => group === null || !child.deleted).slice(0, 2)
+      .map(child => applyToneFilter(env, child, toneFilter))),
+  }))) });
+}
+
 async function articleRoute(request: Request, env: Env, url: URL, parts: string[]): Promise<Response> {
   if (parts.length === 2) return listArticles(request, env, url);
   const id = Number(parts[2]);
@@ -233,7 +314,7 @@ async function articleRoute(request: Request, env: Env, url: URL, parts: string[
   }
   const item = await article(env.DB, id);
   if (!item) return reply(request, env, 404, { error: "not_found" });
-  if (parts[3] === "perspectives") return listPerspectives(request, env, item.category, id);
+  if (parts[3] === "perspectives") return listPerspectives(request, env, item);
   if (parts[3] === "opinion-map") return parts[4] === "intersection"
     ? opinionMapIntersectionRoute(request, env, url, id)
     : opinionMapRoute(request, env, id);
@@ -244,18 +325,24 @@ async function opinionMapRoute(request: Request, env: Env, articleId: number): P
   const hasAuthorization = request.headers.has("Authorization");
   const user = hasAuthorization ? await authenticate(request, env) : null;
   if (hasAuthorization && user === null) return reply(request, env, 401, { error: "login_required" });
-  const issueId = await issueIdForArticle(env.DB, articleId);
+  const issueId = await publicMapIssue(env.DB, articleId);
   if (issueId === null) return reply(request, env, 404, { error: "not_found" });
   const rawOffset = new URL(request.url).searchParams.get("comments_offset") ?? "0";
   const offset = /^\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request, env, 400, { error: "invalid_filter" });
-  const result = await opinionMap(env, issueId, user, offset);
-  return result ? reply(request, env, 200, result) : reply(request, env, 404, { error: "not_found" });
+  const detail = await getIssue(env.DB, issueId);
+  if (!detail?.articles.some(source => source.id === articleId)) return reply(request, env, 404, { error: "not_found" });
+  const result = await opinionMap(env, issueId, user, offset, {
+    title: detail.title, category: detail.category, updated_at: detail.updated_at, source_count: detail.articles.length,
+  });
+  return result ? reply(request, env, 200, { ...result, minimum_public_comments: MIN_PUBLIC_COMMENTS }) : reply(request, env, 404, { error: "not_found" });
 }
 
 async function opinionMapIntersectionRoute(request: Request, env: Env, url: URL, articleId: number): Promise<Response> {
-  const issueId = await issueIdForArticle(env.DB, articleId);
+  const issueId = await publicMapIssue(env.DB, articleId);
   if (issueId === null) return reply(request, env, 404, { error: "not_found" });
+  const detail = await getIssue(env.DB, issueId);
+  if (!detail?.articles.some(source => source.id === articleId)) return reply(request, env, 404, { error: "not_found" });
   const groupA = url.searchParams.get("group_a") ?? "";
   const groupB = url.searchParams.get("group_b") ?? "";
   const rawPage = url.searchParams.get("page") ?? "1";
@@ -279,26 +366,31 @@ async function listArticles(request: Request, env: Env, url: URL): Promise<Respo
   const order = sort === "newest" ? "fetched_at DESC" : "id DESC";
   const categoryFilter = category ? "category=? AND " : "";
   const categoryBindings = category ? [category] : [];
+  const teamOnlyFilter = isTeamOnlyFeed(env) ? TEAM_ONLY_ARTICLE_FILTER : "";
   const sql = `SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles
     WHERE NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
       WHERE s.article_id=articles.id AND t.status='draft' AND articles.fetched_at=0
         AND NOT EXISTS(SELECT 1 FROM issue_generation_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM issue_articles l WHERE l.article_id=articles.id))
+      ${teamOnlyFilter}
       AND ${categoryFilter}(?='' OR instr(lower(title),lower(?))>0) ORDER BY ${order},id DESC LIMIT 20 OFFSET ?`;
   const result = await env.DB.prepare(sql).bind(...categoryBindings, query, query, offset).all<Record<string, unknown>>();
   return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
-async function listPerspectives(request: Request, env: Env, category: string, id: number): Promise<Response> {
+async function listPerspectives(request: Request, env: Env, article: Article): Promise<Response> {
+  const teamOnlyFilter = isTeamOnlyFeed(env) ? TEAM_ONLY_ARTICLE_FILTER : "";
   const result = await env.DB.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles WHERE category=? AND id!=?
     AND NOT EXISTS(SELECT 1 FROM team_issue_sources s JOIN team_issues t ON t.id=s.issue_id
       WHERE s.article_id=articles.id AND t.status='draft' AND articles.fetched_at=0
         AND NOT EXISTS(SELECT 1 FROM issue_generation_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM archived_issue_articles l WHERE l.article_id=articles.id)
         AND NOT EXISTS(SELECT 1 FROM issue_articles l WHERE l.article_id=articles.id))
-    ORDER BY fetched_at DESC LIMIT 10`).bind(category, id).all<Record<string, unknown>>();
-  return reply(request, env, 200, { items: result.results.map(item => ({ ...item, ai_generated: item.summary !== null })) });
+    ${teamOnlyFilter}
+    ORDER BY fetched_at DESC,id DESC LIMIT 10`).bind(article.category, article.id).all<Omit<Article, "ai_generated">>();
+  return reply(request, env, 200, { items: result.results
+    .map(item => ({ ...item, ai_generated: item.summary !== null })) });
 }
 
 async function recordRoute(request: Request, env: Env, user: number, table: "comments" | "thoughts", articleId?: number): Promise<Response> {
@@ -307,7 +399,7 @@ async function recordRoute(request: Request, env: Env, user: number, table: "com
   if (request.method === "POST") {
     const data = await body(request);
     text = typeof data?.body === "string" ? data.body.trim() : "";
-    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (!text || charCount(text) > 500) return reply(request, env, 400, { error: "invalid_input" });
     if (table === "thoughts" && data?.article_id !== undefined && data.article_id !== null) {
       if (!Number.isSafeInteger(data.article_id)) return reply(request, env, 400, { error: "invalid_input" });
       target = Number(data.article_id);
@@ -390,7 +482,7 @@ async function issuesRoute(request: Request, env: Env, url: URL): Promise<Respon
   const rawOffset = url.searchParams.get("offset") ?? "0";
   const offset = /^\d+$/.test(rawOffset) ? Number(rawOffset) : Number.NaN;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000) return reply(request, env, 400, { error: "invalid_filter" });
-  return reply(request, env, 200, { items: await listIssues(env.DB, offset) });
+  return reply(request, env, 200, { items: await listIssues(env.DB, offset, isTeamOnlyFeed(env)) });
 }
 
 async function issueDetailRoute(request: Request, env: Env, issueId: number): Promise<Response> {
@@ -417,7 +509,7 @@ async function homeRoute(request: Request, env: Env, url: URL): Promise<Response
     return reply(request, env, 400, { error: "invalid_filter" });
   }
   const personalization = user === null ? false : (await getRecommendationSettings(env.DB, user)).personalization;
-  const result = await homeFeed(env.DB, user, guestSince, category, sort as "recommended" | "newest", offset, nowSeconds, personalization);
+  const result = await homeFeed(env.DB, user, guestSince, category, sort as "recommended" | "newest", offset, nowSeconds, personalization, isTeamOnlyFeed(env));
   return reply(request, env, 200, result);
 }
 
@@ -443,27 +535,23 @@ async function issueCommentsRoute(request: Request, env: Env, url: URL, parts: s
   if (request.headers.has("Authorization") && user === null) return reply(request, env, 401, { error: "login_required" });
   if (request.method === "GET") {
     if (!["latest", "reactions", "diverse"].includes(sort)) return reply(request, env, 400, { error: "invalid_filter" });
-    const groups = sort === "diverse" ? await cachedGroupAssignments(env.DB, issueId) : undefined;
-    const items = await listComments(env.DB, issueId, user, sort as "latest" | "reactions" | "diverse", groups);
-    const withReplies = await Promise.all(items.map(async comment => {
-      const root = await applyToneFilter(env, comment, toneFilter === "true");
-      const replies = await Promise.all((await getReplies(env.DB, comment.id, user)).slice(0, 2)
-        .map(reply => applyToneFilter(env, reply, toneFilter === "true")));
-      return { ...root, replies };
-    }));
-    return reply(request, env, 200, { items: withReplies });
+    if (url.searchParams.has("group") && !await getIssue(env.DB, issueId)) return reply(request, env, 404, { error: "not_found" });
+    return commentListResponse(request, env, url, issueId, user, sort as "latest" | "reactions" | "diverse", toneFilter === "true");
   }
   if (request.method === "POST") {
     if (user === null) return reply(request, env, 401, { error: "login_required" });
     const data = await body(request);
     const text = typeof data?.body === "string" ? data.body.trim() : "";
     const parentId = data?.parent_id === null || data?.parent_id === undefined ? null : Number(data.parent_id);
-    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (!text || charCount(text) > 500) return reply(request, env, 400, { error: "invalid_input" });
     if (parentId !== null && (!Number.isSafeInteger(parentId) || parentId <= 0)) return reply(request, env, 400, { error: "invalid_input" });
+    if (await commentsInLastMinute(env.DB, user) >= 5) return reply(request, env, 429, { error: "rate_limited" });
     const articleId = await anchorArticleForIssue(env.DB, issueId);
     if (articleId === null) return reply(request, env, 404, { error: "not_found" });
     try {
-      const comment = await createComment(env.DB, user, issueId, parentId, text, articleId);
+      const comment = await createComment(env.DB, user, issueId, parentId, text, articleId, {
+        fromDraft: data?.fromDraft === true, draftEdited: data?.draftEdited === true,
+      });
       return reply(request, env, 201, comment);
     } catch {
       return reply(request, env, 400, { error: "invalid_input" });
@@ -510,7 +598,7 @@ async function commentRoute(request: Request, env: Env, url: URL, parts: string[
   if (request.method === "PATCH") {
     const data = await body(request);
     const text = typeof data?.body === "string" ? data.body.trim() : "";
-    if (!text || charCount(text) > 1000) return reply(request, env, 400, { error: "invalid_input" });
+    if (!text || charCount(text) > 500) return reply(request, env, 400, { error: "invalid_input" });
     const result = await editComment(env.DB, user, id, text);
     if (!result) return reply(request, env, 404, { error: "not_found" });
     return reply(request, env, 200, result);
@@ -588,7 +676,76 @@ async function aiRoute(request: Request, env: Env, path: string): Promise<Respon
     const draft = await aiCommentDraft(env, { title: issue.title, category: issue.category }, buffer);
     return reply(request, env, 200, { draft });
   }
+  if (path === "/v1/ai/thought-next") {
+    const input = validateThoughtNextRequest(data);
+    if (!input) return reply(request, env, 400, { error: "invalid_input" });
+    const issue = await getIssue(env.DB, input.issue_id);
+    if (!issue) return reply(request, env, 404, { error: "not_found" });
+    // A team-authored flow is served as written; AI only fills issues without one.
+    const authored = (await getTeamIssue(env.DB, input.issue_id, false))?.thought_flow ?? null;
+    if (authored) {
+      const step1 = input.answers.step1;
+      if (step1.kind === "choice" && ![THOUGHT_STEP1_UNSURE, THOUGHT_UNSURE].includes(step1.value) && !authored.issues.includes(step1.value as never)) {
+        return reply(request, env, 400, { error: "invalid_input" });
+      }
+      return reply(request, env, 200, { step: input.step, ...authoredNext(authored, input), fallback: false, source: "authored" });
+    }
+    const selectedIssue = input.answers.step1.value;
+    if (input.answers.step1.kind === "choice" && !["아직 잘 모르겠어요", "아직 모르겠어요"].includes(selectedIssue)
+      && !issue.briefing?.thought_start?.issues.includes(selectedIssue)) {
+      return reply(request, env, 400, { error: "invalid_input" });
+    }
+    const result = await aiThoughtNext(env, {
+      title: issue.title,
+      category: issue.category,
+      summary: issue.summary,
+      briefing: issue.briefing ? {
+        question: issue.briefing.question ?? null,
+        facts: issue.briefing.facts ?? null,
+        impacts: issue.briefing.impacts ?? null,
+      } : null,
+    }, input);
+    return reply(request, env, 200, { step: input.step, ...result });
+  }
+  if (path === "/v1/ai/thought-why") {
+    const answers = Object.keys(data ?? {}).join(",") === "answers" ? validateThoughtDraftRequest(data)?.answers : null;
+    if (!answers) return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await aiThoughtWhy(env, answers));
+  }
+  if (path === "/v1/ai/thought-polish") {
+    const text = typeof data?.text === "string" ? data.text.trim() : "";
+    if (!text || charCount(text) > 500 || Object.keys(data ?? {}).join(",") !== "text") return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await aiThoughtPolish(env, text));
+  }
+  if (path === "/v1/ai/thought-draft") {
+    const draftRequest = validateThoughtDraftRequest(data);
+    if (!draftRequest) return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, await aiThoughtDraft(env, draftRequest));
+  }
   return reply(request, env, 404, { error: "not_found" });
+}
+
+// Booth mode (event QR flow, DEC-261202-booth-mode): private survey answers
+// and behaviour-event logging per user and public issue.
+async function boothRoute(request: Request, env: Env, parts: string[]): Promise<Response> {
+  const user = await authenticate(request, env);
+  if (!user) return reply(request, env, 401, { error: "login_required" });
+  const issueId = Number(parts[2]);
+  if (!Number.isSafeInteger(issueId) || issueId <= 0 || !await isPublicIssue(env.DB, issueId)) {
+    return reply(request, env, 404, { error: "not_found" });
+  }
+  const action = parts[3];
+  if (action === "me") return reply(request, env, 200, await boothStatus(env.DB, user, issueId));
+  const data = await body(request);
+  if (action === "survey") {
+    const answers = validateBoothSurvey(data);
+    if (!answers) return reply(request, env, 400, { error: "invalid_input" });
+    return reply(request, env, 200, { submitted_at: await saveBoothSurvey(env.DB, user, issueId, answers) });
+  }
+  const events = validateBoothEvents(data);
+  if (!events) return reply(request, env, 400, { error: "invalid_input" });
+  await recordBoothEvents(env.DB, user, issueId, events);
+  return reply(request, env, 200, { accepted: events.length });
 }
 
 async function interestsRoute(request: Request, env: Env, user: number): Promise<Response> {
@@ -659,6 +816,13 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
     return reply(request, env, 200, { items: await listAdminComments(env.DB, mode === "reported", limit, offset) });
   }
   if (path === "/admin/api/dashboard") return reply(request,env,200,await dashboard(env.DB));
+  if (path === "/admin/api/overview") return reply(request, env, 200, await adminOverview(env.DB));
+  if (path === "/admin/api/export") {
+    const table = url.searchParams.get("table") ?? "";
+    if (!isExportTable(table)) return reply(request, env, 400, { error: "invalid_input" });
+    const { csv } = await exportTable(env.DB, table);
+    return csvReply(request, env, csv, `prism-${table}.csv`);
+  }
   if (path === "/admin/api/reports") {
     const limit = Number(url.searchParams.get("limit") ?? "50");
     const offset = Number(url.searchParams.get("offset") ?? "0");
@@ -755,11 +919,14 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
   }
   if (path === "/admin/api/issues" && request.method === "POST") {
     const data = await body(request, 128_000);
+    const briefingError = teamIssueBriefingError(data);
+    if (briefingError) return reply(request, env, 400, { error: "invalid_briefing", detail: briefingError });
     const input = validateTeamIssue(data);
     if (!input) return reply(request, env, 400, { error: "invalid_input" });
     const requestedStatus = data?.status;
     if (requestedStatus !== undefined && requestedStatus !== "draft" && requestedStatus !== "published") return reply(request,env,400,{error:"invalid_input"});
     const id = await createTeamIssue(env.DB, input, requestedStatus === "published" ? "published" : "draft");
+    if (typeof id !== "number") return reply(request, env, 400, { error: "invalid_briefing", detail: id.briefing_error });
     return reply(request, env, 201, { item: await getTeamIssue(env.DB, id) });
   }
   const commentMatch = path.match(/^\/admin\/api\/comments\/(\d+)(?:\/(hide|unhide))?$/);
@@ -784,14 +951,34 @@ async function adminRoute(request: Request, env: Env, url: URL, path: string): P
       return item ? reply(request, env, 200, { item }) : reply(request, env, 404, { error: "not_found" });
     }
     if (request.method === "DELETE") return await deleteTeamIssue(env.DB,id) ? reply(request,env,200,{status:"ok"}) : reply(request,env,404,{error:"not_found"});
-    const input = validateTeamIssue(await body(request, 128_000));
+    const data = await body(request, 128_000);
+    const briefingError = teamIssueBriefingError(data);
+    if (briefingError) return reply(request, env, 400, { error: "invalid_briefing", detail: briefingError });
+    const input = validateTeamIssue(data);
     if (!input) return reply(request, env, 400, { error: "invalid_input" });
-    if (!await updateTeamIssue(env.DB, id, input)) return reply(request, env, 404, { error: "not_found" });
+    const updated = await updateTeamIssue(env.DB, id, input);
+    if (typeof updated === "object") return reply(request, env, 400, { error: "invalid_briefing", detail: updated.briefing_error });
+    if (!updated) return reply(request, env, 404, { error: "not_found" });
     return reply(request, env, 200, { item: await getTeamIssue(env.DB, id) });
   }
-  const teamStatusMatch = path.match(/^\/admin\/api\/issues\/(\d+)\/(publish|unpublish)$/);
+  const teamStatusMatch = path.match(/^\/admin\/api\/issues\/(\d+)\/(publish|unpublish|regenerate-briefing|regenerate-map)$/);
   if (teamStatusMatch) {
     const id = Number(teamStatusMatch[1]);
+    if (teamStatusMatch[2] === "regenerate-briefing") {
+      return await scheduleTeamBriefingRegeneration(env.DB,id)
+        ? reply(request,env,200,{status:"ok",action:"regenerate-briefing"})
+        : reply(request,env,404,{error:"not_found"});
+    }
+    if (teamStatusMatch[2] === "regenerate-map") {
+      // The next opinion-map read rebuilds from the current visible comments.
+      const issue = await getTeamIssue(env.DB, id, false);
+      if (!issue) return reply(request, env, 404, { error: "not_found" });
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM opinion_map_analyses WHERE issue_id=?").bind(id),
+        env.DB.prepare("DELETE FROM opinion_map_locks WHERE issue_id=?").bind(id),
+      ]);
+      return reply(request, env, 200, { status: "ok", action: "regenerate-map", started: true });
+    }
     const status = teamStatusMatch[2] === "publish" ? "published" : "draft";
     return await setTeamIssueStatus(env.DB,id,status) ? reply(request,env,200,{status}) : reply(request,env,404,{error:"not_found"});
   }
@@ -806,12 +993,14 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (!methodPathAllowed(path, method)) return reply(request, env, 404, { error: "not_found" });
   if (path.startsWith("/admin/api/")) return adminRoute(request, env, url, path);
   if (path === "/v1/notices") return reply(request, env, 200, { items: await listNotices(env.DB) });
+  if (path === "/v1/nickname/check") return nicknameCheckRoute(request, env, url);
+  if (path === "/v1/events") return appEventsRoute(request, env);
   if (["POST","PATCH","DELETE"].includes(method) && isUgcWritePath(path)) {
     const user = await authenticate(request, env);
     if (user !== null && await isUserSuspended(env.DB, user)) return reply(request, env, 403, { error: "user_suspended" });
   }
   if (path === "/health") return reply(request, env, 200, { status: "ok" });
-  if (path === "/v1/categories") return reply(request, env, 200, { items: CATEGORIES });
+  if (path === "/v1/categories") return reply(request, env, 200, { items: ACTIVE_CATEGORIES });
   // Public, non-secret: the app compares this with its own version (DEC for MVP G).
   if (path === "/v1/app/version") return reply(request, env, 200, { latest: env.LATEST_APP_VERSION?.trim() || null });
   if (path === "/v1/issues") return issuesRoute(request, env, url);
@@ -826,6 +1015,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (/^\/v1\/comments\/\d+/.test(path)) return commentRoute(request, env, url, path.split("/").filter(Boolean));
   if (/^\/v1\/users\/\d+\/(block|profile-stats)$/.test(path)) return userRoute(request, env, url, path.split("/").filter(Boolean));
   if (path.startsWith("/v1/ai/")) return aiRoute(request, env, path);
+  if (path.startsWith("/v1/booth/")) return boothRoute(request, env, path.split("/").filter(Boolean));
   return privateRoute(request, env, url, path.split("/").filter(Boolean));
 }
 

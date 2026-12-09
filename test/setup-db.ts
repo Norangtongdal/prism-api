@@ -22,6 +22,13 @@ import issueChangeNotesMigration from "../migrations/0022_issue_change_notes.sql
 import adminToolsMigration from "../migrations/0023_admin_tools.sql?raw";
 import adminExtendedMigration from "../migrations/0024_admin_extended.sql?raw";
 import nicknameClaimsMigration from "../migrations/0025_nickname_claims.sql?raw";
+import thoughtFlowV2Migration from "../migrations/0026_thought_flow_v2.sql?raw";
+import teamIssueBriefingMigration from "../migrations/0027_team_issue_briefing.sql?raw";
+import nullableChangeNotesMigration from "../migrations/0028_nullable_change_notes.sql?raw";
+import boothModeMigration from "../migrations/0029_booth_mode.sql?raw";
+import teamThoughtFlowMigration from "../migrations/0030_team_thought_flow.sql?raw";
+import teamBriefingAuthoredMigration from "../migrations/0033_team_briefing_authored.sql?raw";
+import demoAlignMigration from "../migrations/0034_demo_align.sql?raw";
 
 export async function initializeSchema(db: D1Database): Promise<void> {
   await db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -55,4 +62,11 @@ export async function initializeSchema(db: D1Database): Promise<void> {
   await db.batch(adminToolsMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(adminExtendedMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   await db.batch(nicknameClaimsMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(thoughtFlowV2Migration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(teamIssueBriefingMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(nullableChangeNotesMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(boothModeMigration.split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(teamThoughtFlowMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(teamBriefingAuthoredMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  await db.batch(demoAlignMigration.replace(/^--.*$/gmu, "").split(";").map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 }

@@ -38,12 +38,15 @@ describe("JSON schema limits never exceed the validator limits", () => {
     const impact = schema.impacts.items.properties;
     expect(schema.question.maxLength).toBe(BRIEFING_LIMITS.question);
     expect(schema.facts.items.maxLength).toBe(BRIEFING_LIMITS.fact);
+    expect(schema.fact_titles.items.maxLength).toBe(BRIEFING_LIMITS.factTitle);
+    expect(schema.related_reasons.items.maxLength).toBe(BRIEFING_LIMITS.relatedReason);
     expect(impact.situation.maxLength).toBe(BRIEFING_LIMITS.impactSituation);
     for (const key of ["change", "worry", "unknown"]) expect(impact[key].maxLength).toBe(BRIEFING_LIMITS.impactSentence);
-    expect(schema.applies_to.maxLength).toBe(BRIEFING_LIMITS.appliesTo);
+    expect(schema.thought_start.properties.question.maxLength).toBe(BRIEFING_LIMITS.thoughtStartQuestion);
+    expect(schema.thought_start.properties.issues.items.maxLength).toBe(BRIEFING_LIMITS.thoughtStartIssue);
     // The briefing validator only accepts 해요체 sentences ("...요."), so the prompt must ask for it.
     expect(body.messages[0].content).toContain("해요체");
-    expect(body.messages[0].content).not.toContain("합니다체");
+    expect(body.messages[0].content).toContain("not 다체 or 합니다체");
   });
 
   it("opinion_map", async () => {
@@ -77,6 +80,7 @@ describe("output token caps", () => {
       comment_rewrite: 1000 + 40,
       comment_questions: 3 * 120 + 3 * 12 + 6 * (12 + 120) + 120, // schema maximum plus JSON punctuation
       comment_draft: 1000 + 40,          // validator ceiling; the prompt asks for 2-3 sentences
+      thought_draft: 220 + 40,
     };
     for (const [kind, chars] of Object.entries(longestChars) as [AIRequestKind, number][]) {
       // comment_draft is allowed to be shorter in practice, so it is checked against 1/2 of its ceiling.

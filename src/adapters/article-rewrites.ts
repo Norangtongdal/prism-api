@@ -8,7 +8,9 @@
 //!
 //! Budget, backoff and billing are the DEC-014 contract: every provider call
 //! reserves, settles and records failures exactly like summaries, and no ledger
-//! semantics change here.
+//! semantics change here. Target selection also shares the article recency
+//! window (`ARTICLE_AI_RECENCY_WINDOW_SECONDS`) so the dedicated AI cron never
+//! reaches into the backlog that predates it.
 
 import {
   ARTICLE_REPORT_MAX_INPUT_BYTES,
@@ -24,6 +26,7 @@ import {
 import { utcMonth } from "../core/summaries";
 import { generateArticleReportAI, generateArticleRewriteAI, settleCharge } from "./openrouter";
 import {
+  ARTICLE_AI_RECENCY_WINDOW_SECONDS,
   SUMMARY_BACKOFF_COOLDOWN_SECONDS,
   SUMMARY_BACKOFF_MAX_ATTEMPTS,
   clearSummaryAttempt,
@@ -34,8 +37,8 @@ import {
 } from "./summaries";
 import type { ArticleReport, Env } from "../types";
 
-const MAX_REPORTS_PER_RUN = 2;
-const MAX_REWRITES_PER_RUN = 2;
+const MAX_REPORTS_PER_RUN = 4;
+const MAX_REWRITES_PER_RUN = 4;
 const SUMMARY_BACKOFF_KIND_REPORT = "article_report";
 const SUMMARY_BACKOFF_KIND_REWRITE = "article_rewrite";
 
@@ -54,13 +57,15 @@ function randomSeed(): number {
 // remotely the selection degrades to "no targets" (structured log) so the cron
 // never fails on the missing columns, matching the 0018 pattern.
 async function reportTargets(db: D1Database, nowSeconds: number): Promise<ReportTarget[]> {
+  const since = nowSeconds - ARTICLE_AI_RECENCY_WINDOW_SECONDS;
   try {
     return (await db.prepare(`SELECT id,title,provider,category,body,rewrite_seed FROM articles
       WHERE body IS NOT NULL AND rewrite_report IS NULL AND rewrite_eligible_sentences IS NULL
+      AND body_fetched_at>=?
       AND NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_REPORT}' AND b.target_id=articles.id
         AND b.attempts>=? AND b.last_attempt>?)
       ORDER BY body_fetched_at DESC,id DESC LIMIT ?`)
-      .bind(SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_REPORTS_PER_RUN)
+      .bind(since, SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_REPORTS_PER_RUN)
       .all<ReportTarget>()).results;
   } catch {
     console.warn(JSON.stringify({ event: "rewrite_migration_pending", stage: "report", reason: "migration_0019_pending" }));
@@ -69,13 +74,15 @@ async function reportTargets(db: D1Database, nowSeconds: number): Promise<Report
 }
 
 async function rewriteTargets(db: D1Database, nowSeconds: number): Promise<RewriteTarget[]> {
+  const since = nowSeconds - ARTICLE_AI_RECENCY_WINDOW_SECONDS;
   try {
     return (await db.prepare(`SELECT id,title,provider,category,body,rewrite_report FROM articles
       WHERE body IS NOT NULL AND rewrite_report IS NOT NULL AND rewrite_body IS NULL
+      AND body_fetched_at>=?
       AND NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_REWRITE}' AND b.target_id=articles.id
         AND b.attempts>=? AND b.last_attempt>?)
       ORDER BY body_fetched_at DESC,id DESC LIMIT ?`)
-      .bind(SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_REWRITES_PER_RUN)
+      .bind(since, SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_REWRITES_PER_RUN)
       .all<RewriteTarget>()).results;
   } catch {
     console.warn(JSON.stringify({ event: "rewrite_migration_pending", stage: "rewrite", reason: "migration_0019_pending" }));
@@ -196,8 +203,11 @@ async function generateArticleRewrite(env: Env, target: RewriteTarget, month: st
 }
 
 /// Two passes per cron: at most MAX_REPORTS_PER_RUN reports, then at most
-/// MAX_REWRITES_PER_RUN rewrites, so the run stays inside the 4-call rewrite
-/// share of the 50-subrequest budget.
+/// MAX_REWRITES_PER_RUN rewrites (4 + 4 = 8 provider calls). Reports must be
+/// raised with the rewrites because a rewrite needs a stored report first; at
+/// two reports per run the report stage, not the rewrite stage, would cap the
+/// hourly output. The two passes share the invocation's external request
+/// budget with the other stages (see the cron breakdown in src/index.ts).
 export async function generatePendingRewrites(env: Env, nowSeconds: number): Promise<RewriteMetrics> {
   const month = utcMonth(nowSeconds);
   const capMicros = configuredCapMicros(env);

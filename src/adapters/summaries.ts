@@ -1,11 +1,31 @@
 import { generateIssueBriefingAI, generateIssueChangeNoteAI, generateSummary, settleCharge, type ProviderFailureResult } from "./openrouter";
 import { utcMonth } from "../core/summaries";
+import { PUBLIC_ARTICLE_FILTER } from "./db";
 import type { Article, BriefingData, Env } from "../types";
 
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
 const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
 const RESERVATION_LEASE_SECONDS = 120;
-const MAX_SUMMARIES_PER_RUN = 4;
+const MAX_SUMMARIES_PER_RUN = 2;
+// Article-level AI stages (article summaries, rewrite reports, rewrites) only
+// consider articles whose body was fetched inside this rolling window. The
+// dedicated AI cron would otherwise start draining the pre-existing
+// unprocessed backlog as soon as its throughput exceeds the hourly inflow;
+// the user decision is to generate AI output for newly ingested articles only.
+// Six hours spans 36 scheduled AI executions (six per hour: five AI-only runs
+// plus the hourly ingestion run), long enough for a transient provider failure
+// to clear, and every article older than the window — including the backlog
+// that predates this change — is never selected again.
+export const ARTICLE_AI_RECENCY_WINDOW_SECONDS = 6 * 3600;
+// Issue-level AI stages (issue briefings, change notes) follow the same "new
+// content only" rule: an issue is recent when its newest member article body
+// was fetched inside this window. The issue row's `updated_at` is not usable —
+// every hourly rebuild rewrites it (stagedIssue/stagedCarriedIssue), so a
+// no-change rebuild looks as fresh as a new source. Kept as its own constant so
+// the article and issue windows can diverge; both start at 6 hours, which is
+// what keeps an issue eligible across the six AI executions per hour that
+// follow its newest source.
+export const ISSUE_AI_RECENCY_WINDOW_SECONDS = 6 * 3600;
 // Backoff: a target that failed this many consecutive provider attempts is
 // skipped until its last attempt is older than the cooldown, then retried
 // (one attempt per cooldown period) so failures never starve other targets
@@ -14,8 +34,14 @@ export const SUMMARY_BACKOFF_MAX_ATTEMPTS = 5;
 export const SUMMARY_BACKOFF_COOLDOWN_SECONDS = 86_400;
 const SUMMARY_BACKOFF_KIND_ARTICLE = "article";
 const SUMMARY_BACKOFF_KIND_ISSUE = "issue";
+const SUMMARY_BACKOFF_KIND_TEAM_ISSUE = "team_issue";
 const SUMMARY_BACKOFF_KIND_CHANGE_NOTE = "change_note";
 const MAX_CHANGE_NOTES_PER_RUN = 2;
+// Team issues are admin-created and few, so the per-run cap is deliberately
+// smaller than the crawler issue cap. They are not subject to the crawler
+// recency window: a published team issue without a briefing stays eligible
+// until it is generated or its backoff cooldown suppresses it.
+const MAX_TEAM_BRIEFINGS_PER_RUN = 1;
 // Source titles per update group fed to the change-note prompt (kept small on purpose).
 const CHANGE_NOTE_SOURCES_PER_GROUP = 4;
 
@@ -33,6 +59,8 @@ type Target = { id: number; body: string };
 type IssueSource = { id: number; title: string; provider: string; body: string };
 type IssueCandidate = Article;
 type IssueTarget = { id: number; generation_id: string; cluster_key: string; title: string; category: string; archived: boolean; sources: IssueSource[]; related: IssueCandidate[] };
+type TeamBriefingSource = { id: number; title: string; provider: string };
+type TeamBriefingTarget = { id: number; title: string; category: string; summary: string; body: string; briefing_stale_token: string | null; sources: TeamBriefingSource[] };
 
 export async function reserveSummaryBudget(db: D1Database, month: string, nowSeconds: number, capMicros: number): Promise<Reservation | null> {
   await db.prepare("INSERT OR IGNORE INTO summary_budget(month) VALUES(?)").bind(month).run();
@@ -76,19 +104,23 @@ async function articleTargets(db: D1Database, nowSeconds: number): Promise<Targe
   // The backoff filter requires migration 0018; until it is applied remotely
   // the query degrades to the unfiltered target selection (structured log)
   // so the cron never fails on the missing table.
+  const since = nowSeconds - ARTICLE_AI_RECENCY_WINDOW_SECONDS;
   try {
     return (await db.prepare(`SELECT id,substr(body,1,12000) body FROM articles WHERE body IS NOT NULL AND summary IS NULL
+      AND body_fetched_at>=?
       AND NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_ARTICLE}' AND b.target_id=articles.id
         AND b.attempts>=? AND b.last_attempt>?)
-      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_SUMMARIES_PER_RUN).all<Target>()).results;
+      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(since, SUMMARY_BACKOFF_MAX_ATTEMPTS, nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS, MAX_SUMMARIES_PER_RUN).all<Target>()).results;
   } catch {
     console.warn(JSON.stringify({ event: "summary_backoff_unavailable", stage: "article", reason: "migration_0018_pending" }));
     return (await db.prepare(`SELECT id,substr(body,1,12000) body FROM articles WHERE body IS NOT NULL AND summary IS NULL
-      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(MAX_SUMMARIES_PER_RUN).all<Target>()).results;
+      AND body_fetched_at>=?
+      ORDER BY body_fetched_at DESC,id DESC LIMIT ?`).bind(since, MAX_SUMMARIES_PER_RUN).all<Target>()).results;
   }
 }
 
 async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTarget[]> {
+  const since = nowSeconds - ISSUE_AI_RECENCY_WINDOW_SECONDS;
   const backoffFilter = (kind: string, idColumn: string) =>
     `NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${kind}' AND b.target_id=${idColumn}
       AND b.attempts>=${SUMMARY_BACKOFF_MAX_ATTEMPTS} AND b.last_attempt>${nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS})`;
@@ -100,7 +132,8 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
     FROM issue_generation_issues i JOIN issue_generation_state state ON state.generation_id=i.generation_id
     WHERE state.singleton=1 AND i.briefing_data IS NULL
       AND EXISTS(SELECT 1 FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
-        WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL)
+        WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key AND a.body IS NOT NULL
+          AND a.body_fetched_at>=?)
       ${withBackoff ? "AND " + backoffFilter(SUMMARY_BACKOFF_KIND_ISSUE, "i.issue_id") : ""}
     UNION ALL
     SELECT a.issue_id,'' generation_id,a.cluster_key,a.title,a.category,1 archived,a.updated_at
@@ -108,7 +141,7 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
       AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN issue_generation_state s ON s.generation_id=c.generation_id
         WHERE s.singleton=1 AND c.issue_id=a.issue_id)
       AND EXISTS(SELECT 1 FROM archived_issue_articles ia JOIN articles x ON x.id=ia.article_id
-        WHERE ia.issue_id=a.issue_id AND x.body IS NOT NULL)
+        WHERE ia.issue_id=a.issue_id AND x.body IS NOT NULL AND x.body_fetched_at>=?)
       ${withBackoff ? "AND " + backoffFilter(SUMMARY_BACKOFF_KIND_ISSUE, "a.issue_id") : ""}
     ORDER BY updated_at DESC LIMIT ?`;
   const hydrate = async (issue: Omit<IssueTarget, "sources" | "related">): Promise<IssueTarget> => {
@@ -121,25 +154,109 @@ async function issueTargets(db: D1Database, nowSeconds: number): Promise<IssueTa
             JOIN articles a ON a.id=ia.article_id WHERE ia.generation_id=? AND ia.cluster_key=? AND a.body IS NOT NULL
             ORDER BY a.id LIMIT 4`).bind(issue.generation_id, issue.cluster_key).all<IssueSource>(),
       issue.archived
-        ? db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles a
-            WHERE a.category=? AND a.body IS NOT NULL AND a.id NOT IN
+        ? db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles
+            WHERE category=? AND body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER} AND id NOT IN
               (SELECT article_id FROM archived_issue_articles WHERE issue_id=?)
-            ORDER BY a.fetched_at DESC,a.id DESC LIMIT 8`).bind(issue.category, issue.id).all<Omit<Article, "ai_generated">>()
-        : db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles a
-            WHERE a.category=? AND a.body IS NOT NULL AND a.id NOT IN
+            ORDER BY fetched_at DESC,id DESC LIMIT 8`).bind(issue.category, issue.id).all<Omit<Article, "ai_generated">>()
+        : db.prepare(`SELECT id,url,title,provider,category,published_at,summary,summary_model FROM articles
+            WHERE category=? AND body IS NOT NULL AND ${PUBLIC_ARTICLE_FILTER} AND id NOT IN
               (SELECT article_id FROM issue_generation_articles WHERE generation_id=? AND cluster_key=?)
-            ORDER BY a.fetched_at DESC,a.id DESC LIMIT 8`).bind(issue.category, issue.generation_id, issue.cluster_key).all<Omit<Article, "ai_generated">>(),
+            ORDER BY fetched_at DESC,id DESC LIMIT 8`).bind(issue.category, issue.generation_id, issue.cluster_key).all<Omit<Article, "ai_generated">>(),
     ]);
     return { ...issue, sources: sources.results, related: related.results.map(item => ({ ...item, ai_generated: item.summary !== null })) };
   };
   try {
-    const rows = await db.prepare(selectBase(true)).bind(MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
+    const rows = await db.prepare(selectBase(true)).bind(since, since, MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
     return await Promise.all(rows.results.map(hydrate));
   } catch {
     console.warn(JSON.stringify({ event: "summary_backoff_unavailable", stage: "issue", reason: "migration_0018_pending" }));
-    const rows = await db.prepare(selectBase(false)).bind(MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
+    const rows = await db.prepare(selectBase(false)).bind(since, since, MAX_SUMMARIES_PER_RUN).all<Omit<IssueTarget, "sources" | "related">>();
     return await Promise.all(rows.results.map(hydrate));
   }
+}
+
+// Published team issues reuse the crawler briefing path: same prompt/schema,
+// same monthly reservation ledger, same backoff table. The only differences are
+// the target table, the admin-written summary/body as extra prompt context, and
+// the empty related-candidate set (team issues have no crawl pool). The select
+// degrades to an empty list until migrations 0027 and 0033 add the briefing
+// columns, so the cron keeps running between deploy and migration application.
+async function teamIssueTargets(db: D1Database, nowSeconds: number): Promise<TeamBriefingTarget[]> {
+  const backoff = `NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_TEAM_ISSUE}' AND b.target_id=team_issues.id
+    AND b.attempts>=${SUMMARY_BACKOFF_MAX_ATTEMPTS} AND b.last_attempt>${nowSeconds - SUMMARY_BACKOFF_COOLDOWN_SECONDS})`;
+  try {
+    // A row is due when it has no briefing yet or an edit marked it stale
+    // (DEC-261209-team-briefing-authored-5d1e); a stale row keeps serving its
+    // previous briefing until this stage replaces it.
+    const rows = await db.prepare(`SELECT id,title,category,summary,body,briefing_stale_token FROM team_issues
+      WHERE status='published' AND (briefing_data IS NULL OR briefing_stale_token IS NOT NULL) AND ${backoff}
+      ORDER BY updated_at DESC,id DESC LIMIT ?`).bind(MAX_TEAM_BRIEFINGS_PER_RUN)
+      .all<Omit<TeamBriefingTarget, "sources">>();
+    return await Promise.all(rows.results.map(async row => {
+      const sources = await db.prepare(`SELECT article_id id,title,provider FROM team_issue_sources
+        WHERE issue_id=? ORDER BY position LIMIT 8`).bind(row.id).all<TeamBriefingSource>();
+      return { ...row, sources: sources.results };
+    }));
+  } catch {
+    console.warn(JSON.stringify({ event: "team_briefing_unavailable", reason: "migration_0033_pending" }));
+    return [];
+  }
+}
+
+async function generateTeamIssueBriefing(env: Env, target: TeamBriefingTarget, month: string, nowSeconds: number, capMicros: number): Promise<"generated" | "skipped" | "budget_cap"> {
+  const reservation = await reserveSummaryBudget(env.DB, month, nowSeconds, capMicros);
+  if (!reservation) {
+    console.warn(JSON.stringify({ event: "summary_budget_cap", kind: "team_issue" }));
+    return "budget_cap";
+  }
+  const input = JSON.stringify({
+    issue: { id: target.id, title: target.title, category: target.category },
+    team_summary: target.summary,
+    team_body: target.body,
+    sources: target.sources,
+    related_candidates: [],
+  });
+  let generated: Awaited<ReturnType<typeof generateIssueBriefingAI>>;
+  try {
+    generated = await generateIssueBriefingAI(env, input, target.sources.map(source => source.id), [], reservation.amount);
+  } catch {
+    await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_TEAM_ISSUE, target.id, nowSeconds);
+    await settleSummaryBudget(env.DB, reservation, null);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "team_issue", issue_id: target.id, reason: "provider_failure" }));
+    return "skipped";
+  }
+  if (!generated.ok) {
+    await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_TEAM_ISSUE, target.id, nowSeconds);
+    await settleSummaryBudget(env.DB, reservation, settleCharge(generated));
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "team_issue", issue_id: target.id, reason: generated.kind, stage_reason: generated.stageReason ?? null, billing: generated.billing }));
+    return "skipped";
+  }
+  if (generated.costMicros > reservation.amount) {
+    await recordSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_TEAM_ISSUE, target.id, nowSeconds);
+    await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "team_issue", issue_id: target.id, reason: "provider_cost_exceeded_reservation" }));
+    return "skipped";
+  }
+  const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
+    input_source_ids: target.sources.map(source => source.id),
+    fact_titles: generated.output.fact_titles,
+    perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: [],
+    question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
+    thought_start: generated.output.thought_start };
+  // Write only if no edit happened since the target was read: a newer
+  // summary/body/source edit sets a new stale token, so this result is
+  // discarded and the row stays due for the edited content. Authored fields
+  // live in `briefing_authored_json`, which this stage never writes.
+  const result = await env.DB.prepare(`UPDATE team_issues SET briefing_data=?,briefing_model=?,briefing_stale_token=NULL
+    WHERE id=? AND status='published' AND briefing_stale_token IS ? AND (? IS NOT NULL OR briefing_data IS NULL)`)
+    .bind(JSON.stringify(briefing), generated.model, target.id, target.briefing_stale_token, target.briefing_stale_token).run();
+  await settleSummaryBudget(env.DB, reservation, generated.costMicros);
+  if (!result.meta.changes) {
+    console.warn(JSON.stringify({ event: "summary_generation_skipped", kind: "team_issue", issue_id: target.id, reason: "stale_target" }));
+    return "skipped";
+  }
+  await clearSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_TEAM_ISSUE, target.id);
+  return "generated";
 }
 
 async function generateArticleSummary(env: Env, target: Target, month: string, nowSeconds: number, capMicros: number): Promise<"generated" | "skipped" | "budget_cap"> {
@@ -207,8 +324,11 @@ async function generateIssueBriefing(env: Env, issue: IssueTarget, month: string
   }
   const relatedIds = new Set(generated.output.related_refs);
   const briefing: BriefingData = { body: generated.output.body, unconfirmed: generated.output.unconfirmed,
+    input_source_ids: issue.sources.map(source => source.id),
+    fact_titles: generated.output.fact_titles, related_reasons: generated.output.related_reasons,
     perspectives: generated.output.perspectives, concerns: generated.output.concerns, related: issue.related.filter(item => relatedIds.has(item.id)),
-    question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts, applies_to: generated.output.applies_to };
+    question: generated.output.question, facts: generated.output.facts, impacts: generated.output.impacts,
+    thought_start: generated.output.thought_start };
   if (issue.archived) {
     await env.DB.prepare("UPDATE archived_issues SET summary=?,summary_model=?,briefing_data=? WHERE issue_id=? AND briefing_data IS NULL")
       .bind(generated.output.summary, generated.model, JSON.stringify(briefing), issue.id).run();
@@ -233,9 +353,16 @@ type ChangeNoteTarget = { id: number; generation_id: string; cluster_key: string
 // Latest-update note selection (DEC-261119-article-image-change-note-6a4e): an issue is due only
 // when its newest source hour is newer than the stored marker. Identical crawls never re-trigger.
 async function changeNoteTargets(db: D1Database, nowSeconds: number): Promise<ChangeNoteTarget[]> {
+  const since = nowSeconds - ISSUE_AI_RECENCY_WINDOW_SECONDS;
   const liveLatest = `(SELECT MAX(a.fetched_at) FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
     WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key)`;
   const archivedLatest = `(SELECT MAX(a.fetched_at) FROM archived_issue_articles ia JOIN articles a ON a.id=ia.article_id
+    WHERE ia.issue_id=x.issue_id)`;
+  // Same "new content only" rule as briefings: only an issue whose newest member
+  // body was fetched inside the issue recency window is due.
+  const liveLatestBody = `(SELECT MAX(a.body_fetched_at) FROM issue_generation_articles ia JOIN articles a ON a.id=ia.article_id
+    WHERE ia.generation_id=i.generation_id AND ia.cluster_key=i.cluster_key)`;
+  const archivedLatestBody = `(SELECT MAX(a.body_fetched_at) FROM archived_issue_articles ia JOIN articles a ON a.id=ia.article_id
     WHERE ia.issue_id=x.issue_id)`;
   const backoff = (idColumn: string) =>
     `NOT EXISTS(SELECT 1 FROM summary_backoff b WHERE b.kind='${SUMMARY_BACKOFF_KIND_CHANGE_NOTE}' AND b.target_id=${idColumn}
@@ -244,17 +371,19 @@ async function changeNoteTargets(db: D1Database, nowSeconds: number): Promise<Ch
       SELECT i.issue_id id,i.generation_id,i.cluster_key,i.title,i.category,0 archived,${liveLatest} latest_fetched
       FROM issue_generation_issues i JOIN issue_generation_state state ON state.generation_id=i.generation_id
       WHERE state.singleton=1 AND ${liveLatest} IS NOT NULL
+        AND ${liveLatestBody}>=?
         AND NOT EXISTS(SELECT 1 FROM issue_change_notes n WHERE n.issue_id=i.issue_id AND n.marker>=CAST(${liveLatest}/3600 AS INTEGER))
         AND ${backoff("i.issue_id")}
       UNION ALL
       SELECT x.issue_id,'' generation_id,x.cluster_key,x.title,x.category,1 archived,${archivedLatest} latest_fetched
       FROM archived_issues x
       WHERE ${archivedLatest} IS NOT NULL
+        AND ${archivedLatestBody}>=?
         AND NOT EXISTS(SELECT 1 FROM issue_generation_issues c JOIN issue_generation_state s ON s.generation_id=c.generation_id
           WHERE s.singleton=1 AND c.issue_id=x.issue_id)
         AND NOT EXISTS(SELECT 1 FROM issue_change_notes n WHERE n.issue_id=x.issue_id AND n.marker>=CAST(${archivedLatest}/3600 AS INTEGER))
         AND ${backoff("x.issue_id")}
-    ) ORDER BY latest_fetched DESC LIMIT ?`).bind(MAX_CHANGE_NOTES_PER_RUN).all<ChangeNoteTarget>();
+    ) ORDER BY latest_fetched DESC LIMIT ?`).bind(since, since, MAX_CHANGE_NOTES_PER_RUN).all<ChangeNoteTarget>();
   return rows.results;
 }
 
@@ -310,7 +439,8 @@ async function generateIssueChangeNote(env: Env, target: ChangeNoteTarget, month
   await env.DB.prepare(`INSERT INTO issue_change_notes(issue_id,change_note,change_note_model,marker,generated_at) VALUES(?,?,?,?,?)
     ON CONFLICT(issue_id) DO UPDATE SET change_note=excluded.change_note,change_note_model=excluded.change_note_model,
     marker=excluded.marker,generated_at=excluded.generated_at`)
-    .bind(target.id, generated.output.change_note, generated.model, changeNoteMarker(target.latest_fetched), nowSeconds).run();
+    .bind(target.id, generated.output.change_note || null, generated.output.change_note ? generated.model : null,
+      changeNoteMarker(target.latest_fetched), nowSeconds).run();
   await settleSummaryBudget(env.DB, reservation, generated.costMicros);
   await clearSummaryAttempt(env.DB, SUMMARY_BACKOFF_KIND_CHANGE_NOTE, target.id);
   return "generated";
@@ -343,6 +473,11 @@ export async function generatePendingSummaries(env: Env, nowSeconds: number): Pr
   }
   for (const item of await issueTargets(env.DB, nowSeconds)) {
     const result = await generateIssueBriefing(env, item, month, nowSeconds, capMicros);
+    if (result === "generated") metrics.generated += 1;
+    else metrics.skipped += 1;
+  }
+  for (const item of await teamIssueTargets(env.DB, nowSeconds)) {
+    const result = await generateTeamIssueBriefing(env, item, month, nowSeconds, capMicros);
     if (result === "generated") metrics.generated += 1;
     else metrics.skipped += 1;
   }

@@ -7,31 +7,26 @@ import {
   type ArticleReport,
 } from "../core/article-rewrite";
 import { OPINION_MAP_LIMITS, validateAndNormalizeDraft, type OpinionMapAnalysis } from "../core/opinion-map";
-import { systemPrompt, userContent } from "../core/prompts";
 import { BRIEFING_LIMITS, validateBriefingDraft, type BriefingDraft, type BriefingValidationCheck } from "../core/briefing";
+import { validateThoughtDraftOutput, validateThoughtNextOutput, type ThoughtNextOutput } from "../core/thought-flow";
+import { validateThoughtWhyOutput } from "../core/thought-authored";
+import { systemPrompt, userContent } from "../core/prompts";
 import type { Env } from "../types";
 
 const API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const REQUEST_TIMEOUT_MS = 25_000;
 const MAX_TOKENS = 256;
 const ARTICLE_SUMMARY_MAX_TOKENS = 1024;
-const MAX_RESPONSE_BYTES = 64 * 1024;
-const OPINION_MAP_MAX_INPUT_BYTES = 48_000;
-// Longest question the comment_questions validator accepts (also the JSON-schema limit).
-const COMMENT_QUESTION_MAX = 120;
-
-// Output-token cap per request kind. It is only a ceiling (you pay for tokens actually generated),
-// but too low a value truncates the JSON and the whole call fails as `json_parse`.
-// Korean text costs roughly 1+ token per character, so size caps from the schema's maximum output:
-//   comment_check / comment_rewrite  echo a comment of up to 1,000 characters
-//   comment_questions                3 questions + 3 phrases + up to 6 starters (~1,200 characters)
-//   comment_draft / issue            2-3 sentences, with headroom
 const MAX_TOKENS_BY_KIND: Partial<Record<AIRequestKind, number>> = {
   opinion_map: 8192,
   issue_briefing: 8192,
   article_rewrite: 6144,
   article_report: 3072,
   article: ARTICLE_SUMMARY_MAX_TOKENS,
+  thought_next: 1024,
+  thought_draft: 1536,
+  thought_why: 768,
+  thought_polish: 768,
   comment_questions: 2048,
   comment_check: 2048,
   comment_rewrite: 2048,
@@ -41,6 +36,9 @@ const MAX_TOKENS_BY_KIND: Partial<Record<AIRequestKind, number>> = {
 export function maxTokensFor(kind: AIRequestKind): number {
   return MAX_TOKENS_BY_KIND[kind] ?? MAX_TOKENS;
 }
+const MAX_RESPONSE_BYTES = 64 * 1024;
+const OPINION_MAP_MAX_INPUT_BYTES = 48_000;
+const COMMENT_QUESTION_MAX = 120;
 const CONSERVATIVE_ATTEMPT_COST_MICROS = 20_000;
 const CONSERVATIVE_RETRY_COST_MICROS = 40_000;
 
@@ -55,6 +53,7 @@ export type ProviderResult = { ok: true; result: SummaryResult; costMicros: numb
 export type ProviderStageReason = "input_limit" | "http_body_parse" | "http_body_shape" | "missing_content" | "missing_cost"
   | "json_parse" | "response_shape" | "missing_model" | "validator:summary_payload" | "validator:comment_output"
   | "validator:opinion_map" | `validator:${BriefingValidationCheck}`
+  | "validator:thought_next" | "validator:thought_draft" | "validator:thought_why" | "validator:thought_polish"
   | "validator:change_note" | "validator:article_report" | "validator:article_rewrite";
 export type ProviderFailureResult = { ok: false; kind: ProviderFailure; billing: ProviderBilling; costMicros: number | null; stageReason?: ProviderStageReason };
 
@@ -77,9 +76,10 @@ export function settleCharge(result: ProviderFailureResult): number | null {
 export type CommentAITask = "comment_check" | "comment_rewrite" | "comment_questions" | "comment_draft";
 // Every provider request kind; the rewrite pipeline adds `article_report` and
 // `article_rewrite` to the summary/briefing set.
-export type AIRequestKind = "article" | "issue" | CommentAITask | "opinion_map" | "issue_briefing" | "article_report" | "article_rewrite" | "issue_change_note";
+export type AIRequestKind = "article" | "issue" | CommentAITask | "opinion_map" | "issue_briefing" | "thought_next" | "thought_draft" | "thought_why" | "thought_polish" | "article_report" | "article_rewrite" | "issue_change_note";
 export type OpinionMapAIOutput = OpinionMapAnalysis;
 export type IssueBriefingAIOutput = BriefingDraft;
+export type ThoughtNextAIOutput = ThoughtNextOutput;
 export type ArticleReportAIOutput = ArticleReport;
 export type ArticleRewriteAIOutput = { body: string[] };
 export type CommentM07Item = { label: string; text: string };
@@ -99,13 +99,14 @@ export function providerEndpoint(env: Env): string {
   }
 }
 
-function requestBody(model: string, models: string[], input: string, kind: AIRequestKind, maxRequestUsd: number): string {
+function requestBody(model: string, models: string[], input: string, kind: AIRequestKind, maxRequestUsd: number, systemExtra = ""): string {
   // The briefing and rewrite kinds serialize their own bounded JSON, so the
   // generic byte limiter must not re-cut them mid-payload.
-  const selfBounded = kind === "issue_briefing" || kind === "article_report" || kind === "article_rewrite";
+  const selfBounded = kind === "issue_briefing" || kind === "thought_next" || kind === "thought_draft" || kind === "thought_why" || kind === "thought_polish" || kind === "article_report" || kind === "article_rewrite";
   const content = selfBounded ? input
     : limitUtf8(input, kind === "opinion_map" ? OPINION_MAP_MAX_INPUT_BYTES : SUMMARY_MAX_INPUT_BYTES);
   const isComment = kind.startsWith("comment_");
+  const task = systemPrompt(kind);
   const schema = kind === "comment_check"
     ? { name: "comment_check", strict: true, schema: { type: "object", properties: { flagged: { type: "boolean" }, rewrite: { type: "string" } }, required: ["flagged", "rewrite"], additionalProperties: false } }
     : kind === "comment_rewrite"
@@ -134,26 +135,53 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
             }, required: ["name", "keyword", "claim", "evidence", "alternative", "source_ref"], additionalProperties: false } },
             concerns: { type: "array", maxItems: 4, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.concern } },
             related_refs: { type: "array", maxItems: 8, items: { type: "integer" } },
+            related_reasons: { type: "array", maxItems: 8, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.relatedReason } },
+            fact_titles: { type: "array", minItems: 3, maxItems: 3, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.factTitle } },
             question: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.question },
-            facts: { type: "array", minItems: 2, maxItems: 2, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.fact } },
+            facts: { type: "array", minItems: 3, maxItems: 3, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.fact } },
             impacts: { type: "array", minItems: 3, maxItems: 4, items: { type: "object", properties: {
               situation: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.impactSituation },
               change: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.impactSentence },
               worry: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.impactSentence },
               unknown: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.impactSentence },
             }, required: ["situation", "change", "worry", "unknown"], additionalProperties: false } },
-            applies_to: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.appliesTo },
-          }, required: ["summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs", "question", "facts", "impacts", "applies_to"], additionalProperties: false } }
+            thought_start: { type: "object", properties: {
+              question: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.thoughtStartQuestion },
+              issues: { type: "array", minItems: 4, maxItems: 4, items: { type: "string", minLength: 1, maxLength: BRIEFING_LIMITS.thoughtStartIssue } },
+            }, required: ["question", "issues"], additionalProperties: false },
+          }, required: ["summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs", "related_reasons", "question", "facts", "fact_titles", "impacts", "thought_start"], additionalProperties: false } }
+        : kind === "thought_next"
+          ? { name: "thought_next", strict: true, schema: { type: "object", properties: {
+            question: { type: "string", minLength: 1, maxLength: 200 },
+            keywords: { type: "array", minItems: 3, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 32 } },
+            clues: { type: "array", minItems: 3, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 64 } },
+          }, required: ["question", "keywords", "clues"], additionalProperties: false } }
+        : kind === "thought_draft"
+          ? { name: "thought_draft", strict: true, schema: { type: "object", properties: {
+            draft: { type: "string", minLength: 1, maxLength: 1000 },
+          }, required: ["draft"], additionalProperties: false } }
+        : kind === "thought_why"
+          ? { name: "thought_why", strict: true, schema: { type: "object", properties: {
+            question: { type: "string", minLength: 1, maxLength: 120 },
+            hints: { type: "array", minItems: 3, maxItems: 3, items: { type: "string", minLength: 1, maxLength: 24 } },
+          }, required: ["question", "hints"], additionalProperties: false } }
+        : kind === "thought_polish"
+          ? { name: "thought_polish", strict: true, schema: { type: "object", properties: {
+            text: { type: "string", minLength: 1, maxLength: 700 },
+          }, required: ["text"], additionalProperties: false } }
         : kind === "opinion_map"
           ? { name: "opinion_map", strict: true, schema: { type: "object", properties: {
-            groups: { type: "array", minItems: 2, maxItems: 6, items: { type: "object", properties: {
+            groups: { type: "array", minItems: 3, maxItems: 5, items: { type: "object", properties: {
               name: { type: "string", minLength: OPINION_MAP_LIMITS.nameMin, maxLength: OPINION_MAP_LIMITS.nameMax }, comment_ids: { type: "array", minItems: 1, items: { type: "integer" } },
-              core_claim: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.coreClaim }, reasons: { type: "array", minItems: 1, maxItems: 4, items: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.reason } },
+              core_claim: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.coreClaim }, reasons: { type: "array", minItems: 2, maxItems: 3, items: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.reason } },
             }, required: ["name", "comment_ids", "core_claim", "reasons"], additionalProperties: false } },
-            intersections: { type: "array", items: { type: "object", properties: {
-              group_a: { type: "string" }, group_b: { type: "string" }, common_points: { type: "array", maxItems: 8, items: { type: "string", maxLength: OPINION_MAP_LIMITS.commonPoint } }, divergence: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.divergence },
+            intersections: { type: "array", maxItems: 3, items: { type: "object", properties: {
+              group_a: { type: "string" }, group_b: { type: "string" }, common_points: { type: "array", maxItems: 3, items: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.commonPoint } }, divergence: { type: "string", minLength: 1, maxLength: OPINION_MAP_LIMITS.divergence },
             }, required: ["group_a", "group_b", "common_points", "divergence"], additionalProperties: false } },
-          }, required: ["groups", "intersections"], additionalProperties: false } }
+            common_ground: { type: "array", maxItems: 2, items: { type: "object", properties: {
+              point: { type: "string", minLength: 1, maxLength: 100 }, comment_ids: { type: "array", minItems: 2, items: { type: "integer" } },
+            }, required: ["point", "comment_ids"], additionalProperties: false } },
+          }, required: ["groups", "intersections", "common_ground"], additionalProperties: false } }
         : kind === "article_report"
           ? { name: "article_report", strict: true, schema: { type: "object", properties: {
             summary: { type: "string", minLength: 1, maxLength: 600 },
@@ -166,18 +194,24 @@ function requestBody(model: string, models: string[], input: string, kind: AIReq
             body: { type: "array", minItems: 2, maxItems: 12, items: { type: "string", minLength: 1, maxLength: 600 } },
           }, required: ["body"], additionalProperties: false } }
         : { name: "summary", strict: true, schema: { type: "object", properties: { summary: { type: "string" } }, required: ["summary"], additionalProperties: false } };
-  const userMessage = userContent(content, { selfBounded, isComment });
+  const editorial = kind === "issue_briefing" ? " Supply one short fact_titles heading per facts item in order. For each related_refs ID, in the same order, give one short related_reasons line explaining why that article is relevant, grounded in its supplied data."
+    : kind === "opinion_map" ? " Write each core claim as one Korean 해요체 sentence in at most 60 characters, and each reason in 해요체 in at most 40 characters." : "";
+  const userMessage = userContent(content, { selfBounded: selfBounded && kind !== "thought_draft", isComment });
   return JSON.stringify({
     model,
     models,
     messages: [
-      { role: "system", content: systemPrompt(kind) },
+      { role: "system", content: `${task}${editorial}${systemExtra ? `\n${systemExtra}` : ""}` },
       { role: "user", content: userMessage },
     ],
     response_format: { type: "json_schema", json_schema: schema },
-    provider: { data_collection: "deny", ...(kind === "opinion_map" || kind === "issue_briefing" ? {} : { sort: "price" }), max_price: { request: maxRequestUsd, prompt: 1, completion: 1 } },
+    provider: {
+      data_collection: "deny",
+      ...(kind === "opinion_map" || kind === "issue_briefing" ? {} : { sort: "price" }),
+      max_price: { request: maxRequestUsd, prompt: 1, completion: 1 },
+    },
     max_tokens: maxTokensFor(kind),
-    temperature: 0.1,
+    temperature: kind === "thought_draft" ? 0.3 : 0.1,
   });
 }
 
@@ -209,7 +243,7 @@ function providerKey(env: Env): string | null {
   return null;
 }
 
-async function send(env: Env, apiKey: string, model: string, models: string[], input: string, kind: AIRequestKind, maxRequestUsd: number): Promise<{ response: Response; text: string }> {
+async function send(env: Env, apiKey: string, model: string, models: string[], input: string, kind: AIRequestKind, maxRequestUsd: number, systemExtra = ""): Promise<{ response: Response; text: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -219,7 +253,7 @@ async function send(env: Env, apiKey: string, model: string, models: string[], i
     const response = await fetch(providerEndpoint(env), {
       method: "POST", redirect: "manual", signal: controller.signal,
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: requestBody(model, models, input, kind, maxRequestUsd),
+      body: requestBody(model, models, input, kind, maxRequestUsd, systemExtra),
     });
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();
@@ -396,8 +430,9 @@ export async function generateOpinionMapAI(env: Env, issueContext: string, comme
   if (!apiKey) return providerFailure("missing_key", null);
   const ceiling = Math.min(maxCostMicros, 100_000);
   if (ceiling < 1) return ceilingFailure("opinion_map");
+  const { model, models } = taskModels(env, env.OPENROUTER_MAP_MODEL, env.OPENROUTER_MAP_FALLBACK_MODELS, env.OPENROUTER_MODEL, env.OPENROUTER_FALLBACK_MODELS);
   let sent: { response: Response; text: string };
-  try { sent = await send(env, apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), issueContext, "opinion_map", ceiling / 1_000_000); }
+  try { sent = await send(env, apiKey, model, models, issueContext, "opinion_map", ceiling / 1_000_000); }
   catch (error) { return transportFailure("opinion_map", error); }
   if (!sent.response.ok) return statusResult("opinion_map", sent.response, sent.text);
   const parsed = parseProviderPayload(sent.text);
@@ -424,16 +459,106 @@ export async function generateIssueBriefingAI(env: Env, input: string, sourceIds
   return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost } : invalidResponse("issue_briefing", `validator:${validationCheck ?? "required_fields"}`, parsed.cost);
 }
 
+const THOUGHT_MAX_INPUT_BYTES = 12_000;
+
+export async function generateThoughtNextAI(
+  env: Env,
+  input: string,
+  maxCostMicros: number,
+): Promise<{ ok: true; output: ThoughtNextAIOutput; model: string; costMicros: number } | ProviderFailureResult> {
+  const apiKey = providerKey(env);
+  if (!apiKey) return providerFailure("missing_key", null);
+  if (new TextEncoder().encode(input).byteLength > THOUGHT_MAX_INPUT_BYTES) return invalidResponse("thought_next", "input_limit", 0);
+  const ceiling = Math.min(maxCostMicros, 40_000);
+  if (ceiling < 1) return ceilingFailure("thought_next");
+  let sent: { response: Response; text: string };
+  try { sent = await send(env, apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, "thought_next", ceiling / 1_000_000); }
+  catch (error) { return transportFailure("thought_next", error); }
+  if (!sent.response.ok) return statusResult("thought_next", sent.response, sent.text);
+  const parsed = parseProviderPayload(sent.text);
+  if (!parsed.ok) return invalidResponse("thought_next", parsed.reason, parsed.cost);
+  if (!parsed.model) return invalidResponse("thought_next", "missing_model", parsed.cost);
+  const output = validateThoughtNextOutput(parsed.value);
+  return output ? { ok: true, output, model: parsed.model, costMicros: parsed.cost }
+    : invalidResponse("thought_next", "validator:thought_next", parsed.cost);
+}
+
+function taskModels(env: Env, primary: string | undefined, fallbacks: string | undefined, fallbackPrimary: string, fallbackFallbacks: string): { model: string; models: string[] } {
+  const model = primary?.trim() || fallbackPrimary.trim();
+  return { model, models: fallbackModels(fallbacks?.trim() || fallbackFallbacks) };
+}
+
+export async function generateThoughtDraftAI(
+  env: Env,
+  input: string,
+  maxCostMicros: number,
+  systemExtra = "",
+): Promise<{ ok: true; output: { draft: string }; model: string; costMicros: number } | ProviderFailureResult> {
+  const apiKey = providerKey(env);
+  if (!apiKey) return providerFailure("missing_key", null);
+  if (new TextEncoder().encode(input).byteLength > THOUGHT_MAX_INPUT_BYTES) return invalidResponse("thought_draft", "input_limit", 0);
+  const ceiling = Math.min(maxCostMicros, 40_000);
+  if (ceiling < 1) return ceilingFailure("thought_draft");
+  const { model, models } = taskModels(env, env.OPENROUTER_DRAFT_MODEL, env.OPENROUTER_DRAFT_FALLBACK_MODELS, env.OPENROUTER_MODEL, env.OPENROUTER_FALLBACK_MODELS);
+  let sent: { response: Response; text: string };
+  try { sent = await send(env, apiKey, model, models, input, "thought_draft", ceiling / 1_000_000, systemExtra); }
+  catch (error) { return transportFailure("thought_draft", error); }
+  if (!sent.response.ok) return statusResult("thought_draft", sent.response, sent.text);
+  const parsed = parseProviderPayload(sent.text);
+  if (!parsed.ok) return invalidResponse("thought_draft", parsed.reason, parsed.cost);
+  if (!parsed.model) return invalidResponse("thought_draft", "missing_model", parsed.cost);
+  const draft = validateThoughtDraftOutput(parsed.value);
+  return draft ? { ok: true, output: { draft }, model: parsed.model, costMicros: parsed.cost }
+    : invalidResponse("thought_draft", "validator:thought_draft", parsed.cost);
+}
+
+/** Shared call path for the small thought helpers (why prompt, polish). */
+async function generateThoughtHelper<T>(
+  env: Env,
+  kind: "thought_why" | "thought_polish",
+  input: string,
+  maxCostMicros: number,
+  validate: (value: unknown) => T | null,
+): Promise<{ ok: true; output: T; model: string; costMicros: number } | ProviderFailureResult> {
+  const apiKey = providerKey(env);
+  if (!apiKey) return providerFailure("missing_key", null);
+  if (new TextEncoder().encode(input).byteLength > THOUGHT_MAX_INPUT_BYTES) return invalidResponse(kind, "input_limit", 0);
+  const ceiling = Math.min(maxCostMicros, 20_000);
+  if (ceiling < 1) return ceilingFailure(kind);
+  let sent: { response: Response; text: string };
+  try { sent = await send(env, apiKey, env.OPENROUTER_MODEL, fallbackModels(env.OPENROUTER_FALLBACK_MODELS), input, kind, ceiling / 1_000_000); }
+  catch (error) { return transportFailure(kind, error); }
+  if (!sent.response.ok) return statusResult(kind, sent.response, sent.text);
+  const parsed = parseProviderPayload(sent.text);
+  if (!parsed.ok) return invalidResponse(kind, parsed.reason, parsed.cost);
+  if (!parsed.model) return invalidResponse(kind, "missing_model", parsed.cost);
+  const output = validate(parsed.value);
+  return output !== null ? { ok: true, output, model: parsed.model, costMicros: parsed.cost }
+    : invalidResponse(kind, `validator:${kind}`, parsed.cost);
+}
+
+export function generateThoughtWhyAI(env: Env, input: string, maxCostMicros: number) {
+  return generateThoughtHelper(env, "thought_why", input, maxCostMicros, validateThoughtWhyOutput);
+}
+
+export function generateThoughtPolishAI(env: Env, input: string, maxCostMicros: number) {
+  return generateThoughtHelper(env, "thought_polish", input, maxCostMicros, value => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const text = (value as { text?: unknown }).text;
+    return typeof text === "string" && text.trim() ? text.trim() : null;
+  });
+}
+
 export type ChangeNoteAIOutput = { change_note: string };
 
-// A change note is one short Korean sentence. Blank or over-long output is rejected so an
-// empty or runaway generation is never stored.
+// Empty means the marker has no meaningful update to state; the caller settles
+// that outcome without exposing empty text. Over-long output remains invalid.
 export function validateChangeNoteDraft(value: unknown): ChangeNoteAIOutput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const note = (value as { change_note?: unknown }).change_note;
   if (typeof note !== "string") return null;
   const text = note.replace(/\s+/gu, " ").trim();
-  return text.length >= 1 && text.length <= 120 ? { change_note: text } : null;
+  return Array.from(text).length <= 120 ? { change_note: text } : null;
 }
 
 export async function generateIssueChangeNoteAI(env: Env, input: string, maxCostMicros: number): Promise<{ ok: true; output: ChangeNoteAIOutput; model: string; costMicros: number } | ProviderFailureResult> {
@@ -533,12 +658,9 @@ export function validateCommentOutput(value: Record<string, unknown>, task: Comm
   }
   if (!Array.isArray(value.questions) || value.questions.length < 1 || value.questions.length > 3) return null;
   const questions = value.questions;
-  // Closed-looking endings are rejected unless the question also uses an open interrogative.
-  const hasOpenInterrogative = /(어떻게|왜|어떤|무엇|무슨|어디|언제|누가|누구)/u;
-  if (!questions.every(q => typeof q === "string"
-    && q.trim().length <= COMMENT_QUESTION_MAX
-    && q.includes("?")
-    && (!/(인가요|맞나요|해야 하나요|할까요\?\s*$)/u.test(q) || hasOpenInterrogative.test(q)))) return null;
+  if (!questions.every(q => typeof q === "string" && q.trim().length <= COMMENT_QUESTION_MAX && q.includes("?")
+    && !/(인가요|맞나요|해야 하나요)/u.test(q)
+    && (!/할까요\?\s*$/u.test(q) || /(?:어떻게|왜|어떤|무엇|누구|어디|언제|어느|얼마나|몇)/u.test(q)))) return null;
   if (!Array.isArray(value.phrases) || value.phrases.length !== 3) return null;
   const phrases = value.phrases;
   if (!phrases.every(p => typeof p === "string" && p.trim().length >= 1 && Array.from(p.trim()).length <= 12)) return null;

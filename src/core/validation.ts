@@ -5,8 +5,8 @@ export const charCount = (value: string): number => Array.from(value).length;
 
 /** Minimum public-nickname length in Unicode code points (MVP: 2–10). */
 export const NICKNAME_MIN = 2;
-/** Maximum public-nickname length in Unicode code points (MVP: 2–10). */
-export const NICKNAME_MAX = 10;
+/** Maximum public-nickname length in Unicode code points (demo: 2–12). */
+export const NICKNAME_MAX = 12;
 /** Neutral public nickname. It never contains email data, so an account that
  *  never chose a nickname still has a non-identifying display name. */
 export const DEFAULT_NICKNAME = "프리즘 사용자";
