@@ -130,24 +130,18 @@ describe("OpenRouter adapter", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("requests additive 20s impact sections while preserving legacy fields and the 48,000-byte input bound", async () => {
+  it("requests the current briefing contract and preserves the 48,000-byte input bound", async () => {
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const request = JSON.parse(String(init?.body));
-      expect(request.messages[0].content).toContain("Korean 해요체");
+      expect(request.messages[0].content).toContain("해요체");
       expect(request.messages[0].content).toContain("in the natural -(으)ㄹ까요? form");
-      expect(request.messages[0].content).toContain("must not be a yes/no question");
-      expect(request.messages[0].content).toContain("'~할까요?', '~일까요?', '~될까요?', '~있을까요?'");
-      expect(request.messages[0].content).toContain("must never be a declarative statement ending in '~해요?'");
-      expect(request.messages[0].content).toContain("exactly three items in order");
-      expect(request.messages[0].content).toContain("how far it has spread or who is being affected");
-      expect(request.messages[0].content).toContain("(3) what response is under way now");
-      expect(request.messages[0].content).toContain("a short noun phrase naming one group of people affected by this issue");
-      expect(request.messages[0].content).toContain("from their own standpoint");
-      expect(request.messages[0].content).toContain("not '제안 관세율'");
-      expect(request.messages[0].content).toContain("illustrative and must never be copied");
-      expect(request.messages[0].content).toContain("must leave the answer genuinely open");
-      expect(request.messages[0].content).toContain("say that a response is not confirmed in the available material");
-      expect(request.messages[0].content).not.toContain("no response has been announced. ");
+      expect(request.messages[0].content).toContain("facts as exactly three confirmed 해요체 sentences in order");
+      expect(request.messages[0].content).toContain("confirmed spread or affected scope");
+      expect(request.messages[0].content).toContain("current response and who is taking it");
+      expect(request.messages[0].content).toContain("fact_titles as one short heading per fact");
+      expect(request.messages[0].content).toContain("related_reasons as one short grounded explanation");
+      expect(request.messages[0].content).toContain("four distinct short issue labels");
+      expect(request.messages[0].content).toContain("short noun phrase naming a group of affected people");
       const schema = request.response_format.json_schema.schema;
       expect(schema.required).toEqual(expect.arrayContaining([
         "summary", "body", "unconfirmed", "perspectives", "concerns", "related_refs",

@@ -24,6 +24,8 @@ export const MIN_GROUP_COMMENTS = 3;
 export const MIN_GROUPS = 3;
 export const MAX_GROUPS = 5;
 export const MAX_INTERSECTIONS = 3;
+// Text limits enforced by validateAndNormalizeDraft and mirrored by the OpenRouter schema.
+export const OPINION_MAP_LIMITS = { nameMin: 2, nameMax: 10, coreClaim: 160, reason: 120, commonPoint: 100, divergence: 240 } as const;
 /** A regeneration started within this window suppresses duplicate runs. */
 export const RUN_LOCK_SECONDS = 120;
 
@@ -46,7 +48,7 @@ function shortName(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const name = value.trim();
   const size = Array.from(name).length;
-  return size >= 2 && size <= 10 && /^[가-힣0-9·\s]+$/u.test(name);
+  return size >= OPINION_MAP_LIMITS.nameMin && size <= OPINION_MAP_LIMITS.nameMax && /^[가-힣0-9·\s]+$/u.test(name);
 }
 
 function text(value: unknown, max: number): value is string {
@@ -67,9 +69,9 @@ export function validateAndNormalizeDraft(value: unknown, commentIds: number[]):
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
     const group = candidate as Record<string, unknown>;
     if (Object.keys(group).sort().join(",") !== "comment_ids,core_claim,name,reasons") return null;
-    if (!shortName(group.name) || !text(group.core_claim, 160) || !Array.isArray(group.reasons)
+    if (!shortName(group.name) || !text(group.core_claim, OPINION_MAP_LIMITS.coreClaim) || !Array.isArray(group.reasons)
       || group.reasons.length < 2 || group.reasons.length > 3) return null;
-    if (!group.reasons.every(reason => text(reason, 120)) || !Array.isArray(group.comment_ids) || group.comment_ids.length < 1) return null;
+    if (!group.reasons.every(reason => text(reason, OPINION_MAP_LIMITS.reason)) || !Array.isArray(group.comment_ids) || group.comment_ids.length < 1) return null;
     const ids = group.comment_ids as unknown[];
     if (new Set(ids).size !== ids.length || !ids.every(id => Number.isSafeInteger(id) && allowed.has(id as number) && !seen.has(id as number))) return null;
     ids.forEach(id => seen.add(id as number));
@@ -97,7 +99,7 @@ export function validateAndNormalizeDraft(value: unknown, commentIds: number[]):
     const key = pairKey(pair.group_a, pair.group_b);
     if (seenPairs.has(key)) return null;
     seenPairs.add(key);
-    if (!Array.isArray(pair.common_points) || pair.common_points.length > 3 || !pair.common_points.every(point => text(point, 100)) || !text(pair.divergence, 240)) return null;
+    if (!Array.isArray(pair.common_points) || pair.common_points.length > 3 || !pair.common_points.every(point => text(point, OPINION_MAP_LIMITS.commonPoint)) || !text(pair.divergence, OPINION_MAP_LIMITS.divergence)) return null;
     pairs.push({ group_a: pair.group_a, group_b: pair.group_b, common_points: (pair.common_points as string[]).map(point => point.trim()), divergence: (pair.divergence as string).trim() });
   }
   if (pairs.length > MAX_INTERSECTIONS) return null;
@@ -115,7 +117,7 @@ export function supportedCommonGround(value: unknown, groups: Array<{ id: string
   for (const candidate of value) {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
     const item = candidate as Record<string, unknown>;
-    if (!text(item.point, 100) || !Array.isArray(item.comment_ids)) continue;
+    if (!text(item.point, OPINION_MAP_LIMITS.commonPoint) || !Array.isArray(item.comment_ids)) continue;
     const ids = [...new Set(item.comment_ids.filter((id): id is number => Number.isSafeInteger(id) && groupOf.has(id as number)))];
     if (ids.length < 2 || new Set(ids.map(id => groupOf.get(id))).size < 2) continue;
     kept.push({ point: (item.point as string).trim(), comment_ids: ids });

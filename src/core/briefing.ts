@@ -35,13 +35,18 @@ export function text(value: unknown, max: number): value is string {
 
 // Same bound as perspective keywords: each concern is a short Korean noun phrase used as a chip.
 const CONCERN_MAX_CHARS = 32;
+export const BRIEFING_LIMITS = {
+  summary: 1000, body: 600, unconfirmed: 240, name: 60, keyword: 32, claim: 500,
+  evidence: 500, alternative: 400, concern: CONCERN_MAX_CHARS, question: 160, fact: 300,
+  factTitle: 60, relatedReason: 100, thoughtStartQuestion: 200, thoughtStartIssue: 32,
+  impactSituation: 32, impactSentence: 240,
+} as const;
 
 // An impact chip must be a short noun phrase, not a sentence, paragraph or bare
 // number. This is a shape check only: a Korean suffix list cannot decide who is
 // a stakeholder (it would reject 어린이·선수·농가 while accepting 투자·병원·항공사),
 // so the prompt's examples and the editorial review of real briefings carry that
 // judgement.
-const LABEL_MAX_CHARS = 32;
 const LABEL_SENTENCE_PUNCTUATION = /[.!?。！？]/u;
 const LABEL_VERBAL_ENDING = /(?:요|다|죠|냐|까|음|함)$/u;
 
@@ -87,7 +92,7 @@ function tentativeQuestion(value: unknown, max: number): value is string {
 
 // ③ An impact chip is a label for a group of people: a short noun phrase.
 function impactLabel(value: unknown): value is string {
-  if (!text(value, LABEL_MAX_CHARS)) return false;
+  if (!text(value, BRIEFING_LIMITS.impactSituation)) return false;
   const label = value.trim();
   if (LABEL_SENTENCE_PUNCTUATION.test(label)) return false;
   if (LABEL_VERBAL_ENDING.test(label)) return false;
@@ -99,8 +104,8 @@ function impactLabel(value: unknown): value is string {
 export function briefingSectionFailure(value: unknown, edition: "new" | "historical" = "new"): BriefingSectionCheck | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "question";
   const data = value as Record<string, unknown>;
-  if (!tentativeQuestion(data.question, 160)) return "question";
-  if (!Array.isArray(data.facts) || data.facts.length !== (edition === "historical" ? 2 : 3) || !data.facts.every(item => haeyoParagraph(item, 300))) return "facts";
+  if (!tentativeQuestion(data.question, BRIEFING_LIMITS.question)) return "question";
+  if (!Array.isArray(data.facts) || data.facts.length !== (edition === "historical" ? 2 : 3) || !data.facts.every(item => haeyoParagraph(item, BRIEFING_LIMITS.fact))) return "facts";
   if (!Array.isArray(data.impacts) || data.impacts.length < 3 || data.impacts.length > 4) return "impacts_count";
   const situations = new Set<string>();
   for (const item of data.impacts) {
@@ -108,8 +113,8 @@ export function briefingSectionFailure(value: unknown, edition: "new" | "histori
     const impact = item as Record<string, unknown>;
     if (Object.keys(impact).sort().join(",") !== "change,situation,unknown,worry") return "impact_shape";
     if (!impactLabel(impact.situation)) return "impact_label";
-    if (!haeyoSentence(impact.change, 240) || !haeyoSentence(impact.worry, 240)
-      || !haeyoSentence(impact.unknown, 240)) return "impact_text";
+    if (!haeyoSentence(impact.change, BRIEFING_LIMITS.impactSentence) || !haeyoSentence(impact.worry, BRIEFING_LIMITS.impactSentence)
+      || !haeyoSentence(impact.unknown, BRIEFING_LIMITS.impactSentence)) return "impact_text";
     const situation = impact.situation.trim();
     if (situations.has(situation)) return "impact_text";
     situations.add(situation);
@@ -126,7 +131,7 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   const raw = value as Record<string, unknown>;
   const coreKeys = Object.keys(raw).filter(key => key !== "fact_titles" && key !== "related_reasons");
   if (coreKeys.sort().join(",") !== "body,concerns,facts,impacts,perspectives,question,related_refs,summary,thought_start,unconfirmed") return fail("required_fields");
-  if (!text(raw.summary, 1000)) return fail("summary");
+  if (!text(raw.summary, BRIEFING_LIMITS.summary)) return fail("summary");
   const sectionFailure = briefingSectionFailure(raw);
   if (sectionFailure) return fail(sectionFailure);
   if (!validThoughtStart(raw.thought_start)) return fail("thought_start");
@@ -135,19 +140,19 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
     worry: (impact.worry as string).trim(), unknown: (impact.unknown as string).trim(),
   }));
   if (!Array.isArray(raw.body) || raw.body.length < 1 || raw.body.length > 8) return fail("body_count");
-  if (!raw.body.every(item => text(item, 600))) return fail("body_text");
+  if (!raw.body.every(item => text(item, BRIEFING_LIMITS.body))) return fail("body_text");
   if (!raw.body.every(item => sentences(item as string) >= 1 && sentences(item as string) <= 2)) return fail("body_sentence_count");
-  if (!Array.isArray(raw.unconfirmed) || raw.unconfirmed.length > 10 || !raw.unconfirmed.every(item => text(item, 240))) return fail("unconfirmed");
+  if (!Array.isArray(raw.unconfirmed) || raw.unconfirmed.length > 10 || !raw.unconfirmed.every(item => text(item, BRIEFING_LIMITS.unconfirmed))) return fail("unconfirmed");
   if (!Array.isArray(raw.perspectives) || raw.perspectives.length > 8) return fail("perspectives_count");
-  if (!Array.isArray(raw.concerns) || raw.concerns.length > 4 || !raw.concerns.every(item => text(item, CONCERN_MAX_CHARS))) return fail("concerns_count");
+  if (!Array.isArray(raw.concerns) || raw.concerns.length > 4 || !raw.concerns.every(item => text(item, BRIEFING_LIMITS.concern))) return fail("concerns_count");
   const sources = new Set(sourceIds);
   const perspectives: BriefingPerspectiveDraft[] = [];
   for (const item of raw.perspectives) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return fail("perspective_shape");
     const perspective = item as Record<string, unknown>;
     if (Object.keys(perspective).sort().join(",") !== "alternative,claim,evidence,keyword,name,source_ref") return fail("perspective_shape");
-    if (!text(perspective.name, 60) || !text(perspective.keyword, 32) || !text(perspective.claim, 500)
-      || !text(perspective.evidence, 500) || !(perspective.alternative === null || text(perspective.alternative, 400))) return fail("perspective_text");
+    if (!text(perspective.name, BRIEFING_LIMITS.name) || !text(perspective.keyword, BRIEFING_LIMITS.keyword) || !text(perspective.claim, BRIEFING_LIMITS.claim)
+      || !text(perspective.evidence, BRIEFING_LIMITS.evidence) || !(perspective.alternative === null || text(perspective.alternative, BRIEFING_LIMITS.alternative))) return fail("perspective_text");
     if (!Number.isSafeInteger(perspective.source_ref) || !sources.has(perspective.source_ref as number)) return fail("source_ref");
     perspectives.push({
       name: perspective.name.trim(), keyword: perspective.keyword.trim(), claim: perspective.claim.trim(), evidence: perspective.evidence.trim(),
@@ -161,9 +166,9 @@ export function validateBriefingDraft(value: unknown, sourceIds: number[], relat
   if (!related.every(id => Number.isSafeInteger(id) && relatedSet.has(id as number)) || new Set(related).size !== related.length) return fail("related_refs");
   const titles = raw.fact_titles, reasons = raw.related_reasons;
   return {
-    ...(Array.isArray(titles) && titles.length === 3 && titles.every(t => text(t, 60))
+    ...(Array.isArray(titles) && titles.length === 3 && titles.every(t => text(t, BRIEFING_LIMITS.factTitle))
       && { fact_titles: titles.map(t => t.trim()) }),
-    ...(Array.isArray(reasons) && reasons.length === related.length && reasons.every(r => text(r, 100))
+    ...(Array.isArray(reasons) && reasons.length === related.length && reasons.every(r => text(r, BRIEFING_LIMITS.relatedReason))
       && { related_reasons: reasons.map((reason, i) => ({ id: related[i] as number, reason: reason.trim() })) }),
     summary: raw.summary.trim(), body: (raw.body as string[]).map(item => item.trim()),
     unconfirmed: (raw.unconfirmed as string[]).map(item => item.trim()), perspectives,
@@ -292,16 +297,16 @@ export function cachedImpact(value: unknown): value is BriefingImpact {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   return Object.keys(item).sort().join(",") === "change,situation,unknown,worry"
-    && text(item.situation, 32) && haeyoSentence(item.change, 240)
-    && haeyoSentence(item.worry, 240) && haeyoSentence(item.unknown, 240);
+    && text(item.situation, BRIEFING_LIMITS.impactSituation) && haeyoSentence(item.change, BRIEFING_LIMITS.impactSentence)
+    && haeyoSentence(item.worry, BRIEFING_LIMITS.impactSentence) && haeyoSentence(item.unknown, BRIEFING_LIMITS.impactSentence);
 }
 
 function cachedPerspective(value: unknown, sources: Set<number>): value is BriefingPerspective {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   return Object.keys(item).sort().join(",") === "alternative,claim,evidence,keyword,name,source_ref"
-    && text(item.name, 60) && text(item.keyword, 32) && text(item.claim, 500) && text(item.evidence, 500)
-    && (item.alternative === null || text(item.alternative, 400))
+    && text(item.name, BRIEFING_LIMITS.name) && text(item.keyword, BRIEFING_LIMITS.keyword) && text(item.claim, BRIEFING_LIMITS.claim) && text(item.evidence, BRIEFING_LIMITS.evidence)
+    && (item.alternative === null || text(item.alternative, BRIEFING_LIMITS.alternative))
     && Number.isSafeInteger(item.source_ref) && sources.has(item.source_ref as number);
 }
 
