@@ -191,7 +191,7 @@ export async function createThought(db: D1Database, userId: number, value: Recor
   if (!Number.isSafeInteger(issueId) || Number(issueId) <= 0) return "invalid";
   const context = await thoughtContext(db, Number(issueId));
   if (!context) return "not_found";
-  if (Object.hasOwn(value, "mode")) {
+  if (Object.hasOwn(value, "mode") && !Object.hasOwn(value, "thought_v2")) {
     const demo = validateDemoThoughtInput(value);
     if (!demo) return "invalid";
     const now = Math.floor(Date.now() / 1000);

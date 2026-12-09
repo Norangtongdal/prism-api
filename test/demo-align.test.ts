@@ -113,6 +113,31 @@ describe("demo alignment contract", () => {
     expect(list.items[0]).toMatchObject({ mode: "comment_draft", draft_final: "초안", draft_form: 2 });
   });
 
+  it("stores v2 answers together with the demo mode and draft fields", async () => {
+    const { issueId, token } = await createIssue("align-v2-mode@example.org");
+    const body = {
+      issue_id: issueId,
+      thought_v2: {
+        answers: {
+          step1: { kind: "choice", value: "생활 방식 변화" },
+          step2: { keywords: ["영향받는 사람"], text: "메모", clue: null },
+          step3: { keywords: ["필요한 기준"], text: "", clue: null },
+        },
+        draft: "초안",
+      },
+      mode: "private",
+      draft_initial: "초안",
+      draft_final: "초안",
+      draft_source: "template",
+      draft_form: 1,
+    };
+    const saved = await call("/v1/me/thoughts", { method: "POST", headers: auth(token), body: JSON.stringify(body) });
+    expect(saved.status, await saved.clone().text()).toBe(201);
+    const row = await env.DB.prepare("SELECT mode,draft_source,draft_form FROM thoughts WHERE issue_id=? ORDER BY id DESC LIMIT 1").bind(issueId)
+      .first<{ mode: string; draft_source: string; draft_form: number }>();
+    expect(row).toMatchObject({ mode: "private", draft_source: "template", draft_form: 1 });
+  });
+
   it("enforces the 500-character and five-per-minute comment limits", async () => {
     const { issueId, token } = await createIssue("align-comments@example.org");
     const long = await call(`/v1/issues/${issueId}/comments`, {
