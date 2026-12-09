@@ -14,7 +14,7 @@
     "PRISM_CORS_ORIGIN": "tauri://localhost,https://tauri.localhost,http://tauri.localhost,http://localhost:1420,https://wprism.bdev.io",
     "ARTICLE_BODY_RETENTION_DAYS": "30",
     "PUBLIC_TEAM_ONLY": "1",
-    "LATEST_APP_VERSION": "0.6.7",
+    "LATEST_APP_VERSION": "0.6.8",
     "OPENROUTER_MODEL": "anthropic/claude-opus-5.5",
     "OPENROUTER_FALLBACK_MODELS": "openai/gpt-6.2-sol",
     "OPENROUTER_DRAFT_MODEL": "anthropic/claude-haiku-5.5",
