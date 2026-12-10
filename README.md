@@ -564,4 +564,10 @@ DEC-261202-feedback-round 피드백 라운드 이후 팀 이슈는 `thought_flow
 
 ## 라이선스
 
-이 저장소의 소스 코드는 [Apache License 2.0](LICENSE)으로 배포한다. 저작권 표기는 `Copyright 2026 NorangTongDal`이고, 기여자 목록과 고지는 [NOTICE](NOTICE)에 있다. 제3자 소프트웨어와 콘텐츠는 각 권리자의 라이선스를 따른다.
+이 저장소의 소스 코드는 [Apache License 2.0](LICENSE)으로 배포한다. 저작권 표기는 `Copyright 2026 NorangTongDal`이고, 기여자 목록과 고지는 [NOTICE](NOTICE)에 있다.
+
+라이선스는 소스 코드에만 적용된다. Prism과 NorangTongDal의 캐릭터, 로고, 디자인 에셋은 이 라이선스에 들어가지 않는다. 이 저장소에 나중에 더하는 에셋과 다른 Prism 저장소가 배포하는 에셋도 마찬가지다. 이 에셋은 `Copyright 2026 NorangTongDal`이고 모든 권리를 보유한다. Apache License 2.0으로 배포하는 것이 아니며, 복제·수정·재배포할 권리를 주지 않는다.
+
+제3자 소프트웨어와 콘텐츠는 각 권리자의 라이선스를 따른다.
+
+Apache License 2.0 6조는 상표권을 주지 않는다. 이 저장소를 받았다고 해서 "Prism"이나 "NorangTongDal" 상호·로고를 자기 것으로 표시할 권리가 생기지는 않는다.
