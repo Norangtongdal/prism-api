@@ -561,3 +561,7 @@ Collection is Daum direct crawling only. Naver is excluded because its news host
 The checked article footer states `Copyright © 연합뉴스. 무단전재 -재배포, AI 학습 및 활용 금지`. TestFlight distribution may exceed the assumed research scope, and a public release requires a rights re-check.
 
 Research-scoped bodies are stored as plain text only, never returned by public APIs, attributed to the original URL/publisher, and nulled after 30 days (`ARTICLE_BODY_RETENTION_DAYS` is `30`, and the cron nulls expired bodies). The AI rewrite pipeline removes attribution/licence sentences, drops 10% of the sentences into a degraded copy that produces a report, and then produces the rewrite from the report plus the cleaned original. Only the derived report and rewrite are public; the crawled body stays private.
+
+## License
+
+The source code in this repository is licensed under the [Apache License 2.0](LICENSE). The copyright notice is `Copyright 2026 NorangTongDal`; the contributor list and attribution notice are in [NOTICE](NOTICE). Third-party software and content remain under their own licenses.
